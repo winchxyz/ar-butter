@@ -218,6 +218,42 @@ export class CoreLattice {
   private readonly restLen0: Float32Array
   private readonly compliance: Float32Array
 
+  /**
+   * Tearing state.
+   *
+   * Topology change here is CONSTRAINT REMOVAL, never node splitting. On a
+   * regular lattice a cut surface lies BETWEEN node layers, so deleting every
+   * constraint that crosses it leaves two already-disjoint node sets — nothing
+   * is shared, so nothing needs duplicating. Node splitting exists in the
+   * literature to let a crack pass through the interior of a tetrahedron, which
+   * is the arbitrary-plane case; we give up arbitrary planes and separation
+   * becomes free. `count` never changes, so every LatticeBinding stays valid and
+   * no array reallocates.
+   *
+   * The trap, measured: at 17x5x5, **155** edges cross a single interior
+   * cross-section plane — 25 structural, 80 face-diagonal, 50 two-span bend —
+   * plus 16 straddling volume cells. Deleting only the 25 structural links
+   * leaves the halves firmly glued by the diagonals and bends, and a volume cell
+   * whose corners straddle the cut goes on enforcing V/V0 through a constraint
+   * nobody is looking at.
+   */
+  private readonly edgeAlive: Uint8Array
+  private readonly cellAlive: Uint8Array
+  /** The three edge indices of each cell's p0->p1, p0->p2, p0->p3 spans. */
+  private readonly cellEdge: Int32Array
+
+  /**
+   * Which connected piece each node belongs to. Public: the renderer and the
+   * shell both need it to stop drawing a skin across a gap.
+   */
+  readonly nodeComponent: Int32Array
+  /** Bumped only when the partition actually changes, so consumers can cache. */
+  componentGeneration = 0
+  private compCount = 1
+  private readonly compMass: Float64Array
+  private readonly ufParent: Int32Array
+  private partitionDirty = false
+
   /** Volume constraints, one per cell: p0, p1(+x), p2(+y), p4(+z). */
   private readonly va: Int32Array
   private readonly vb: Int32Array
@@ -341,6 +377,29 @@ export class CoreLattice {
     this.vd = cells.d
     this.restVol = cells.vol
 
+    this.edgeAlive = new Uint8Array(this.ea.length)
+    this.cellAlive = new Uint8Array(this.va.length)
+    this.cellEdge = new Int32Array(this.va.length * 3)
+    // Map each cell's three axis spans back to the edge that carries them, so a
+    // dying edge can take its cells with it without a search.
+    const edgeOf = new Map<number, number>()
+    for (let e = 0; e < this.ea.length; e++) {
+      const i = this.ea[e]!
+      const j = this.eb[e]!
+      edgeOf.set(Math.min(i, j) * this.count + Math.max(i, j), e)
+    }
+    const lookup = (i: number, j: number): number =>
+      edgeOf.get(Math.min(i, j) * this.count + Math.max(i, j)) ?? -1
+    for (let c = 0; c < this.va.length; c++) {
+      this.cellEdge[c * 3] = lookup(this.va[c]!, this.vb[c]!)
+      this.cellEdge[c * 3 + 1] = lookup(this.va[c]!, this.vc[c]!)
+      this.cellEdge[c * 3 + 2] = lookup(this.va[c]!, this.vd[c]!)
+    }
+
+    this.nodeComponent = new Int32Array(this.count)
+    this.compMass = new Float64Array(this.count)
+    this.ufParent = new Int32Array(this.count)
+
     this.reset()
   }
 
@@ -441,9 +500,96 @@ export class CoreLattice {
     }
   }
 
+  /**
+   * Sever every constraint crossing an x-plane between lattice layers.
+   *
+   * The harness the whole tear is built and judged against: it produces the
+   * exact topology a real tear produces, without needing a criterion to fire
+   * first, so per-component motion can be verified before anything can break on
+   * its own.
+   */
+  cut(layer: number): { edges: number; cells: number } {
+    let edges = 0
+    let cells = 0
+    const side = (i: number): number => (i % this.nx < layer ? 0 : 1)
+    for (let e = 0; e < this.ea.length; e++) {
+      if (!this.edgeAlive[e]) continue
+      if (side(this.ea[e]!) !== side(this.eb[e]!)) {
+        this.edgeAlive[e] = 0
+        edges++
+      }
+    }
+    for (let c = 0; c < this.va.length; c++) {
+      if (!this.cellAlive[c]) continue
+      const s = side(this.va[c]!)
+      if (s !== side(this.vb[c]!) || s !== side(this.vc[c]!) || s !== side(this.vd[c]!)) {
+        this.cellAlive[c] = 0
+        cells++
+      }
+    }
+    if (edges) this.partitionDirty = true
+    return { edges, cells }
+  }
+
+  /**
+   * Re-label connected components over the LIVE edges.
+   *
+   * Runs once per step, before the first integrate, and only on frames where an
+   * edge died. Repartitioning mid-step would leave `dampDeformation` grouping
+   * material that is no longer connected for the rest of the substeps.
+   */
+  private repartition(): void {
+    const uf = this.ufParent
+    for (let i = 0; i < this.count; i++) uf[i] = i
+    const find = (x: number): number => {
+      let r = x
+      while (uf[r] !== r) r = uf[r]!
+      while (uf[x] !== r) {
+        const n = uf[x]!
+        uf[x] = r
+        x = n
+      }
+      return r
+    }
+    for (let e = 0; e < this.ea.length; e++) {
+      if (!this.edgeAlive[e]) continue
+      const ra = find(this.ea[e]!)
+      const rb = find(this.eb[e]!)
+      if (ra !== rb) uf[ra] = rb
+    }
+
+    const label = new Map<number, number>()
+    this.compMass.fill(0)
+    for (let i = 0; i < this.count; i++) {
+      const r = find(i)
+      let id = label.get(r)
+      if (id === undefined) {
+        id = label.size
+        label.set(r, id)
+      }
+      this.nodeComponent[i] = id
+      this.compMass[id] += this.mass[i]!
+    }
+    this.compCount = label.size
+    this.componentGeneration++
+  }
+
+  /** How many disconnected pieces the body is currently in. */
+  get componentCount(): number {
+    return this.compCount
+  }
+
   reset(): void {
     this.pos.set(this.rest)
     this.prev.set(this.rest)
+    this.edgeAlive.fill(1)
+    this.cellAlive.fill(1)
+    this.nodeComponent.fill(0)
+    this.compCount = 1
+    this.compMass.fill(0)
+    this.compMass[0] = this.totalMass
+    this.partitionDirty = false
+    this.componentGeneration++
 
     // Start RESTING on the tray, not hovering 55 mm above it. The rest lattice
     // is built centred on the origin so that shape matching and the shell's
@@ -518,6 +664,14 @@ export class CoreLattice {
     this._activeContacts = 0
     for (const c of contacts) if (c.strength > 0) this._activeContacts++
 
+    // Repartition ONCE, here, before the first integrate — never mid-step.
+    // Doing it between substeps would leave dampDeformation grouping material
+    // that is no longer connected for the rest of the step.
+    if (this.partitionDirty) {
+      this.repartition()
+      this.partitionDirty = false
+    }
+
     const h = Math.min(dt, 1 / 30) / this.config.substeps
     for (let s = 0; s < this.config.substeps; s++) {
       this.integrate(h)
@@ -571,11 +725,40 @@ export class CoreLattice {
     // forever in a milestone that has no gravity and no ground friction to stop
     // it. Measured: a 45 mm drag ended 289 mm away five seconds later.
     const rigidDamp = Math.exp(-1.6 * h)
-    const invM = 1 / (this.totalMass || 1)
+    for (let p = 0; p < this.compCount; p++) this.dampComponent(p, damp, rigidDamp)
+  }
+
+  /**
+   * PER COMPONENT, and this is the single thing tearing could not work without.
+   *
+   * The old version fitted ONE rigid (v_cm, omega) over the whole node set. For
+   * two halves separating symmetrically along x, v_cm and L are identically
+   * zero — so a hundred per cent of the separation velocity was classified as
+   * "deformation" and damped at tau = 71 ms instead of the rigid 625 ms.
+   * Measured on a severed lattice launched at +/-0.20 m/s: relative velocity
+   * decayed as exp(-14t) to four digits, the halves stopped 35 mm apart, and
+   * two seconds later they had fallen back THROUGH each other to -34 mm.
+   * The tear froze and then healed. Nothing else in the design mattered until
+   * this was fixed.
+   *
+   * The inertia tensor is normalised by its trace before inversion, which is a
+   * second, separate blocker: `invert3` rejects a determinant below 1e-18, and
+   * the raw det for a half is 2.0e-18 and for a quarter 2.1e-20. A quarter was
+   * rejected outright, omega fell to zero and the piece's spin was damped as
+   * deformation — the piece you tore off would not tumble. det(I/tr) is
+   * 0.032-0.036 across every piece size, robust by three decades. Same argument
+   * as the mandatory pre-normalisation in `polarRotation`.
+   */
+  private dampComponent(comp: number, damp: number, rigidDamp: number): void {
+    const single = this.compCount === 1
+    const mass = single ? this.totalMass : this.compMass[comp]!
+    if (mass <= 0) return
+    const invM = 1 / mass
 
     let cx = 0, cy = 0, cz = 0
     let vx = 0, vy = 0, vz = 0
     for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
       const m = this.mass[i]!
       cx += this.pos[i * 3]! * m
       cy += this.pos[i * 3 + 1]! * m
@@ -592,6 +775,7 @@ export class CoreLattice {
     const inertia = _inertia
     inertia.fill(0)
     for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
       const m = this.mass[i]!
       const rx = this.pos[i * 3]! - cx
       const ry = this.pos[i * 3 + 1]! - cy
@@ -608,12 +792,24 @@ export class CoreLattice {
       inertia[6] += m * -rz * rx; inertia[7] += m * -rz * ry; inertia[8] += m * (r2 - rz * rz)
     }
 
-    const inv = invert3(inertia, _inertiaInv)
-    const ox = inv ? inv[0]! * lx + inv[1]! * ly + inv[2]! * lz : 0
-    const oy = inv ? inv[3]! * lx + inv[4]! * ly + inv[5]! * lz : 0
-    const oz = inv ? inv[6]! * lx + inv[7]! * ly + inv[8]! * lz : 0
+    // Scale-free inversion: divide by the trace, invert, scale the result back.
+    const tr = inertia[0]! + inertia[4]! + inertia[8]!
+    let ox = 0
+    let oy = 0
+    let oz = 0
+    if (tr > 0) {
+      const s = 1 / tr
+      for (let k = 0; k < 9; k++) inertia[k] = inertia[k]! * s
+      const inv = invert3(inertia, _inertiaInv)
+      if (inv) {
+        ox = s * (inv[0]! * lx + inv[1]! * ly + inv[2]! * lz)
+        oy = s * (inv[3]! * lx + inv[4]! * ly + inv[5]! * lz)
+        oz = s * (inv[6]! * lx + inv[7]! * ly + inv[8]! * lz)
+      }
+    }
 
     for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
       const i3 = i * 3
       const rx = this.pos[i3]! - cx
       const ry = this.pos[i3 + 1]! - cy
@@ -660,6 +856,7 @@ export class CoreLattice {
   private solveDistance(h: number): void {
     const h2 = h * h
     for (let e = 0; e < this.ea.length; e++) {
+      if (!this.edgeAlive[e]) continue
       const i = this.ea[e]!
       const j = this.eb[e]!
       const i3 = i * 3
@@ -696,22 +893,23 @@ export class CoreLattice {
    */
   private solveVolume(h: number): void {
     // The constraint is VOLUMETRIC STRAIN, C = V/V0 - 1, not raw volume: raw
-    // volume makes C ~1e-7 mÂ³ and the compliance term swamps the gradients.
+    // volume makes C ~1e-7 m³ and the compliance term swamps the gradients.
     //
-    // Compliance is now derived from a real bulk modulus, Î± = 1/(KÂ·Vâ‚€), rather
+    // Compliance is now derived from a real bulk modulus, α = 1/(K·V₀), rather
     // than from hand-picked constants. Those constants were tuned when every
     // node had unit mass; assigning real masses made `invMass` ~60,000, and
     // since the gradient term scales with it, the whole calibration was out by
     // four orders of magnitude. The constraint became inert for EVERY material
     // and the lattice collapsed to zero volume under a press.
     //
-    // Deriving Î± from K makes it immune to that: both sides now scale with mass
+    // Deriving α from K makes it immune to that: both sides now scale with mass
     // and cell size, so the material parameter keeps its meaning if the lattice
     // resolution or the object's mass ever changes.
     const conservation = Math.min(1, Math.max(0, this.material.volumeConservation))
     const bulkModulus = 2e3 * Math.pow(1e6, conservation)
 
     for (let c = 0; c < this.va.length; c++) {
+      if (!this.cellAlive[c]) continue
       const p0 = this.va[c]! * 3
       const p1 = this.vb[c]! * 3
       const p2 = this.vc[c]! * 3
@@ -1198,6 +1396,9 @@ export class CoreLattice {
     const recover = Number.isFinite(tau) ? 1 - Math.exp(-dt / tau) : 0
 
     for (let e = 0; e < this.ea.length; e++) {
+      // A severed edge must not go on flowing its rest length: it would chase
+      // the growing gap between two separated pieces all the way out.
+      if (!this.edgeAlive[e]) continue
       const i = this.ea[e]! * 3
       const j = this.eb[e]! * 3
       const len = Math.hypot(
@@ -1299,7 +1500,7 @@ export class CoreLattice {
   }
 
   /**
-   * Total lattice volume, mÂ³. Pose-invariant, so it stays meaningful once the
+   * Total lattice volume, m³. Pose-invariant, so it stays meaningful once the
    * body can be picked up and turned — which the axis-aligned extent measures
    * do not.
    */
