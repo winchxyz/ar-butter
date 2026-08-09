@@ -21,13 +21,26 @@ const TUNING = {
   pressRange: 0.35,
   /** Per-update blend of the learned rest distance. Slow, so pressing doesn't erase it. */
   restAdapt: 0.015,
-  /** Extra press from a single finger poked at the camera, scaled from landmark z. */
-  fingerZGain: 0.5,
   /** thumb-to-index distance / hand scale: above = open, below = pinched. */
   pinchOpen: 0.55,
   pinchClosed: 0.22,
+  /**
+   * Grab latch. Ultraleap publishes 0.8 engage / 0.7 release for exactly this
+   * decision and is the only vendor that publishes a pair at all; ours is wider
+   * because our pinch is a smoothstep over a normalised distance rather than
+   * their strength curve, and a wide band is the safer error.
+   */
   grabOn: 0.7,
   grabOff: 0.45,
+  /**
+   * How long the pinch must hold its new state before the latch follows, ms.
+   *
+   * Amplitude hysteresis alone still flickers when a landmark jumps across the
+   * threshold for a single inference — at 30 Hz that is one frame, and it
+   * drops the object. The touchless-interface literature pairs hysteresis with
+   * a ~100 ms temporal debounce for this reason.
+   */
+  grabDebounceMs: 100,
   /** Fingertip collider radius in world units, at zero and full press. */
   radiusMin: 0.05,
   radiusMax: 0.095,
@@ -60,6 +73,8 @@ class Slot {
   press = 0
   pinch = 0
   grabbing = false
+  /** When the pinch first asked to flip the latch, ms. 0 = not asking. */
+  private grabSince = 0
   lastSeenMs = -Infinity
 
   reset(): void {
@@ -70,6 +85,7 @@ class Slot {
     this.press = 0
     this.pinch = 0
     this.grabbing = false
+    this.grabSince = 0
   }
 
   /** Metric landmarks, passed straight through for orientation maths. */
@@ -98,7 +114,7 @@ class Slot {
     this.hasPrev = true
 
     this.updateDepth()
-    this.updatePinch()
+    this.updatePinch(nowMs)
     this.active = true
   }
 
@@ -126,7 +142,7 @@ class Slot {
     this.press = clamp01((scale / this.restScale - 1) / TUNING.pressRange)
   }
 
-  private updatePinch(): void {
+  private updatePinch(nowMs: number): void {
     const scale = this.scale
     if (scale <= 1e-4) return
 
@@ -138,10 +154,20 @@ class Slot {
 
     // Hysteresis: a bare threshold makes the grab chatter on and off while the
     // player holds their fingers right at the boundary, which feels broken.
-    if (this.grabbing) {
-      if (this.pinch < TUNING.grabOff) this.grabbing = false
-    } else if (this.pinch > TUNING.grabOn) {
-      this.grabbing = true
+    //
+    // Plus a temporal debounce on top. Amplitude hysteresis alone still drops
+    // the object when a landmark jumps across the band for a single inference,
+    // and at 30 Hz that is one frame — invisible to the player, who only sees
+    // the butter fall out of their hand for no reason.
+    const wants = this.grabbing ? this.pinch >= TUNING.grabOff : this.pinch > TUNING.grabOn
+    if (wants === this.grabbing) {
+      this.grabSince = 0
+      return
+    }
+    if (this.grabSince === 0) this.grabSince = nowMs
+    if (nowMs - this.grabSince >= TUNING.grabDebounceMs) {
+      this.grabbing = wants
+      this.grabSince = 0
     }
   }
 
@@ -211,11 +237,19 @@ export class HandInputModel {
       for (let f = 0; f < FINGERTIPS.length; f++) {
         const lm = FINGERTIPS[f]!
 
-        // Poking one finger at the camera should press, even if the hand as a
-        // whole hasn't moved. Landmark z is relative to the wrist and negative
-        // toward the camera, so a jabbed fingertip reads as a strong negative.
-        const zRel = -slot.smoothed[lm * 3 + 2]! / Math.max(0.02, slot.restScale)
-        const press = clamp01(slot.press + zRel * TUNING.fingerZGain) * confidence
+        // Press comes from apparent hand closure ALONE — the hand growing on
+        // screen as it comes toward the camera — and never from landmark z.
+        //
+        // It used to add `-z / restScale` at gain 0.5, so up to half the press
+        // could come from MediaPipe's z. That axis is supervised on synthetic
+        // data, Google calls the output 2.5D, and it is relative to the wrist,
+        // so it is the noisiest channel the model emits. The intent was good
+        // (jab one finger at the camera and it should press without moving your
+        // whole hand) but the signal cannot carry it, and the result was a press
+        // that jumped around under a still hand. `handContacts.ts`'s own
+        // docblock already promised this — "never a z coordinate" — while the
+        // model quietly did the opposite.
+        const press = clamp01(slot.press) * confidence
 
         tips.push({
           x: points[lm * 2]!,

@@ -85,6 +85,57 @@ describe('HandInputModel depth', () => {
     expect(model.sample(now).hands[0]!.press).toBeGreaterThan(0.8)
   })
 
+  it('ignores landmark z entirely when computing press', () => {
+    // `handContacts.ts` promises in its own docblock that press is apparent hand
+    // closure and "never a z coordinate". The model used to add
+    // `-z / restScale` at gain 0.5, so up to HALF the press came from the axis
+    // MediaPipe is worst at — supervised on synthetic data, relative to the
+    // wrist, and described by Google as 2.5D. Under a still hand it jumped
+    // around, which is what "I cannot press properly" felt like.
+    const model = new HandInputModel()
+    let now = 1000
+    for (let i = 0; i < 40; i++) {
+      now += DT * 1000
+      model.update([makeHand(base)], now)
+    }
+    const flat = model.sample(now).hands[0]!.fingertips[1]!.press
+
+    // Same hand, same apparent size, index finger jabbed hard at the camera.
+    for (let i = 0; i < 40; i++) {
+      now += DT * 1000
+      model.update([makeHand({ ...base, indexZ: -0.09 })], now)
+    }
+    const jabbed = model.sample(now).hands[0]!.fingertips[1]!.press
+
+    expect(Math.abs(jabbed - flat)).toBeLessThan(0.02)
+  })
+
+  it('does not drop a grab when the pinch flickers for a single frame', () => {
+    // Amplitude hysteresis alone still loses the object when one inference puts
+    // a landmark across the band. At 30 Hz that is a single frame — invisible to
+    // the player, who only sees the butter fall out of their hand.
+    const model = new HandInputModel()
+    let now = 1000
+    const closed = { ...base, pinchRatio: 0.15 }
+    for (let i = 0; i < 40; i++) {
+      now += DT * 1000
+      model.update([makeHand(closed)], now)
+    }
+    expect(model.sample(now).hands[0]!.grabbing).toBe(true)
+
+    // One bad frame, wide open, then straight back.
+    now += DT * 1000
+    model.update([makeHand({ ...base, pinchRatio: 1.4 })], now)
+    expect(model.sample(now).hands[0]!.grabbing).toBe(true)
+
+    // A deliberate release still works.
+    for (let i = 0; i < 30; i++) {
+      now += DT * 1000
+      model.update([makeHand({ ...base, pinchRatio: 1.4 })], now)
+    }
+    expect(model.sample(now).hands[0]!.grabbing).toBe(false)
+  })
+
   it('does not let a sustained press quietly redefine the resting distance', () => {
     const model = new HandInputModel()
     let now = 1000
