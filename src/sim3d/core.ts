@@ -91,6 +91,25 @@ export const DEFAULT_CORE: CoreConfig = {
   boundYTop: 0.05,
 }
 
+/**
+ * What the GAME runs. The object floats; it is not sitting on anything.
+ *
+ * `DEFAULT_CORE` keeps gravity because the ground, friction and drop-to-tray
+ * code paths are real and tested, and deleting the tests would be the wrong way
+ * to change a design decision. But a stick lying on a tray cannot be picked up
+ * in any satisfying way: it is pinned by its own weight and by friction, so
+ * every lift fights the floor and the object never simply comes to your hand.
+ *
+ * Floating also removes the whole class of "it drifted off the tray" problems
+ * and puts the object where the locked-off camera is already looking. Debris
+ * keeps its own gravity inside the Rapier world, so shed wax still falls to the
+ * tray below — which is the only thing the tray is now for.
+ */
+export const FLOATING_CORE: CoreConfig = {
+  ...DEFAULT_CORE,
+  gravity: 0,
+}
+
 export interface SphereContact {
   x: number
   y: number

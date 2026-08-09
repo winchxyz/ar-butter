@@ -25,6 +25,50 @@
       #stage { position: fixed; inset: 0; }
       #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 
+      /*
+       * Camera preview. The whole point is that the player can SEE what is
+       * tracked — without it, a hand that is out of frame, badly lit or simply
+       * not detected is indistinguishable from a toy that is broken, which is
+       * exactly the report this exists to answer.
+       *
+       * Mirrored, because an un-mirrored preview of your own hand is genuinely
+       * disorienting: you move left and the hand on screen goes right.
+       */
+      #camera-panel {
+        position: absolute;
+        right: 1rem;
+        bottom: 1rem;
+        width: 240px;
+        aspect-ratio: 4 / 3;
+        border-radius: 10px;
+        overflow: hidden;
+        background: #16130f;
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+        opacity: 0.92;
+        pointer-events: none;
+      }
+      #camera-panel[hidden] { display: none; }
+      #camera-panel video,
+      #camera-panel canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        transform: scaleX(-1);
+      }
+      #camera-hint {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 4px 8px;
+        font: 11px/1.5 ui-monospace, Menlo, monospace;
+        color: rgba(255, 255, 255, 0.8);
+        background: linear-gradient(transparent, rgba(0, 0, 0, 0.7));
+        text-align: center;
+      }
+
       #hud {
         position: absolute;
         left: 1.25rem;
@@ -98,6 +142,11 @@
   <body>
     <div id="stage">
       <canvas id="scene"></canvas>
+      <div id="camera-panel" hidden>
+        <video id="camera-video" playsinline muted></video>
+        <canvas id="camera-overlay"></canvas>
+        <div id="camera-hint">looking for a hand…</div>
+      </div>
       <div id="hud"></div>
     </div>
 

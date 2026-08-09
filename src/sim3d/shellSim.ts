@@ -707,8 +707,17 @@ export class ShellSim {
     return n
   }
 
-  private detach(i: number, thrown?: Vector3): void {
-    this.shardState[i] = SHARD_FALLING
+  /**
+   * Take a plate off the object. Returns false if it could not go yet.
+   *
+   * A plate is only promoted to FALLING if it can actually become a rigid body,
+   * because a FALLING plate with no body is drawn from its break point — i.e.
+   * it hangs in mid-air next to the object. That is what the debris cap used to
+   * produce past 32 pieces. The one exception is when there is no debris system
+   * at all (`debris === null`, as in unit tests and if Rapier fails to load),
+   * where freezing in place is the documented best-effort fallback.
+   */
+  private detach(i: number, thrown?: Vector3): boolean {
     const shard = this.shell.shards[i]!
     const i3 = i * 3
     _p.set(this.defPos[i3]!, this.defPos[i3 + 1]!, this.defPos[i3 + 2]!)
@@ -726,7 +735,6 @@ export class ShellSim {
     const pop = 0.04 + Math.random() * 0.05
     const spawned =
       this.debris?.ready &&
-      !this.debris.atCapacity &&
       this.debris.spawn({
         shardIndex: i,
         hull: shard.geometry.getAttribute('position').array as Float32Array,
@@ -746,6 +754,13 @@ export class ShellSim {
         areaMm2: shard.areaMm2,
       })
 
+    // Physics exists but would not take it: leave the plate CRACKED and still
+    // riding the core. It gets another chance next frame. Promoting it anyway is
+    // what hung 86 of 150 plates in mid-air once the awake-body cap was reached.
+    if (this.debris && !spawned) return false
+
+    this.shardState[i] = SHARD_FALLING
+
     // The sound of a plate coming away. Distinct from the crack that preceded
     // it: a bond opening is brittle fracture, this is the last of the adhesion
     // letting go, and a piece being levered off deliberately should be louder
@@ -757,11 +772,12 @@ export class ShellSim {
       kind: 'pick',
     })
 
-    // With no physics available, freeze the plate where it broke rather than
+    // With no physics AT ALL, freeze the plate where it broke rather than
     // teleporting it: a piece that vanishes is worse than one that lingers.
     shard.restPosition.copy(_p)
     shard.restQuaternion.copy(_q)
     if (!spawned) _m.compose(_p, _q, _one).toArray(this.frames, i * 16)
+    return true
   }
 
   /** Write every attached shard's world matrix. Detached ones come from Rapier. */

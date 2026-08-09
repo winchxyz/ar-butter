@@ -8,18 +8,20 @@
  *
  * Nothing in the crack path is painted.
  */
-import { Box3, Raycaster, Vector2, Vector3 } from 'three'
+import { Box3, Plane, Raycaster, Vector2, Vector3 } from 'three'
 import { AsmrAudio } from './audio/engine'
-import { BUTTER_SQUISHY, COATINGS, HARD_WAX, type CoatingMaterial } from './materials/presets'
+import { BUTTER_PLASTIC, COATINGS, HARD_WAX, type CoatingMaterial } from './materials/presets'
 import { ButterScene } from './render3d/scene'
-import { CoreLattice, PHYSICS_DT, type SphereContact } from './sim3d/core'
+import { CoreLattice, FLOATING_CORE, PHYSICS_DT, type SphereContact } from './sim3d/core'
 import { Debris } from './sim3d/debris'
 import { Shell } from './sim3d/shell'
 import { ShellSim, type FractureEvent } from './sim3d/shellSim'
 import { Camera, CameraError } from './input/camera'
 import { HandContactMapper } from './input/handContacts'
 import { HandInputModel } from './input/handModel'
+import { HandOverlay } from './input/handOverlay'
 import { HandTracker } from './input/handTracker'
+import type { InputFrame } from './core/types'
 import { surfaceNormal } from './sim3d/chart'
 import { DEFAULT_STICK, surfacePoint, trayYFor } from './sim3d/stickGeometry'
 
@@ -42,7 +44,7 @@ const hudEl = document.getElementById('hud') as HTMLDivElement
 const shape = DEFAULT_STICK
 let coating: CoatingMaterial = HARD_WAX
 let shell = new Shell({ shape, coating, shardCount: SHARD_COUNT[coating.id] ?? 150 })
-let core = new CoreLattice(shape, BUTTER_SQUISHY)
+let core = new CoreLattice(shape, BUTTER_PLASTIC, FLOATING_CORE)
 const debris = new Debris()
 void debris.init(trayYFor(shape)).catch((err) => {
   // Debris is an enhancement: without it, broken plates simply freeze where they
@@ -55,6 +57,7 @@ let sim = new ShellSim(shell, shape, coating, core, debris)
 sim.settle()
 
 const audio = new AsmrAudio()
+audio.setCoating(coating.audio)
 let scene: ButterScene
 try {
   scene = new ButterScene(canvas, shell, coating, shape)
@@ -67,8 +70,11 @@ try {
 
 function rebuild(next: CoatingMaterial): void {
   coating = next
+  // Without this every coating sounds identical, which removes most of the
+  // reason to have five of them.
+  audio.setCoating(coating.audio)
   shell = new Shell({ shape, coating, shardCount: SHARD_COUNT[coating.id] ?? 150 })
-  core = new CoreLattice(shape, BUTTER_SQUISHY)
+  core = new CoreLattice(shape, BUTTER_PLASTIC, FLOATING_CORE)
   debris.reset()
   sim = new ShellSim(shell, shape, coating, core, debris)
   sim.settle()
@@ -82,6 +88,14 @@ function rebuild(next: CoatingMaterial): void {
 const handModel = new HandInputModel()
 const handMapper = new HandContactMapper()
 let camera: Camera | null = null
+const overlay = new HandOverlay(
+  document.getElementById('camera-panel') as HTMLElement,
+  document.getElementById('camera-video') as HTMLVideoElement,
+  document.getElementById('camera-overlay') as HTMLCanvasElement,
+  document.getElementById('camera-hint') as HTMLElement,
+)
+/** Last sampled input, kept so the overlay can draw it after the physics loop. */
+let lastFrame: InputFrame | null = null
 let tracker: HandTracker | null = null
 let mode: 'mouse' | 'camera' = 'mouse'
 let tracking = false
@@ -179,6 +193,91 @@ const MAX_DEPTH = 0.006
  * it. Until now the only interaction in the whole build was a pointer-down
  * pushing a sphere in — there was no way to move the object at all.
  */
+/**
+ * Pinch to grab, with the hands.
+ *
+ * `HandInputModel` has computed `pinch` and a latched `grabbing` per hand since
+ * it was written, with hysteresis so the grab does not flicker at the threshold,
+ * and NOTHING consumed either — `updateMouseGrab` returned immediately in camera
+ * mode, so `core.addGrip` was only ever reached from the mouse. The player could
+ * poke the butter and nothing else: no lifting, no pulling, no carrying.
+ *
+ * Depth is the hard part and the answer is not to guess it. MediaPipe's z is
+ * supervised on synthetic data and Google calls the output 2.5D, so a grab that
+ * used it would lunge at the camera. Instead the grab commits on the plane the
+ * object is already on and then tracks the hand ACROSS that plane, exactly as
+ * the mouse grab does. You can move it around and lift it; you cannot pull it
+ * toward you, which is the honest limit of one camera.
+ */
+const HAND_GRIP_BASE = 20
+const handGrips = new Map<number, boolean>()
+
+function updateHandGrab(frame: InputFrame): void {
+  for (const hand of frame.hands) {
+    const id = HAND_GRIP_BASE + hand.index
+    const held = handGrips.get(id) === true
+
+    if (hand.grabbing && !held) {
+      // Grab at the pinch POINT — midway between thumb and index — which is
+      // where a player's attention is and where they expect the object to be
+      // seized. Raycast it onto the body the same way a fingertip press does.
+      const thumb = hand.fingertips[0]
+      const index = hand.fingertips[1]
+      if (!thumb || !index) continue
+      _pinchNdc.set(
+        ((thumb.x + index.x) / 2 / Math.max(scene.aspect, 0.001)),
+        (thumb.y + index.y) / 2,
+      )
+      raycaster.setFromCamera(_pinchNdc, scene.camera)
+      const hit = raycaster.intersectObject(scene.pickProxy, false)[0]
+      if (!hit) continue
+      const local = scene.turntable.worldToLocal(hit.point.clone())
+      handPlaneZ.set(id, hit.point.z)
+      // Bigger radius and more authority than a fingertip press: this is a whole
+      // hand closing on it, not one finger.
+      if (core.addGrip(id, local.x, local.y, local.z, 0.03, 14)) handGrips.set(id, true)
+      continue
+    }
+
+    if (held) {
+      if (!hand.grabbing || hand.confidence <= 0) {
+        core.releaseGrip(id)
+        handGrips.set(id, false)
+        continue
+      }
+      const thumb = hand.fingertips[0]
+      const index = hand.fingertips[1]
+      if (!thumb || !index) continue
+      _pinchNdc.set(
+        ((thumb.x + index.x) / 2 / Math.max(scene.aspect, 0.001)),
+        (thumb.y + index.y) / 2,
+      )
+      raycaster.setFromCamera(_pinchNdc, scene.camera)
+      _plane.set(_planeNormal, -(handPlaneZ.get(id) ?? 0))
+      if (raycaster.ray.intersectPlane(_plane, _hitPoint)) {
+        const local = scene.turntable.worldToLocal(_hitPoint.clone())
+        core.moveGrip(id, local.x, local.y, local.z)
+      }
+    }
+  }
+
+  // A hand that vanished entirely never reaches the loop above, so its grip
+  // would be held forever. Tracking loss must drop the object, not freeze it.
+  for (const [id, active] of handGrips) {
+    if (!active) continue
+    if (!frame.hands.some((h) => HAND_GRIP_BASE + h.index === id)) {
+      core.releaseGrip(id)
+      handGrips.set(id, false)
+    }
+  }
+}
+
+const _pinchNdc = new Vector2()
+const _plane = new Plane()
+const _planeNormal = new Vector3(0, 0, 1)
+const _hitPoint = new Vector3()
+const handPlaneZ = new Map<number, number>()
+
 function updateMouseGrab(): void {
   if (mode === 'camera') return
 
@@ -227,6 +326,8 @@ function currentContacts(): SphereContact[] {
     handModel.aspect = scene.aspect
     const frame = handModel.sample(performance.now())
     tracking = frame.tracking
+    lastFrame = frame
+    updateHandGrab(frame)
     const result = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect)
     // Two-handed twist is retired along with the turntable: orientation now
     // comes from the body's own shape-matched rotation, so turning it means
@@ -384,6 +485,8 @@ function frame(now: number): void {
   scene.resize(canvas.clientWidth, canvas.clientHeight)
   scene.render()
 
+  if (mode === 'camera' && lastFrame) overlay.draw(lastFrame.hands, tracking, scene.aspect)
+
   const inputLabel =
     mode === 'camera'
       ? tracking
@@ -448,6 +551,10 @@ async function startCamera(): Promise<void> {
   }
 
   mode = 'camera'
+  // Show the player what the camera sees. Without this, "no hand detected",
+  // "hand out of frame" and "tracking fine but aimed elsewhere" are the same
+  // experience: nothing happens and there is no way to tell why.
+  overlay.attach(camera.video)
   begin()
 }
 

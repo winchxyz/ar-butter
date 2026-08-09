@@ -81,6 +81,42 @@ export const BUTTER_SQUISHY: CoreMaterial = {
   packMax: 0.20,
 }
 
+/**
+ * THE SHIPPED CORE. Plastic, not springy.
+ *
+ * `BUTTER_SQUISHY` above is a faithful slow-rise PU foam and it is the wrong
+ * object. Played, it reads as rubber: every dent springs back within seconds, so
+ * squeezing achieves nothing you can look at and there is no such thing as
+ * working the material. The brief has been "closer to kinetic sand" from the
+ * start, and the reference is something you deform and it STAYS deformed.
+ *
+ * `recovery90s: Infinity` is the load-bearing change and it is a switch, not a
+ * dial: `solveShapeMatch` returns immediately for a material that never
+ * recovers, so the whole global rest-shape restorer — the thing that was pulling
+ * every squeeze back out — is gone, and `relax()` stops restoring rest lengths.
+ * What is left is plastic flow, which is what a squish actually is.
+ *
+ * Softer than the foam too (e0 76 kPa -> 34 kPa) with a low yield, so a
+ * fingertip moves it rather than merely denting it.
+ */
+export const BUTTER_PLASTIC: CoreMaterial = {
+  id: 'plastic',
+  label: 'Butter squish',
+  recovery90s: Infinity,
+  e0: 34_000,
+  yieldStatic: 260,
+  yieldPermanent: 300,
+  dynamicYieldRatio: 0.9,
+  viscosity: 3_200,
+  rateCrossover: 0.003,
+  rateStiffening: 4,
+  // Some rim, well short of incompressible: it should pile up a little where a
+  // finger pushes without behaving like a fluid.
+  volumeConservation: 0.35,
+  packMin: 0.2,
+  packMax: 0.5,
+}
+
 /** Debug preset. Validates the model's range; not player-facing in v1. */
 export const KINETIC_SAND: CoreMaterial = {
   id: 'sand',

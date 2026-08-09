@@ -116,11 +116,36 @@ export class Debris {
     )
   }
 
+  /**
+   * Retire the longest-awake body to make room for a new one.
+   *
+   * Refusing the spawn instead was catastrophic and not obviously so: `detach`
+   * promoted the plate to FALLING regardless, and a FALLING plate with no body
+   * is drawn from its break point — so past the cap, every further plate froze
+   * in mid-air beside the object. Measured, shedding the whole shell left 86 of
+   * 150 plates hanging at up to +7 mm with the tray at -31 mm.
+   *
+   * Retiring the oldest is the right trade: it has been settling longest, so it
+   * is the one most likely to already be at rest.
+   */
+  private makeRoom(): void {
+    const world = this.world
+    if (!world) return
+    const oldest = this.bodies.keys().next()
+    if (oldest.done) return
+    const body = this.bodies.get(oldest.value)!
+    world.removeRigidBody(body)
+    this.bodies.delete(oldest.value)
+    this.lastSpeed.delete(oldest.value)
+    this.retired.add(oldest.value)
+  }
+
   spawn(s: DebrisSpawn): boolean {
     const world = this.world
     const rapier = this.rapier
     if (!world || !rapier) return false
     if (this.bodies.has(s.shardIndex) || this.retired.has(s.shardIndex)) return false
+    if (this.bodies.size >= MAX_AWAKE) this.makeRoom()
 
     const collider = rapier.ColliderDesc.convexHull(s.hull)
     if (!collider) return false

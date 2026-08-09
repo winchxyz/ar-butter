@@ -54,44 +54,6 @@ const TUNING = {
   /** Hard cap on simultaneously sounding one-shots. */
   maxVoices: 26,
 
-  shell: {
-    freqMin: 1900,
-    freqMax: 7800,
-    qMin: 4,
-    qMax: 13,
-    decayMin: 0.010,
-    decayMax: 0.038,
-    gain: 0.55,
-  },
-  core: {
-    freqMin: 190,
-    freqMax: 820,
-    qMin: 1.2,
-    qMax: 3.5,
-    decayMin: 0.070,
-    decayMax: 0.180,
-    gain: 0.7,
-  },
-  /** A plate levered off: lower and longer than a crack, and wetter. */
-  pick: {
-    freqMin: 700,
-    freqMax: 2600,
-    qMin: 2.0,
-    qMax: 6.0,
-    decayMin: 0.045,
-    decayMax: 0.110,
-    gain: 0.66,
-  },
-  /** A chip hitting the tray: the shortest sound in the build. */
-  land: {
-    freqMin: 1400,
-    freqMax: 5200,
-    qMin: 6,
-    qMax: 16,
-    decayMin: 0.008,
-    decayMax: 0.030,
-    gain: 0.5,
-  },
 
   /**
    * Plate area that counts as "typical", mm². Bigger plates are pitched down by
@@ -152,6 +114,48 @@ const TUNING = {
   bedHaas: 0.005,
 }
 
+/**
+ * How each event type sits relative to the MATERIAL's own voice.
+ *
+ * The material supplies the absolute pitch and ring; these are the offsets that
+ * make a crack, a plate coming away and a chip landing distinct events in the
+ * same material rather than four unrelated sounds.
+ */
+const KIND = {
+  shell: { hz: 1.0, q: 1.0, decay: 1.0, gain: 0.55 },
+  core: { hz: 0.22, q: 0.12, decay: 4.0, gain: 0.7 },
+  /** Adhesion letting go, not brittle fracture: lower, longer, wetter. */
+  pick: { hz: 0.55, q: 0.28, decay: 2.4, gain: 0.66 },
+  /** A chip on the tray. The shortest sound in the build. */
+  land: { hz: 1.3, q: 0.5, decay: 0.55, gain: 0.5 },
+} as const
+
+/**
+ * Inharmonic partial ratios.
+ *
+ * A struck plate is NOT harmonic — its overtones sit at irrational-ish ratios,
+ * which is exactly why a snapping shard reads as a solid object rather than as a
+ * musical note. These are the first few for a free plate, rounded.
+ */
+const PARTIALS = [1.0, 2.04, 3.41] as const
+
+/** Per-coating voice, taken straight from the preset's `audio` block. */
+export interface CoatingVoice {
+  f0: number
+  q: number
+  nModes: number
+  noiseRatio: number
+  crackleLambda: number
+}
+
+const DEFAULT_VOICE: CoatingVoice = {
+  f0: 1200,
+  q: 30,
+  nModes: 12,
+  noiseRatio: 0.45,
+  crackleLambda: 900,
+}
+
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
 
@@ -162,11 +166,33 @@ export class AsmrAudio {
   private activeVoices = 0
 
   private crackleBedGain: GainNode | null = null
+  private crackleFilter: BiquadFilterNode | null = null
   private squelchBedGain: GainNode | null = null
   private squelchFilter: BiquadFilterNode | null = null
 
   private bedLevel = 0
   private squelchLevel = 0
+  private voice: CoatingVoice = DEFAULT_VOICE
+
+  /**
+   * Adopt a coating's voice.
+   *
+   * Every preset has carried `f0`/`q`/`nModes`/`noiseRatio`/`crackleLambda`
+   * since the material system was written, and `AsmrAudio` never received a
+   * `CoatingMaterial` at all — so all five coatings sounded identical, which
+   * removed most of the reason to have five. Chocolate is authored as one tonal
+   * SNAP at 800 Hz and sugar glass as a 5 kHz shatter; on the ear they were the
+   * same click.
+   */
+  setCoating(voice: CoatingVoice): void {
+    this.voice = voice
+    if (this.crackleFilter && this.ctx) {
+      // Craze rate sets the bed's character: sugar glass at lambda 5000 fizzes
+      // high and fine, soft wax at 60 is a low dry rustle.
+      const hz = Math.min(7000, 900 + Math.sqrt(voice.crackleLambda) * 55)
+      this.crackleFilter.frequency.setTargetAtTime(hz, this.ctx.currentTime, 0.08)
+    }
+  }
 
   get running(): boolean {
     return this.ctx !== null && this.ctx.state === 'running'
@@ -354,6 +380,8 @@ export class AsmrAudio {
     crackleFilter.connect(crackleGain)
     this.haas(ctx, crackleGain, master)
     this.crackleBedGain = crackleGain
+    this.crackleFilter = crackleFilter
+    this.setCoating(this.voice)
 
     // Squelch bed: the dull, wet body of soft material moving. Its cutoff opens
     // with motion so faster deformation also sounds brighter, not just louder.
@@ -406,14 +434,8 @@ export class AsmrAudio {
     when: number,
     aspect: number,
   ): void {
-    const cfg =
-      event.kind === 'shell'
-        ? TUNING.shell
-        : event.kind === 'core'
-          ? TUNING.core
-          : event.kind === 'pick'
-            ? TUNING.pick
-            : TUNING.land
+    const k = KIND[event.kind]
+    const v = this.voice
     const energy = clamp01(event.energy)
     const jitter = Math.random()
 
@@ -424,25 +446,25 @@ export class AsmrAudio {
     const sizePitch = Math.min(1.8, Math.max(0.55, Math.sqrt(TUNING.refAreaMm2 / area)))
     const sizeGain = Math.min(1.4, Math.max(0.5, Math.sqrt(area / TUNING.refAreaMm2)))
 
+    // The material sets the pitch and the ring; the KIND offsets place this
+    // event within that material. Harder breaks ring a little higher.
+    const baseHz = Math.min(
+      15000,
+      v.f0 * k.hz * sizePitch * lerp(0.82, 1.25, energy * 0.7 + jitter * 0.3),
+    )
+    const q = Math.max(0.7, v.q * k.q)
+    // Ring time follows Q: a high-Q resonator IS a long one. Chocolate at q 45
+    // sustains; soft wax at q 6 thuds and stops.
+    const decay = Math.min(0.5, Math.max(0.008, (q / 40) * 0.09 * k.decay * lerp(1.3, 0.7, energy)))
+    const peak = k.gain * lerp(0.35, 1.0, energy) * sizeGain
+
     const src = ctx.createBufferSource()
     src.buffer = this.noise
     // Varying playback rate decorrelates repeated hits from the same noise
     // buffer; without it a burst of cracks sounds like one looped sample.
     src.playbackRate.value = lerp(0.75, 1.45, Math.random())
 
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'bandpass'
-    // Harder breaks ring higher and tighter — brittle failure is bright.
-    filter.frequency.value = Math.min(
-      16000,
-      lerp(cfg.freqMin, cfg.freqMax, energy * 0.7 + jitter * 0.3) * sizePitch,
-    )
-    filter.Q.value = lerp(cfg.qMin, cfg.qMax, jitter)
-
     const gain = ctx.createGain()
-    const decay = lerp(cfg.decayMax, cfg.decayMin, energy)
-    const peak = cfg.gain * lerp(0.35, 1.0, energy) * sizeGain
-
     gain.gain.setValueAtTime(0.0001, when)
     gain.gain.linearRampToValueAtTime(peak, when + 0.0012)
     gain.gain.exponentialRampToValueAtTime(0.0001, when + decay)
@@ -451,8 +473,46 @@ export class AsmrAudio {
     panner.pan.value = clamp01((event.x / Math.max(aspect, 0.001) + 1) / 2) * 2 - 1
     panner.pan.value *= TUNING.width
 
-    src.connect(filter)
-    filter.connect(gain)
+    // A struck plate is a handful of INHARMONIC resonances plus broadband noise,
+    // and `noiseRatio` is the balance between them. That balance is the whole
+    // difference between the five coatings: chocolate (noise 0.25, q 45) is
+    // nearly pure tone and reads as one SNAP; sugar glass (q 60 at 5 kHz) rings
+    // glassy; soft wax (noise 0.85, q 6) is essentially a dull thud. One shared
+    // bandpass could never express that, which is why every coating used to
+    // sound the same.
+    const tonal = 1 - clamp01(v.noiseRatio)
+    const modes = Math.max(1, Math.min(PARTIALS.length, Math.round(v.nModes / 6)))
+    const nodes: AudioNode[] = [src, gain, panner]
+
+    const broadband = ctx.createBiquadFilter()
+    broadband.type = 'bandpass'
+    broadband.frequency.value = baseHz
+    broadband.Q.value = Math.max(0.8, Math.min(6, q * 0.12))
+    const noiseGain = ctx.createGain()
+    noiseGain.gain.value = clamp01(v.noiseRatio) * 0.9 + 0.1
+    src.connect(broadband)
+    broadband.connect(noiseGain)
+    noiseGain.connect(gain)
+    nodes.push(broadband, noiseGain)
+
+    if (tonal > 0.02) {
+      for (let m = 0; m < modes; m++) {
+        const hz = baseHz * PARTIALS[m]!
+        if (hz > 16000) break
+        const res = ctx.createBiquadFilter()
+        res.type = 'bandpass'
+        res.frequency.value = hz
+        res.Q.value = Math.min(60, q)
+        const mg = ctx.createGain()
+        // Higher partials are quieter, as they are in anything struck.
+        mg.gain.value = (tonal * 1.6) / (m + 1)
+        src.connect(res)
+        res.connect(mg)
+        mg.connect(gain)
+        nodes.push(res, mg)
+      }
+    }
+
     gain.connect(panner)
     panner.connect(master)
 
@@ -462,10 +522,7 @@ export class AsmrAudio {
     this.activeVoices++
     src.onended = () => {
       this.activeVoices--
-      src.disconnect()
-      filter.disconnect()
-      gain.disconnect()
-      panner.disconnect()
+      for (const n of nodes) n.disconnect()
     }
   }
 
