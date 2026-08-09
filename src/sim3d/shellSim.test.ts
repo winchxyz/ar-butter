@@ -254,6 +254,64 @@ describe('ShellSim fatigue — working at one spot', () => {
     expect(maxDamage(sim)).toBeLessThan(0.1)
   })
 
+  it('survives an ordinary pick-up with the coating basically intact', () => {
+    // The number this pins is 12 of 444 with nothing falling off. It is worth
+    // stating what it replaced: a measurement of 145 bonds and 13 plates that
+    // was an artefact of the TEST, not the code — the harness restarted every
+    // leg of the manoeuvre from the original centroid, so the grip target
+    // teleported twice mid-carry. Grabbing a wax-coated squishy firmly enough
+    // to lift it should craze it a little, and 2.7% of the bond graph is that.
+    const { core, sim } = buildFalling()
+    const c = core.centroid(new Vector3())
+    expect(core.addGrip(0, c.x, c.y, c.z, 0.022, 12)).toBe(true)
+
+    let gx = c.x
+    let gy = c.y
+    const leg = (dx: number, dy: number, secs: number) => {
+      const n = Math.round(secs / PHYSICS_DT)
+      const x0 = gx
+      const y0 = gy
+      for (let i = 0; i < n; i++) {
+        const t = (i + 1) / n
+        gx = x0 + dx * t
+        gy = y0 + dy * t
+        core.moveGrip(0, gx, gy, c.z)
+        core.step(PHYSICS_DT, [])
+        sim.step(PHYSICS_DT)
+      }
+    }
+    leg(0, 0.02, 3)
+    leg(0.012, 0, 1.5)
+    leg(0, -0.02, 3)
+    core.releaseGrip(0)
+    idle(core, sim, 2)
+
+    expect(sim.openBondCount).toBeLessThanOrEqual(25)
+    expect(sim.fallenCount).toBe(0)
+  })
+
+  it('is not shattered by a grip target that teleports', () => {
+    // Tracking jitter, not player intent: MediaPipe re-acquiring a hand or
+    // swapping left for right moves a landmark the width of the frame between
+    // one inference and the next. The force limit was documented as the defence
+    // against exactly this and is not one — clamping force does not clamp
+    // displacement when a node's inverse mass is ~59,800, and the measured
+    // damage is identical at forceScale 8 and 60. Rate-limiting the target does
+    // reach it: a 90 mm one-frame jump went from 303 bonds and 50 plates lost
+    // to 86 and 4.
+    const { core, sim } = buildFalling()
+    const c = core.centroid(new Vector3())
+    core.addGrip(0, c.x, c.y, c.z, 0.022, 12)
+    idle(core, sim, 1)
+    core.moveGrip(0, c.x + 0.09, c.y, c.z)
+    idle(core, sim, 3)
+    core.releaseGrip(0)
+    idle(core, sim, 2)
+
+    expect(sim.openBondCount).toBeLessThan(150)
+    expect(sim.fallenCount).toBeLessThan(15)
+  })
+
   it('counts plates that actually left separately from cracked ones', () => {
     // `detachedCount` is CRACKED + FALLING and was printed as "fallen", which
     // inflated every figure anyone quoted about this system.

@@ -548,6 +548,65 @@ if (import.meta.env.DEV) {
         })
         return res.json()
       },
+      /**
+       * Orbit the camera and save one capture per viewpoint.
+       *
+       * The shipped camera is a single locked-off macro shot, and judging the
+       * scene through it alone has hidden real defects more than once — the
+       * tray plane sat 42 mm above the butter and occluded it entirely, and the
+       * pick proxy stood where the body used to be. Neither was visible from
+       * the front. Anything visual gets checked from every side.
+       *
+       * Restores the camera before returning, so the game is never left
+       * looking somewhere else.
+       */
+      angles: async (name = 'view', w = 720, h = 405) => {
+        const cam = scene.camera
+        const pos = cam.position.clone()
+        const quat = cam.quaternion.clone()
+        const fov = cam.fov
+
+        // Radius from the body, not from the origin: the object sits on a tray
+        // well below the world centre.
+        const target = core.centroid(new Vector3())
+        const r = pos.distanceTo(target)
+        const views: Array<[string, number, number, number]> = [
+          // label, azimuth deg, elevation deg, fov
+          ['front', 0, 12, 16],
+          ['front-wide', 0, 12, 34],
+          ['right', 90, 12, 16],
+          ['back', 180, 12, 16],
+          ['left', 270, 12, 16],
+          ['top', 0, 85, 24],
+          ['bottom', 0, -70, 24],
+          ['three-quarter', 40, 28, 20],
+        ]
+
+        const saved: string[] = []
+        for (const [label, az, el, f] of views) {
+          const a = (az * Math.PI) / 180
+          const e = (el * Math.PI) / 180
+          cam.fov = f
+          cam.position.set(
+            target.x + r * Math.cos(e) * Math.sin(a),
+            target.y + r * Math.sin(e),
+            target.z + r * Math.cos(e) * Math.cos(a),
+          )
+          cam.lookAt(target)
+          cam.updateProjectionMatrix()
+          const hook = (window as unknown as {
+            __butter: { save: (n: string, w: number, h: number) => Promise<unknown> }
+          }).__butter
+          await hook.save(`${name}-${label}`, w, h)
+          saved.push(`${name}-${label}`)
+        }
+
+        cam.position.copy(pos)
+        cam.quaternion.copy(quat)
+        cam.fov = fov
+        cam.updateProjectionMatrix()
+        return saved
+      },
     },
   })
 }

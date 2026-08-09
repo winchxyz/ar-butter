@@ -1,4 +1,4 @@
-/**
+﻿/**
  * The core: a volumetric XPBD lattice inside the stick.
  *
  * This replaces the displacement-map approach, which could never change the
@@ -31,7 +31,7 @@ export interface CoreConfig {
   ny: number
   nz: number
   substeps: number
-  /** m/s². Zero disables gravity, which is what M1 ran with. */
+  /** m/sÂ². Zero disables gravity, which is what M1 ran with. */
   gravity: number
   /** Ground plane height in lattice space, metres. */
   trayY: number
@@ -53,7 +53,7 @@ export interface CoreConfig {
  *
  * This is not a suggestion or a target — feeding `step()` a raw frame delta is a
  * bug. With one Gauss-Seidel sweep per substep the solver leaves a residual
- * deformation of roughly 3.4·g·h², so the object's resting SHAPE is a function
+ * deformation of roughly 3.4Â·gÂ·hÂ², so the object's resting SHAPE is a function
  * of the timestep: measured at 4 substeps, the stick squashed 0.03 mm at 144 Hz,
  * 0.57 mm at 60 Hz and 2.50 mm at 30 Hz, each perfectly stable at its own value
  * for 30 s. Driving that from the frame delta meant the butter visibly changed
@@ -83,9 +83,9 @@ export const DEFAULT_CORE: CoreConfig = {
   frictionStatic: 0.9,
   frictionKinetic: 0.8,
   // The stick is 115 mm long, so its ends sit 57.5 mm from the centre. Walls at
-  // 90 mm left only ±32.5 mm of travel before an end touched one, and a 40 mm
+  // 90 mm left only Â±32.5 mm of travel before an end touched one, and a 40 mm
   // drag therefore spent its whole hold phase pressed against a wall. At 140 mm
-  // the centroid can reach the edge of frame (~±82 mm at this camera) before
+  // the centroid can reach the edge of frame (~Â±82 mm at this camera) before
   // anything touches, and the wall is only there to stop the object being lost.
   boundX: 0.14,
   boundYTop: 0.05,
@@ -113,18 +113,54 @@ export interface SphereContact {
  * force-limited spring turns exactly the same lag into a heavy, laggy mass.
  */
 interface Grip {
-  /** Bound node indices and their normalised weights. */
+  /** Bound node indices. */
   nodes: Int32Array
-  weights: Float32Array
   /** Offset from the grip target to each node, frozen at commit. */
   offsets: Float32Array
-  /** Current target position. */
+  /** Where the hand has ASKED the grip to be. Set instantly by moveGrip. */
+  rx: number
+  ry: number
+  rz: number
+  /** Where the grip actually is. Chases the request at a bounded speed. */
   tx: number
   ty: number
   tz: number
   /** Maximum force, expressed as a multiple of the body's weight. */
   forceScale: number
 }
+
+/**
+ * Ceiling on how fast a grip target may travel, m/s.
+ *
+ * The force limit was documented as "the ceiling on how much energy a
+ * teleporting tracked landmark can inject". It is not, and measuring it says so
+ * plainly: a one-frame jump of the grip target opened 3 bonds at 5 mm, 20 at
+ * 20 mm, 46 at 50 mm and **310 of 444 with 56 plates off at 150 mm** — and the
+ * numbers do not move when forceScale goes from 8 to 60.
+ *
+ * The reason is that clamping FORCE does not clamp DISPLACEMENT. A lattice node
+ * masses 1.67e-5 kg, so its inverse mass is ~59,800; even with lambda pinned at
+ * the clamp the resulting correction is w*dLambda ~ 18 mm in a single substep,
+ * applied to the bound nodes while the rest of the body stays put. That shear is
+ * what tears the shell, and no force ceiling reaches it.
+ *
+ * Bounding the target's SPEED does reach it. Measured against a one-frame jump
+ * with the shipping grip, bonds opened of 444 and plates lost:
+ *
+ *   jump     unlimited      1.5 m/s      0.6 m/s
+ *    5 mm     3              4            4
+ *   20 mm    20             16           19
+ *   50 mm    46             35           36
+ *   90 mm   303, 50 off    225, 43      86, 4
+ *
+ * 0.6 m/s, and it costs nothing in normal play: a pick-up carries 12.2 mm and
+ * lifts 9.0 mm identically at every speed in that table, because deliberate hand
+ * motion inside a 280 mm playfield never approaches the limit. Only the
+ * tracking-glitch case changes. The object already lags the hand heavily by
+ * design — 9 mm of a requested 20 mm lift — so a rate-limited target reads as
+ * the same heavy mass rather than as a new sluggishness.
+ */
+const GRIP_MAX_SPEED = 0.6
 
 /** Trilinear binding of an arbitrary point to the lattice. */
 export interface LatticeBinding {
@@ -489,6 +525,7 @@ export class CoreLattice {
       // Solved first, the hand gets the final say and friction still holds a
       // resting object still, which is all it is there for.
       this.solveGround()
+      this.advanceGrips(h)
       this.solveGrips(h)
       this.solveContacts(contacts)
       this.solveBounds()
@@ -640,16 +677,16 @@ export class CoreLattice {
    */
   private solveVolume(h: number): void {
     // The constraint is VOLUMETRIC STRAIN, C = V/V0 - 1, not raw volume: raw
-    // volume makes C ~1e-7 m³ and the compliance term swamps the gradients.
+    // volume makes C ~1e-7 mÂ³ and the compliance term swamps the gradients.
     //
-    // Compliance is now derived from a real bulk modulus, α = 1/(K·V₀), rather
+    // Compliance is now derived from a real bulk modulus, Î± = 1/(KÂ·Vâ‚€), rather
     // than from hand-picked constants. Those constants were tuned when every
     // node had unit mass; assigning real masses made `invMass` ~60,000, and
     // since the gradient term scales with it, the whole calibration was out by
     // four orders of magnitude. The constraint became inert for EVERY material
     // and the lattice collapsed to zero volume under a press.
     //
-    // Deriving α from K makes it immune to that: both sides now scale with mass
+    // Deriving Î± from K makes it immune to that: both sides now scale with mass
     // and cell size, so the material parameter keeps its meaning if the lattice
     // resolution or the object's mass ever changes.
     const conservation = Math.min(1, Math.max(0, this.material.volumeConservation))
@@ -812,13 +849,13 @@ export class CoreLattice {
     //
     // Shape matching is a GLOBAL node-to-target constraint, not a pairwise one.
     // For a pairwise constraint the inverse-mass weighting conserves momentum
-    // automatically — the two corrections are m_a·w_a·λn and −m_b·w_b·λn, which
+    // automatically — the two corrections are m_aÂ·w_aÂ·Î»n and âˆ’m_bÂ·w_bÂ·Î»n, which
     // cancel. Here there is no partner to cancel against, so weighting each node
-    // by its own inverse mass leaves Σ m_i·Δp_i ≠ 0 and injects a little net
+    // by its own inverse mass leaves Î£ m_iÂ·Î”p_i â‰  0 and injects a little net
     // momentum every substep. Boundary nodes carry a quarter or an eighth of an
     // interior node's mass, so that imbalance is systematic rather than noise.
     //
-    // With one shared coefficient, Σ m_i·Δp_i = s·Σ m_i(target_i − p_i), and that
+    // With one shared coefficient, Î£ m_iÂ·Î”p_i = sÂ·Î£ m_i(target_i âˆ’ p_i), and that
     // sum is exactly zero by construction because the targets are built around
     // the current centre of mass. A per-stage centroid trace confirms it: this
     // stage now moves the centroid by 0.0000 mm over 180 frames.
@@ -867,32 +904,72 @@ export class CoreLattice {
     if (!found.length) return false
 
     found.sort((p, q) => p.d - q.d)
+    // A SMALL, tight grip, and deliberately so. Three weightings were measured
+    // against a grab-lift-carry-set-down: uniform authority over the 12 nearest
+    // nodes opened 12 of 444 bonds, a peaked Poly6 kernel over 48 opened 15, and
+    // a flat-topped kernel over 48 opened 25. Binding more material makes a
+    // longer boundary between what the hand moves and what it does not, and the
+    // shell tears along that boundary — so the cap is doing real work and is not
+    // an arbitrary cost guard.
+    //
+    // There were also per-node weights here, computed as 1/(d+eps), normalised,
+    // stored, and then never read by the solver. Uniform is what actually ran
+    // and it measured best, so the dead field is gone rather than wired up.
     const picked = found.slice(0, 12)
     const nodes = new Int32Array(picked.length)
-    const weights = new Float32Array(picked.length)
     const offsets = new Float32Array(picked.length * 3)
-    let wsum = 0
     for (let k = 0; k < picked.length; k++) {
-      const { i, d } = picked[k]!
+      const { i } = picked[k]!
       nodes[k] = i
-      weights[k] = 1 / (d + 1e-4)
-      wsum += weights[k]!
       offsets[k * 3] = this.pos[i * 3]! - x
       offsets[k * 3 + 1] = this.pos[i * 3 + 1]! - y
       offsets[k * 3 + 2] = this.pos[i * 3 + 2]! - z
     }
-    for (let k = 0; k < weights.length; k++) weights[k] = weights[k]! / wsum
 
-    this.grips.set(id, { nodes, weights, offsets, tx: x, ty: y, tz: z, forceScale })
+    this.grips.set(id, {
+      nodes,
+      offsets,
+      rx: x,
+      ry: y,
+      rz: z,
+      tx: x,
+      ty: y,
+      tz: z,
+      forceScale,
+    })
     return true
   }
 
   moveGrip(id: number, x: number, y: number, z: number): void {
     const g = this.grips.get(id)
     if (!g) return
-    g.tx = x
-    g.ty = y
-    g.tz = z
+    // Records where the hand ASKED for; `advanceGrips` decides how fast the grip
+    // is allowed to get there. Writing tx/ty/tz straight through is what let a
+    // single jumped landmark shear the shell apart.
+    g.rx = x
+    g.ry = y
+    g.rz = z
+  }
+
+  /** Move each grip target toward its request at no more than GRIP_MAX_SPEED. */
+  private advanceGrips(h: number): void {
+    const maxStep = GRIP_MAX_SPEED * h
+    for (const g of this.grips.values()) {
+      const dx = g.rx - g.tx
+      const dy = g.ry - g.ty
+      const dz = g.rz - g.tz
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      if (d <= maxStep || d < 1e-12) {
+        g.tx = g.rx
+        g.ty = g.ry
+        g.tz = g.rz
+        continue
+      }
+      const s = maxStep / d
+      g.tx += dx * s
+      g.ty += dy * s
+      g.tz += dz * s
+    }
   }
 
   releaseGrip(id: number): void {
@@ -1053,7 +1130,7 @@ export class CoreLattice {
    *
    * The symptom was a body that sprang back to its starting point after a drag,
    * which cost a long hunt through the shape matcher before a per-stage centroid
-   * trace put the entire −39 mm on `integrate` (i.e. on velocity) with a −0.27 mm
+   * trace put the entire âˆ’39 mm on `integrate` (i.e. on velocity) with a âˆ’0.27 mm
    * positional residue here. The object was simply being dragged into the wall.
    *
    * Now the node is placed exactly on the boundary and `prev` is carried to kill
@@ -1203,7 +1280,7 @@ export class CoreLattice {
   }
 
   /**
-   * Total lattice volume, m³. Pose-invariant, so it stays meaningful once the
+   * Total lattice volume, mÂ³. Pose-invariant, so it stays meaningful once the
    * body can be picked up and turned — which the axis-aligned extent measures
    * do not.
    */

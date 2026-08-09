@@ -85,18 +85,36 @@ still wrong is the *shape* of what comes off.
   in the band where fatigue can reach them. Do this before re-tuning
   `FATIGUE_FLOOR`, because widening moves the histogram the floor is fitted to.
 
-## 1b. Handling the object shatters a third of the shell
+## 1b. Grip robustness — mostly a false alarm, one real bug
 
-Separate from the above and probably wrong. Measured on a firm grab — grip the
-centroid at the shipping strength, lift 20 mm, carry 12 mm, set down — **145 of
-444 bonds open and 13 plates come off**, before any fatigue is involved. A gentle
-5 mm lift leaves a peak of 0.005 of threshold and opens nothing, so it scales
-with roughness, which is right in principle. But a third of the coating for one
-firm pick-up is not what the reference shows, and picking the object up is meant
-to be the primary manipulation verb.
+An earlier draft claimed a firm pick-up opened 145 of 444 bonds and dropped 13
+plates. **That was an artefact of the test, not the code.** The harness restarted
+each leg of the carry from the *original* centroid, so the grip target teleported
+twice mid-manoeuvre. A correctly-pathed pick-up opens **9–12 bonds of 444 and
+drops nothing** — about 2.7 % of the bond graph, which is a reasonable amount of
+crazing for gripping a wax-coated squishy hard enough to lift it.
 
-Worth checking whether the grip's 60× authority is deforming the lattice far more
-than a real hand would, before treating it as a shell-side problem.
+The accident did expose a real bug, now fixed: **a teleporting grip target
+shredded the shell, and the force limit did not protect against it.** Measured at
+one-frame jumps: 3 bonds at 5 mm, 20 at 20 mm, 46 at 50 mm, and 303 with 50
+plates lost at 90 mm — with results *identical* at `forceScale` 8 and 60.
+Clamping force does not clamp displacement when a node's inverse mass is ~59,800;
+even pinned at the clamp, one substep moves a bound node ~18 mm while the rest of
+the body stays. Rate-limiting the grip target to 0.6 m/s takes the 90 mm case to
+86 bonds and 4 plates, and costs nothing in normal play. This matters because
+MediaPipe moves a landmark across the frame whenever it re-acquires or swaps
+hands — it is a routine event, not an edge case.
+
+Still open, and worth measuring rather than assuming:
+
+- **The grip binds only 12 nodes and shell damage rises if it binds more** —
+  measured 12 bonds for uniform authority over 12 nodes, 15 for a peaked kernel
+  over 48, 25 for a flat-topped kernel over 48. A larger bound region means a
+  longer boundary between what the hand moves and what it does not, and the shell
+  tears along it. That suggests the real improvement is a grip that accelerates
+  the *whole body* rather than dragging it by its middle.
+- **The object lags the hand heavily**: a requested 20 mm lift produces 9 mm.
+  Intended ("heavy, laggy mass") but never judged on screen.
 
 ## 2. The look pack
 
