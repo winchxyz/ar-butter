@@ -154,22 +154,22 @@ Measured against the research's gates, p5–p95 across the object went **10.1 �
 
 ## 3. Audio — where most of the ASMR payload actually lives
 
-Four things landed with the pick/knock work: plates now make a sound when they
-are levered off (`pick`) and when they hit the tray (`land`), `areaMm2` is
-carried through so a plate rings like its size, `audio.update` runs every frame
-rather than only on fracture frames (the old gate parked the crackle bed at its
-last gain forever, and would have swallowed every landing), the squelch bed is
-driven by `core.motion` rather than by a fracture count, and there is a brickwall
-limiter. What is left:
+Most of this section has landed. Plates make a sound when they are levered off
+(`pick`) and when they hit the tray (`land`); `areaMm2` is carried through so a
+plate rings like its size; `audio.update` runs every frame rather than only on
+fracture frames (the old gate parked the crackle bed at its last gain forever and
+would have swallowed every landing); the squelch bed is driven by `core.motion`
+rather than by a fracture count; there is a brickwall limiter; and the master EQ
+and stereo decorrelation are in.
 
-- **Cut around 5 kHz, don't boost it.** There is no EQ in the master chain at
-  all, and the shell one-shot bandpass sweeps 1900–7800 Hz with Q up to 13,
-  landing crack energy at ~5.7 kHz. Tingle intensity correlates with *lower*
-  amplitude near 5 kHz, so this is not merely missing — it is inverted.
-- **Decorrelate rather than spatialise.** `makeNoiseBuffer` allocates one channel
-  and both beds connect straight to master: interaural cross-correlation 1.0, the
-  worst case for the strongest single correlate in the research (r = −0.89).
-  Skipping HRTF was the easy half; decorrelation is the load-bearing half.
+Both of the last two are measurable rather than a matter of taste, and
+`__butter.audioResponse()` measures them. Delivered response, in dB:
+200 Hz 0.0 · 2 kHz −0.6 · **3.5 kHz −2.9** · **5 kHz −5.6** · 6 kHz −4.2 ·
+8 kHz −2.0 · 14 kHz −9.6 — so 5 kHz is the minimum, which is the point.
+Interaural cross-correlation of a bed: **1.0 → −0.004**.
+
+What is left:
+
 - **Ship the anticipation tell.** Tingles are predicted from a window 1500–750 ms
   *before* them. `evaluateBonds()` already computes `worst = max(strain −
   threshold)` across every bond and then discards it into a local.
@@ -299,7 +299,12 @@ Good for the mood, and it doubles as an anti-spam mechanic. Note this needs
 - **Vitest runs with no DOM environment**, so `main.ts`, `scene.ts`,
   `shellRenderer.ts`, `engine.ts`, `camera.ts`, `handTracker.ts` and `debris.ts`
   are never executed by any test. That is the wiring layer, and nearly every
-  defect in this document lives there.
+  defect in this document lives there. The audio numbers above are a concrete
+  casualty: there is no `AudioContext` in Node, so the EQ shape and the
+  correlation figure can only be measured from the browser console via
+  `__butter.audioResponse()` and cannot be regressed in CI. A hand-rolled biquad
+  in the test would be worse than none — it would be asserting a second
+  implementation's idea of the filter, not the one that ships.
 - **Mobile is shipped for but not built for.** `index.html` sets
   `width=device-width, user-scalable=no`, yet every affordance is desktop:
   number keys, right-click, `pointerleave`, no `touch-action: none`, and a ~17 MB

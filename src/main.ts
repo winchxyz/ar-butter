@@ -471,6 +471,25 @@ if (import.meta.env.DEV) {
       get core() {
         return core
       },
+      get audio() {
+        return audio
+      },
+      /**
+       * The two audio numbers the research puts a figure on, measured rather
+       * than trusted: the delivered magnitude response in dB, and interaural
+       * cross-correlation of a bed (1 = mono, 0 = fully decorrelated).
+       */
+      audioResponse: async () => {
+        const ctx = new OfflineAudioContext(1, 128, 48000)
+        const freqs = [200, 1000, 2000, 3500, 5000, 6000, 8000, 10000, 14000]
+        const db = AsmrAudio.measureEq(ctx, freqs)
+        return {
+          responseDb: Object.fromEntries(
+            freqs.map((f, i) => [`${f}Hz`, +db[i]!.toFixed(2)]),
+          ),
+          interauralCorrelation: +(await audio.measureDecorrelation()).toFixed(4),
+        }
+      },
       /** M1 acceptance, runnable from the console: grab, drag, release, wait. */
       dragTest: (dx = 0.04, holdSeconds = 1.5, waitSeconds = 5) => {
         const start = core.centroid(new Vector3())

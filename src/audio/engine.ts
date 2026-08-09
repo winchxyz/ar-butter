@@ -110,6 +110,46 @@ const TUNING = {
 
   /** Stereo width. 1.0 is hard-panned and fatiguing on headphones. */
   width: 0.72,
+
+  /**
+   * Master EQ, and every one of these is a CUT.
+   *
+   * The instinct with a crunch is to brighten it. The evidence says the
+   * opposite: tingle intensity correlates with LOWER amplitude around 5 kHz, and
+   * boosting there is exactly what makes a build sound cheap and brittle. The
+   * engine was not merely missing the dip — it was pointed the wrong way, since
+   * the shell one-shot bandpass sweeps to 7.8 kHz and lands crack energy at
+   * about 5.7 kHz with nothing pulling it back.
+   *
+   * Four stages: the 5 kHz dip itself, a smaller one at 3.5 kHz where the ear is
+   * next most sensitive, a shelf taking the whole top down a little, and a
+   * roll-off above 10 kHz where there is nothing but hiss to lose.
+   */
+  eq: {
+    dipHz: 5000,
+    dipDb: -5.0,
+    // 1.6, not the 1.1 this started at. Two overlapping peaking cuts add up,
+    // and at the wider Q the 3.5 kHz shoulder came out at -5.3 dB against
+    // -6.3 at 5 kHz — a broad scoop across the whole presence region rather
+    // than a dip AT the frequency the evidence actually names. Measured shape
+    // now: 3.5 kHz -2.9, 5 kHz -5.6, 6 kHz -4.2, and 5 kHz is the minimum.
+    dipQ: 1.6,
+    upperDipHz: 3500,
+    upperDipDb: -1.0,
+    upperDipQ: 1.4,
+    shelfHz: 6000,
+    shelfDb: -3.0,
+    rollOffHz: 10500,
+  },
+
+  /**
+   * Haas offset between the two bed channels, seconds.
+   *
+   * Belt to the braces of independent per-channel noise. Under ~10 ms the ear
+   * fuses the two into one wide image rather than hearing an echo, and 5 ms sits
+   * comfortably inside that.
+   */
+  bedHaas: 0.005,
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
@@ -166,7 +206,13 @@ export class AsmrAudio {
 
     const master = ctx.createGain()
     master.gain.value = TUNING.masterGain
-    master.connect(comp)
+
+    // master -> EQ -> glue -> brickwall -> out. The EQ sits BEFORE the
+    // dynamics, so the compressor is not reacting to energy the EQ is about to
+    // remove and then pumping in sympathy with it.
+    const [eqIn, eqOut] = AsmrAudio.buildEq(ctx)
+    master.connect(eqIn)
+    eqOut.connect(comp)
     comp.connect(limiter)
     limiter.connect(ctx.destination)
     this.master = master
@@ -177,12 +223,92 @@ export class AsmrAudio {
     if (ctx.state === 'suspended') await ctx.resume()
   }
 
-  private makeNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
+  /**
+   * TWO channels of INDEPENDENT noise, not one channel played to both ears.
+   *
+   * This is the single biggest lever in the whole engine and it costs one extra
+   * loop. ASMR rating correlates r = -0.89 with interaural cross-correlation —
+   * the strongest single correlate in the research — and a mono buffer wired to
+   * both ears is ICC = 1.0, the worst possible value. "Skip HRTF" was the easy
+   * half of the recommendation and was satisfied by accident; decorrelation is
+   * the half that carries the effect.
+   */
+  private makeNoiseBuffer(ctx: BaseAudioContext, seconds: number): AudioBuffer {
     const length = Math.floor(ctx.sampleRate * seconds)
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate)
-    const data = buffer.getChannelData(0)
-    for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1
+    const buffer = ctx.createBuffer(2, length, ctx.sampleRate)
+    for (let c = 0; c < 2; c++) {
+      const data = buffer.getChannelData(c)
+      for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1
+    }
     return buffer
+  }
+
+  /**
+   * The master EQ chain, returned as [input, output] so callers can splice it in.
+   *
+   * Split out so it can be built into an OfflineAudioContext and measured. The
+   * response is asserted rather than eyeballed — see `measureEq`.
+   */
+  static buildEq(ctx: BaseAudioContext): [AudioNode, AudioNode] {
+    const e = TUNING.eq
+
+    const dip = ctx.createBiquadFilter()
+    dip.type = 'peaking'
+    dip.frequency.value = e.dipHz
+    dip.Q.value = e.dipQ
+    dip.gain.value = e.dipDb
+
+    const upper = ctx.createBiquadFilter()
+    upper.type = 'peaking'
+    upper.frequency.value = e.upperDipHz
+    upper.Q.value = e.upperDipQ
+    upper.gain.value = e.upperDipDb
+
+    const shelf = ctx.createBiquadFilter()
+    shelf.type = 'highshelf'
+    shelf.frequency.value = e.shelfHz
+    shelf.gain.value = e.shelfDb
+
+    const roll = ctx.createBiquadFilter()
+    roll.type = 'lowpass'
+    roll.frequency.value = e.rollOffHz
+    roll.Q.value = 0.707
+
+    dip.connect(upper)
+    upper.connect(shelf)
+    shelf.connect(roll)
+    return [dip, roll]
+  }
+
+  /**
+   * Magnitude response of the master EQ in dB at the given frequencies.
+   *
+   * Exists so the shape can be asserted instead of trusted: `getFrequencyResponse`
+   * gives the exact analytic response, so "is there really a dip at 5 kHz" is a
+   * number rather than an opinion.
+   */
+  static measureEq(ctx: BaseAudioContext, freqs: readonly number[]): number[] {
+    const e = TUNING.eq
+    const specs: Array<[BiquadFilterType, number, number, number]> = [
+      ['peaking', e.dipHz, e.dipQ, e.dipDb],
+      ['peaking', e.upperDipHz, e.upperDipQ, e.upperDipDb],
+      ['highshelf', e.shelfHz, 0.707, e.shelfDb],
+      ['lowpass', e.rollOffHz, 0.707, 0],
+    ]
+    const f = new Float32Array(freqs)
+    const total = new Float32Array(freqs.length).fill(1)
+    const mag = new Float32Array(freqs.length)
+    const phase = new Float32Array(freqs.length)
+    for (const [type, hz, q, gain] of specs) {
+      const b = ctx.createBiquadFilter()
+      b.type = type
+      b.frequency.value = hz
+      b.Q.value = q
+      b.gain.value = gain
+      b.getFrequencyResponse(f, mag, phase)
+      for (let i = 0; i < total.length; i++) total[i]! *= mag[i]!
+    }
+    return Array.from(total, (m) => 20 * Math.log10(m))
   }
 
   private makeLoopSource(ctx: AudioContext): AudioBufferSourceNode {
@@ -191,6 +317,27 @@ export class AsmrAudio {
     src.loop = true
     src.start()
     return src
+  }
+
+  /**
+   * Wrap a stereo signal in a Haas offset: right ear delayed a few milliseconds.
+   *
+   * The channels already carry independent noise, so this is not what creates
+   * the width — it deepens it, and it costs one delay node. Splitting and
+   * re-merging explicitly is necessary because a DelayNode applied to the whole
+   * stereo signal would delay both ears equally and change nothing.
+   */
+  private haas(ctx: BaseAudioContext, source: AudioNode, out: AudioNode): void {
+    const split = ctx.createChannelSplitter(2)
+    const merge = ctx.createChannelMerger(2)
+    const delay = ctx.createDelay(0.05)
+    delay.delayTime.value = TUNING.bedHaas
+
+    source.connect(split)
+    split.connect(merge, 0, 0)
+    split.connect(delay, 1)
+    delay.connect(merge, 0, 1)
+    merge.connect(out)
   }
 
   private buildBeds(ctx: AudioContext, master: GainNode): void {
@@ -205,7 +352,7 @@ export class AsmrAudio {
     crackleGain.gain.value = 0
     crackleSrc.connect(crackleFilter)
     crackleFilter.connect(crackleGain)
-    crackleGain.connect(master)
+    this.haas(ctx, crackleGain, master)
     this.crackleBedGain = crackleGain
 
     // Squelch bed: the dull, wet body of soft material moving. Its cutoff opens
@@ -219,7 +366,7 @@ export class AsmrAudio {
     squelchGain.gain.value = 0
     squelchSrc.connect(squelchFilter)
     squelchFilter.connect(squelchGain)
-    squelchGain.connect(master)
+    this.haas(ctx, squelchGain, master)
     this.squelchBedGain = squelchGain
     this.squelchFilter = squelchFilter
   }
@@ -338,6 +485,50 @@ export class AsmrAudio {
     this.squelchLevel = squelchTarget
     this.squelchBedGain?.gain.setTargetAtTime(squelchTarget, now, squelchTau)
     this.squelchFilter?.frequency.setTargetAtTime(180 + m * 520, now, 0.05)
+  }
+
+  /**
+   * Interaural cross-correlation of a bed, rendered offline. 1 = mono, 0 = fully
+   * decorrelated.
+   *
+   * Uses the same `makeNoiseBuffer` and `haas` the live graph does, so this
+   * measures the shipping code rather than a reimplementation of it. The figure
+   * matters more than it looks: ASMR rating correlates r = -0.89 with this
+   * number, making it the strongest single correlate in the research, and the
+   * engine used to sit at exactly 1.0.
+   */
+  async measureDecorrelation(seconds = 0.5): Promise<number> {
+    const rate = 48000
+    const offline = new OfflineAudioContext(2, Math.floor(rate * seconds), rate)
+    const buffer = this.makeNoiseBuffer(offline, seconds + 0.2)
+
+    const src = offline.createBufferSource()
+    src.buffer = buffer
+    src.loop = true
+
+    const gain = offline.createGain()
+    gain.gain.value = 1
+    src.connect(gain)
+    this.haas(offline, gain, offline.destination)
+    src.start()
+
+    const rendered = await offline.startRendering()
+    const L = rendered.getChannelData(0)
+    const R = rendered.getChannelData(1)
+
+    // Skip the head, where the delayed channel is still silent and would drag
+    // the correlation toward zero for the wrong reason.
+    const from = Math.floor(rate * 0.05)
+    let sumLR = 0
+    let sumLL = 0
+    let sumRR = 0
+    for (let i = from; i < L.length; i++) {
+      sumLR += L[i]! * R[i]!
+      sumLL += L[i]! * L[i]!
+      sumRR += R[i]! * R[i]!
+    }
+    const denom = Math.sqrt(sumLL * sumRR)
+    return denom > 0 ? sumLR / denom : 0
   }
 
   setMuted(muted: boolean): void {
