@@ -1,0 +1,17 @@
+# Normalise to LF in the repository, whatever the working copy uses. Without
+# this, a Windows checkout commits CRLF and CI on Linux sees every file as
+# modified — and diffs become useless the moment a second machine touches it.
+* text=auto eol=lf
+
+# Binary assets must never be line-ending converted.
+*.glb binary
+*.wasm binary
+*.task binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.mp3 binary
+*.wav binary
+
+# Generated: collapse it in diffs and exclude it from language statistics.
+package-lock.json -diff linguist-generated

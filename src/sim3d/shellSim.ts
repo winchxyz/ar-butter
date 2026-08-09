@@ -1,0 +1,461 @@
+/**
+ * Fracture over the shard graph, driven by the deforming core.
+ *
+ * The causal chain, which is the entire point of the rewrite:
+ *
+ *   contact -> CORE LATTICE deforms -> rigid plates riding it move apart and
+ *   tilt -> bond strain crosses a Weibull threshold -> the crack floods the bond
+ *   graph in one frame -> union-find finds a component cut free -> it becomes a
+ *   rigid body and falls
+ *
+ * Nothing here is a texture. A "crack" is two plates that are no longer bonded
+ * and have physically moved apart; what shows between them is the core.
+ *
+ * Two behaviours come straight from frame-stepping real footage:
+ *
+ * 1. **A crack appears at full length in ONE frame.** Paraffin's terminal crack
+ *    speed is ~93-139 m/s, so 100 mm takes 0.7-1.1 ms — a twentieth of a frame,
+ *    and no 30 fps footage ever catches one half-way. The flood completes within
+ *    a single step; only the gap opening is animated, by the core deforming.
+ * 2. **Cracks terminate on existing cracks at ~90°.** A crack stops dead when it
+ *    meets an earlier one rather than crossing it, which is why the network is
+ *    full of T-junctions and has almost no Y-branches.
+ *
+ * Two strain subtleties, each of which shattered the whole shell on contact
+ * before being fixed: bending is measured as deviation from the REST angle (the
+ * stick is curved, so adjacent plates already sit ~46° apart untouched), and
+ * sample points are taken at plate MID-THICKNESS to match how rest lengths were
+ * measured (sampling the base surface instead leaves ~4% membrane strain at
+ * rest, already double the fracture threshold).
+ */
+import { Matrix4, Quaternion, Vector3 } from 'three'
+import type { CoatingMaterial } from '../materials/presets'
+import { surfaceNormal } from './chart'
+import { PHYSICS_DT, type CoreLattice, type LatticeBinding } from './core'
+import type { Debris } from './debris'
+import type { Shell } from './shell'
+import { surfacePoint, type StickShape } from './stickGeometry'
+
+const MAX_OPEN_PER_EVENT = 24
+/** Stress concentration at a crack tip: a bond beside a crack fails earlier. */
+const TIP_RELIEF = 0.55
+
+export const SHARD_INTACT = 0
+/**
+ * Unbonded from at least one neighbour, but still riding the core.
+ *
+ * This state is the whole of M4, and its absence is why every capture in this
+ * project so far shows wax PEELING OFF IN SHEETS with not one visible crack
+ * line. The old code had two states and assigned FALLING the instant a group of
+ * plates was cut free, so a plate went from perfect to gone between frames and
+ * the fracture network — the best-engineered thing in the build — was never
+ * once on screen.
+ *
+ * A cracked plate stays trilinearly bound to the core and keeps riding it, so a
+ * REAL geometric gap opens between it and its neighbours as the core deforms
+ * underneath. That is a crack you can see, with wax still attached either side.
+ */
+export const SHARD_CRACKED = 1
+export const SHARD_FALLING = 2
+
+/** Gap at which a cracked plate finally lets go, metres. */
+const GAP_TO_FALL = 0.0015
+
+export interface FractureEvent {
+  position: Vector3
+  energy: number
+  areaMm2: number
+}
+
+interface ShardBinding {
+  centre: LatticeBinding
+  alongU: LatticeBinding
+  alongV: LatticeBinding
+}
+
+export class ShellSim {
+  readonly frames: Float32Array
+  readonly shardState: Uint8Array
+  private readonly parent: Int32Array
+  private readonly bindings: ShardBinding[] = []
+
+  /** Deformed mid-thickness sample and normal per shard. */
+  private readonly defPos: Float32Array
+  private readonly defNrm: Float32Array
+
+  readonly events: FractureEvent[] = []
+
+  constructor(
+    private readonly shell: Shell,
+    private readonly shape: StickShape,
+    private readonly coating: CoatingMaterial,
+    private readonly core: CoreLattice,
+    private readonly debris: Debris | null = null,
+  ) {
+    const n = shell.shards.length
+    this.frames = new Float32Array(n * 16)
+    this.shardState = new Uint8Array(n)
+    this.parent = new Int32Array(n)
+    this.defPos = new Float32Array(n * 3)
+    this.defNrm = new Float32Array(n * 3)
+
+    // Bind three points per shard once, at load. Two offsets are enough to
+    // recover a full orientation from the deformed lattice.
+    const d = 0.004
+    for (const s of shell.shards) {
+      const p = surfacePoint(s.u, s.v, shape, new Vector3())
+      const nrm = surfaceNormal(s.u, s.v, shape, new Vector3())
+      const tu = surfacePoint(Math.min(1, s.u + 0.01), s.v, shape, new Vector3()).sub(p).normalize()
+      const tv = new Vector3().crossVectors(nrm, tu).normalize()
+      this.bindings.push({
+        centre: core.bind(p.x, p.y, p.z),
+        alongU: core.bind(p.x + tu.x * d, p.y + tu.y * d, p.z + tu.z * d),
+        alongV: core.bind(p.x + tv.x * d, p.y + tv.y * d, p.z + tv.z * d),
+      })
+    }
+
+    this.reset()
+  }
+
+  reset(): void {
+    this.shardState.fill(SHARD_INTACT)
+    this.shell.bondOpen.fill(0)
+    for (let i = 0; i < this.shell.shards.length; i++) this.parent[i] = i
+    this.events.length = 0
+    this.debris?.reset()
+    this.sampleAll()
+    this.updateFrames()
+  }
+
+  /**
+   * Let the core sag into its gravity-loaded shape, then call THAT zero strain.
+   *
+   * Without this the object destroys itself before the player touches it. The
+   * lattice is built at its analytic rest shape and placed exactly touching the
+   * tray, so switching gravity on lands the whole weight on the contact nodes in
+   * a single step: measured, the body sagged 1.86 mm over two frames before
+   * rebounding to its 1.23 mm equilibrium, and that overshoot alone opened 48
+   * bonds and dropped 39 plates on frame two. By frame ten it had stabilised at
+   * 105 cracks and 78 fallen plates, all of it from a transient nobody saw.
+   *
+   * Settling first fixes the spike. Re-baselining fixes the other half of it:
+   * `bondRest`/`bondRestTheta` come from the pristine analytic surface, so the
+   * settled shape would otherwise read as ~0.57 mm of permanent strain forever,
+   * quietly eating most of the crack budget and leaving the shell far more
+   * fragile than the material authored. A real dipped squishy is coated while it
+   * sits, so its zero-strain state IS the loaded one.
+   *
+   * Note this steps the core. Call it once at load, before the first sim step.
+   */
+  settle(seconds = 0.5): void {
+    // PHYSICS_DT, not an arbitrary one: the resting shape depends on the
+    // timestep, so a baseline captured at a different dt from the one the game
+    // runs at is a baseline for a body of a different shape. Settling at 1/120
+    // and then running at 1/60 left 0.42 mm of unaccounted sag, which opened 80
+    // bonds in the first quarter-second.
+    const steps = Math.round(seconds / PHYSICS_DT)
+    for (let i = 0; i < steps; i++) this.core.step(PHYSICS_DT, [])
+    this.rebaseline()
+  }
+
+  /** Adopt the core's current deformed shape as the shell's zero-strain state. */
+  rebaseline(): void {
+    this.sampleAll()
+    const shell = this.shell
+    for (let b = 0; b < shell.bondA.length; b++) {
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      const dx = this.defPos[a * 3]! - this.defPos[c * 3]!
+      const dy = this.defPos[a * 3 + 1]! - this.defPos[c * 3 + 1]!
+      const dz = this.defPos[a * 3 + 2]! - this.defPos[c * 3 + 2]!
+      const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      if (len > 1e-9) shell.bondRest[b] = len
+
+      const dot =
+        this.defNrm[a * 3]! * this.defNrm[c * 3]! +
+        this.defNrm[a * 3 + 1]! * this.defNrm[c * 3 + 1]! +
+        this.defNrm[a * 3 + 2]! * this.defNrm[c * 3 + 2]!
+      shell.bondRestTheta[b] = Math.acos(Math.max(-1, Math.min(1, dot)))
+    }
+    this.reset()
+  }
+
+  /** Read every attached shard's frame off the deformed lattice. */
+  private sampleAll(): void {
+    const half = this.coating.thicknessMm / 2000
+    for (let i = 0; i < this.shell.shards.length; i++) {
+      // CRACKED plates still ride the core; only FALLING ones have left it.
+      if (this.shardState[i] === SHARD_FALLING) continue
+      const b = this.bindings[i]!
+      this.core.sample(b.centre, _p)
+      this.core.sample(b.alongU, _t)
+      this.core.sample(b.alongV, _t2)
+
+      _t.sub(_p)
+      _t2.sub(_p)
+      _n.crossVectors(_t, _t2).normalize()
+      if (!Number.isFinite(_n.x) || _n.lengthSq() < 0.5) {
+        surfaceNormal(this.shell.shards[i]!.u, this.shell.shards[i]!.v, this.shape, _n)
+      }
+      // Plates sit ON the core, so the sample must be at mid-thickness.
+      _p.addScaledVector(_n, half)
+
+      const i3 = i * 3
+      this.defPos[i3] = _p.x
+      this.defPos[i3 + 1] = _p.y
+      this.defPos[i3 + 2] = _p.z
+      this.defNrm[i3] = _n.x
+      this.defNrm[i3 + 1] = _n.y
+      this.defNrm[i3 + 2] = _n.z
+    }
+  }
+
+  /** Advance one frame. The core must already have been stepped. */
+  step(dt: number): FractureEvent[] {
+    this.events.length = 0
+    this.sampleAll()
+    this.evaluateBonds()
+    this.updateComponents()
+    if (this.debris?.ready) {
+      this.debris.step(dt, (shardIndex, p, q) => {
+        _m.compose(p, q, _one).toArray(this.frames, shardIndex * 16)
+      })
+    }
+    this.updateFrames()
+    return this.events
+  }
+
+  private strainOf(b: number): number {
+    const shell = this.shell
+    const a = shell.bondA[b]!
+    const c = shell.bondB[b]!
+    const dx = this.defPos[a * 3]! - this.defPos[c * 3]!
+    const dy = this.defPos[a * 3 + 1]! - this.defPos[c * 3 + 1]!
+    const dz = this.defPos[a * 3 + 2]! - this.defPos[c * 3 + 2]!
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
+    const rest = shell.bondRest[b]!
+    const membrane = Math.abs((len - rest) / rest)
+
+    const dot =
+      this.defNrm[a * 3]! * this.defNrm[c * 3]! +
+      this.defNrm[a * 3 + 1]! * this.defNrm[c * 3 + 1]! +
+      this.defNrm[a * 3 + 2]! * this.defNrm[c * 3 + 2]!
+    const theta = Math.acos(Math.max(-1, Math.min(1, dot)))
+    const h = this.coating.thicknessMm / 1000
+    // Deviation from rest — the stick's own curvature is not strain.
+    const bend = ((h / 2) * Math.abs(theta - this.shell.bondRestTheta[b]!)) / rest
+    return membrane + bend
+  }
+
+  private evaluateBonds(): void {
+    const shell = this.shell
+    let seed = -1
+    let worst = 0
+    for (let b = 0; b < shell.bondA.length; b++) {
+      if (shell.bondOpen[b]) continue
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      // Only FALLING plates are excluded. A bond between a CRACKED plate and an
+      // intact one MUST still be breakable, or a crack could never spread past
+      // the first plate it damaged.
+      if (this.shardState[a] === SHARD_FALLING || this.shardState[c] === SHARD_FALLING) continue
+      const excess = this.strainOf(b) - shell.bondThresh[b]!
+      if (excess > worst) {
+        worst = excess
+        seed = b
+      }
+    }
+    if (seed >= 0) this.fractureFrom(seed)
+  }
+
+  /** Flood the crack outward, to completion, within this frame. */
+  private fractureFrom(seed: number): void {
+    const shell = this.shell
+    const queue: number[] = [seed]
+    let opened = 0
+
+    while (queue.length && opened < MAX_OPEN_PER_EVENT) {
+      const b = queue.shift()!
+      if (shell.bondOpen[b]) continue
+
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      const relief =
+        1 - TIP_RELIEF * Math.min(1, (this.openFraction(a) + this.openFraction(c)) * 0.5)
+
+      const strain = this.strainOf(b)
+      if (strain <= shell.bondThresh[b]! * relief) continue
+
+      shell.bondOpen[b] = 1
+      opened++
+
+      this.events.push({
+        position: new Vector3(
+          this.defPos[a * 3]!,
+          this.defPos[a * 3 + 1]!,
+          this.defPos[a * 3 + 2]!,
+        ),
+        energy: Math.min(1, (strain / shell.bondThresh[b]! - 1) * 0.8 + 0.3),
+        areaMm2: shell.shards[a]!.areaMm2,
+      })
+
+      // Spread only through bonds sharing an endpoint, and never through one
+      // already open: that is the 90-degree T-junction rule.
+      for (const nb of shell.bondsOf(a)) if (!shell.bondOpen[nb]) queue.push(nb)
+      for (const nb of shell.bondsOf(c)) if (!shell.bondOpen[nb]) queue.push(nb)
+    }
+  }
+
+  private openFraction(shard: number): number {
+    const bonds = this.shell.bondsOf(shard)
+    if (!bonds.length) return 0
+    let open = 0
+    for (const b of bonds) open += this.shell.bondOpen[b]!
+    return open / bonds.length
+  }
+
+  /**
+   * Promote plates through INTACT -> CRACKED -> FALLING.
+   *
+   * "Largest component wins" is gone. Losing a bond makes a plate CRACKED, not
+   * airborne: it keeps riding the core and the seam between it and its
+   * neighbours opens as real parallax. Only once that gap is wide enough does
+   * the piece actually come away — which is what the reference footage shows,
+   * where cracked plates sit in place rocking and clicking until something
+   * picks at them.
+   */
+  private updateComponents(): void {
+    const shell = this.shell
+    const n = shell.shards.length
+
+    for (let b = 0; b < shell.bondA.length; b++) {
+      if (!shell.bondOpen[b]) continue
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      if (this.shardState[a] === SHARD_INTACT) this.shardState[a] = SHARD_CRACKED
+      if (this.shardState[c] === SHARD_INTACT) this.shardState[c] = SHARD_CRACKED
+    }
+
+    // How far has each cracked plate drifted from a neighbour it used to hold?
+    for (let i = 0; i < n; i++) {
+      if (this.shardState[i] !== SHARD_CRACKED) continue
+
+      let widest = 0
+      let stillBonded = false
+      for (const b of shell.bondsOf(i)) {
+        if (!shell.bondOpen[b]) {
+          stillBonded = true
+          continue
+        }
+        const a = shell.bondA[b]!
+        const c = shell.bondB[b]!
+        const other = a === i ? c : a
+        if (this.shardState[other] === SHARD_FALLING) continue
+        const dx = this.defPos[i * 3]! - this.defPos[other * 3]!
+        const dy = this.defPos[i * 3 + 1]! - this.defPos[other * 3 + 1]!
+        const dz = this.defPos[i * 3 + 2]! - this.defPos[other * 3 + 2]!
+        const gap = Math.sqrt(dx * dx + dy * dy + dz * dz) - shell.bondRest[b]!
+        if (gap > widest) widest = gap
+      }
+
+      // Fully unbonded plates are held only by adhesion; once the core stops
+      // supporting them they go. Still-bonded plates need a real gap first.
+      if (widest > GAP_TO_FALL || !stillBonded) this.detach(i)
+    }
+  }
+
+  /** Plates that are cracked but still attached — the visible crack network. */
+  get crackedCount(): number {
+    let n = 0
+    for (let i = 0; i < this.shardState.length; i++) {
+      if (this.shardState[i] === SHARD_CRACKED) n++
+    }
+    return n
+  }
+
+  private detach(i: number): void {
+    this.shardState[i] = SHARD_FALLING
+    const shard = this.shell.shards[i]!
+    const i3 = i * 3
+    _p.set(this.defPos[i3]!, this.defPos[i3 + 1]!, this.defPos[i3 + 2]!)
+    _n.set(this.defNrm[i3]!, this.defNrm[i3 + 1]!, this.defNrm[i3 + 2]!)
+
+    // Reconstruct the plate's current orientation so the body starts exactly
+    // where the plate was drawn — a jump here reads as a popping glitch.
+    _t.copy(surfacePoint(Math.min(1, shard.u + 1e-4), shard.v, this.shape, _t))
+      .sub(surfacePoint(Math.max(0, shard.u - 1e-4), shard.v, this.shape, _t2))
+      .normalize()
+    _t.addScaledVector(_n, -_t.dot(_n)).normalize()
+    _t2.crossVectors(_n, _t)
+    _q.setFromRotationMatrix(_m.makeBasis(_t, _t2, _n))
+
+    const pop = 0.04 + Math.random() * 0.05
+    const spawned =
+      this.debris?.ready &&
+      !this.debris.atCapacity &&
+      this.debris.spawn({
+        shardIndex: i,
+        hull: shard.geometry.getAttribute('position').array as Float32Array,
+        position: _p.clone(),
+        quaternion: _q.clone(),
+        velocity: _n.clone().multiplyScalar(pop),
+        angular: new Vector3(
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+        ),
+        areaMm2: shard.areaMm2,
+      })
+
+    // With no physics available, freeze the plate where it broke rather than
+    // teleporting it: a piece that vanishes is worse than one that lingers.
+    shard.restPosition.copy(_p)
+    shard.restQuaternion.copy(_q)
+    if (!spawned) _m.compose(_p, _q, _one).toArray(this.frames, i * 16)
+  }
+
+  /** Write every attached shard's world matrix. Detached ones come from Rapier. */
+  private updateFrames(): void {
+    for (let i = 0; i < this.shell.shards.length; i++) {
+      if (this.shardState[i] === SHARD_FALLING) {
+        if (!this.debris?.isLive(i)) {
+          const s = this.shell.shards[i]!
+          _m.compose(s.restPosition, s.restQuaternion, _one).toArray(this.frames, i * 16)
+        }
+        continue
+      }
+      const s = this.shell.shards[i]!
+      const i3 = i * 3
+      _p.set(this.defPos[i3]!, this.defPos[i3 + 1]!, this.defPos[i3 + 2]!)
+      _n.set(this.defNrm[i3]!, this.defNrm[i3 + 1]!, this.defNrm[i3 + 2]!)
+
+      _t.copy(surfacePoint(Math.min(1, s.u + 1e-4), s.v, this.shape, _t))
+        .sub(surfacePoint(Math.max(0, s.u - 1e-4), s.v, this.shape, _t2))
+        .normalize()
+      _t.addScaledVector(_n, -_t.dot(_n)).normalize()
+      _t2.crossVectors(_n, _t)
+      _q.setFromRotationMatrix(_m.makeBasis(_t, _t2, _n))
+      _m.compose(_p, _q, _one).toArray(this.frames, i * 16)
+    }
+  }
+
+  get openBondCount(): number {
+    return this.shell.openCount
+  }
+
+  get detachedCount(): number {
+    let n = 0
+    for (let i = 0; i < this.shardState.length; i++) {
+      if (this.shardState[i] !== SHARD_INTACT) n++
+    }
+    return n
+  }
+}
+
+const _p = new Vector3()
+const _n = new Vector3()
+const _t = new Vector3()
+const _t2 = new Vector3()
+const _q = new Quaternion()
+const _m = new Matrix4()
+const _one = new Vector3(1, 1, 1)

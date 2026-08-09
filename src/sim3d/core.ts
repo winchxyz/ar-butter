@@ -1,0 +1,1339 @@
+/**
+ * The core: a volumetric XPBD lattice inside the stick.
+ *
+ * This replaces the displacement-map approach, which could never change the
+ * silhouette — pressing the camera-facing face moved the outline by exactly
+ * 0.000 mm, because a normal-offset heightfield only moves the surface it is
+ * sampled on. A real lattice means pressing one face moves the *other* face,
+ * the object bulges at the sides, and a squeeze visibly flattens it.
+ *
+ * Volume behaviour is the interesting part, and it is where the coating's
+ * `volumeConservation` finally gets consumed:
+ *
+ *   foam   0.05 -> nearly free to lose volume (air is expelled, almost no rim)
+ *   butter 1.00 -> nearly incompressible (smears, piles a real rim)
+ *
+ * **The rim is not authored.** It falls out of the volume constraint, as does
+ * the bulge and the fact that a press on one side shows on the other.
+ *
+ * Skinning is trilinear against a regular lattice rather than barycentric
+ * against a tet mesh. That is a deliberate simplification: a regular grid makes
+ * the cell lookup arithmetic instead of a search, which matters because both the
+ * core mesh and every shell shard have to be resampled every frame.
+ */
+import { Vector3 } from 'three'
+import type { CoreMaterial } from '../materials/presets'
+import { TRAY_Y, type StickShape } from './stickGeometry'
+
+export interface CoreConfig {
+  /** Lattice resolution. 17x5x5 = 425 nodes is the shipping size. */
+  nx: number
+  ny: number
+  nz: number
+  substeps: number
+  /** m/s². Zero disables gravity, which is what M1 ran with. */
+  gravity: number
+  /** Ground plane height in lattice space, metres. */
+  trayY: number
+  /** Static and kinetic friction against the tray. */
+  frictionStatic: number
+  frictionKinetic: number
+  /**
+   * Hard inelastic walls, measured to the node — a safety net so the object can
+   * never leave the frame entirely, NOT a playpen. Keep them well clear of the
+   * object's own half-extents: a wall only `halfLength` away from the centre
+   * leaves no room to move at all, and every drag ends up fighting it.
+   */
+  boundX: number
+  boundYTop: number
+}
+
+/**
+ * The ONE timestep the physics may ever be advanced by.
+ *
+ * This is not a suggestion or a target — feeding `step()` a raw frame delta is a
+ * bug. With one Gauss-Seidel sweep per substep the solver leaves a residual
+ * deformation of roughly 3.4·g·h², so the object's resting SHAPE is a function
+ * of the timestep: measured at 4 substeps, the stick squashed 0.03 mm at 144 Hz,
+ * 0.57 mm at 60 Hz and 2.50 mm at 30 Hz, each perfectly stable at its own value
+ * for 30 s. Driving that from the frame delta meant the butter visibly changed
+ * shape when the frame rate moved, and a dip to 30 fps deformed it enough to
+ * shatter its own wax shell untouched.
+ *
+ * Note the residual depends only on h = dt/substeps, not on how you arrive at
+ * it: dt 1/60 with 8 substeps and dt 1/120 with 4 both give 0.151 mm. So halving
+ * this constant and doubling `substeps` are interchangeable for accuracy, and
+ * only the cost differs.
+ */
+export const PHYSICS_DT = 1 / 120
+
+export const DEFAULT_CORE: CoreConfig = {
+  nx: 17,
+  ny: 5,
+  nz: 5,
+  substeps: 4,
+  gravity: 9.81,
+  // Read from stickGeometry, never written here. This was a literal -0.0734
+  // ("55 mm below the resting stick, so a drop reads as ~6 frames") while the
+  // renderer and the debris floor independently computed -0.0314 — and since
+  // reset() places the body ON the tray rather than dropping it, the drop
+  // rationale had lapsed anyway. See trayYFor().
+  trayY: TRAY_Y,
+  // Foam on a hard tray. Static must exceed kinetic or a resting object creeps.
+  frictionStatic: 0.9,
+  frictionKinetic: 0.8,
+  // The stick is 115 mm long, so its ends sit 57.5 mm from the centre. Walls at
+  // 90 mm left only ±32.5 mm of travel before an end touched one, and a 40 mm
+  // drag therefore spent its whole hold phase pressed against a wall. At 140 mm
+  // the centroid can reach the edge of frame (~±82 mm at this camera) before
+  // anything touches, and the wall is only there to stop the object being lost.
+  boundX: 0.14,
+  boundYTop: 0.05,
+}
+
+export interface SphereContact {
+  x: number
+  y: number
+  z: number
+  radius: number
+  /** 0..1. Scales how far the contact is allowed to push. */
+  strength: number
+}
+
+/**
+ * A held grip. The object is never teleported to the hand: the offset between
+ * the grip target and each bound node is frozen at commit, and a force-limited
+ * spring closes the gap.
+ *
+ * That force limit is the whole design. It sets how heavy the butter feels,
+ * when your fingers slip, and — structurally — the ceiling on how much energy a
+ * teleporting tracked landmark can inject. It is also the fix for latency you
+ * cannot otherwise fix: a webcam pipeline is 50-100 ms end to end, and a rigid
+ * attachment shows that lag as a visible gap between fingers and object, while a
+ * force-limited spring turns exactly the same lag into a heavy, laggy mass.
+ */
+interface Grip {
+  /** Bound node indices and their normalised weights. */
+  nodes: Int32Array
+  weights: Float32Array
+  /** Offset from the grip target to each node, frozen at commit. */
+  offsets: Float32Array
+  /** Current target position. */
+  tx: number
+  ty: number
+  tz: number
+  /** Maximum force, expressed as a multiple of the body's weight. */
+  forceScale: number
+}
+
+/** Trilinear binding of an arbitrary point to the lattice. */
+export interface LatticeBinding {
+  /** Base node index of the containing cell. */
+  base: number
+  /** Local coordinates within the cell, 0..1. */
+  fx: number
+  fy: number
+  fz: number
+}
+
+export class CoreLattice {
+  readonly nx: number
+  readonly ny: number
+  readonly nz: number
+  readonly count: number
+
+  /** Current and previous node positions, xyz interleaved. */
+  readonly pos: Float32Array
+  private readonly prev: Float32Array
+  private readonly vel: Float32Array
+  private readonly rest: Float32Array
+  private readonly invMass: Float32Array
+  private readonly mass: Float32Array
+  /** Rest positions relative to the rest centroid — the shape-match reference. */
+  private readonly restLocal: Float32Array
+  private readonly grips = new Map<number, Grip>()
+
+  /** Total body mass, kg. Grip forces are expressed as multiples of its weight. */
+  readonly totalMass: number
+
+  /** Distance constraints. */
+  private readonly ea: Int32Array
+  private readonly eb: Int32Array
+  private readonly restLen: Float32Array
+  private readonly restLen0: Float32Array
+  private readonly compliance: Float32Array
+
+  /** Volume constraints, one per cell: p0, p1(+x), p2(+y), p4(+z). */
+  private readonly va: Int32Array
+  private readonly vb: Int32Array
+  private readonly vc: Int32Array
+  private readonly vd: Int32Array
+  private readonly restVol: Float32Array
+
+  private readonly origin = new Vector3()
+  private readonly cell = new Vector3()
+
+  /** Mean node speed, for rate-dependent stiffening and for audio. */
+  motion = 0
+
+  constructor(
+    private readonly shape: StickShape,
+    private readonly material: CoreMaterial,
+    readonly config: CoreConfig = DEFAULT_CORE,
+  ) {
+    this.nx = config.nx
+    this.ny = config.ny
+    this.nz = config.nz
+    this.count = this.nx * this.ny * this.nz
+
+    this.pos = new Float32Array(this.count * 3)
+    this.prev = new Float32Array(this.count * 3)
+    this.vel = new Float32Array(this.count * 3)
+    this.rest = new Float32Array(this.count * 3)
+    this.invMass = new Float32Array(this.count)
+    this.mass = new Float32Array(this.count)
+    this.restLocal = new Float32Array(this.count * 3)
+
+    // The lattice spans the stick's bounding box. Slight inset in y/z so the
+    // outermost nodes sit inside the surface rather than exactly on it.
+    const halfL = shape.length / 2
+    this.origin.set(-halfL, -shape.halfHeight, -shape.halfDepth)
+    this.cell.set(
+      shape.length / (this.nx - 1),
+      (2 * shape.halfHeight) / (this.ny - 1),
+      (2 * shape.halfDepth) / (this.nz - 1),
+    )
+
+    for (let iz = 0; iz < this.nz; iz++) {
+      for (let iy = 0; iy < this.ny; iy++) {
+        for (let ix = 0; ix < this.nx; ix++) {
+          const i = this.index(ix, iy, iz)
+          const x = this.origin.x + ix * this.cell.x
+          const y = this.origin.y + iy * this.cell.y
+          const z = this.origin.z + iz * this.cell.z
+          this.rest[i * 3] = x
+          this.rest[i * 3 + 1] = y
+          this.rest[i * 3 + 2] = z
+          // Nodes on a face own half a cell, on an edge a quarter, at a corner
+          // an eighth. Leaving every node at unit mass gives the lattice no
+          // notion of the object's weight at all, which makes "grip force as a
+          // multiple of weight" meaningless.
+          const edge = (k: number, n: number) => (k === 0 || k === n - 1 ? 0.5 : 1)
+          this.mass[i] = edge(ix, this.nx) * edge(iy, this.ny) * edge(iz, this.nz)
+        }
+      }
+    }
+
+    // Scale the raw weights to the real mass: 65 kg/m3 foam through a
+    // superellipse filling ~85% of its bounding box gives about 7 grams.
+    const volume = config.nx > 0
+      ? shape.length * 2 * shape.halfHeight * 2 * shape.halfDepth * 0.85
+      : 0
+    const target = volume * 65
+    let rawSum = 0
+    for (let i = 0; i < this.count; i++) rawSum += this.mass[i]!
+    const scale = rawSum > 0 ? target / rawSum : 1
+    this.totalMass = target
+    for (let i = 0; i < this.count; i++) {
+      this.mass[i] = this.mass[i]! * scale
+      this.invMass[i] = this.mass[i]! > 0 ? 1 / this.mass[i]! : 0
+    }
+
+    // Rest shape relative to its own centroid. Shape matching compares against
+    // THIS, not against absolute lattice coordinates — which is precisely what
+    // made the old equilibrium branch double as a world-space anchor.
+    let cx = 0
+    let cy = 0
+    let cz = 0
+    for (let i = 0; i < this.count; i++) {
+      cx += this.rest[i * 3]! * this.mass[i]!
+      cy += this.rest[i * 3 + 1]! * this.mass[i]!
+      cz += this.rest[i * 3 + 2]! * this.mass[i]!
+    }
+    cx /= target || 1
+    cy /= target || 1
+    cz /= target || 1
+    for (let i = 0; i < this.count; i++) {
+      this.restLocal[i * 3] = this.rest[i * 3]! - cx
+      this.restLocal[i * 3 + 1] = this.rest[i * 3 + 1]! - cy
+      this.restLocal[i * 3 + 2] = this.rest[i * 3 + 2]! - cz
+    }
+
+    const edges = this.buildEdges()
+    this.ea = edges.a
+    this.eb = edges.b
+    this.restLen = edges.len
+    this.restLen0 = Float32Array.from(edges.len)
+    this.compliance = edges.compliance
+
+    const cells = this.buildCells()
+    this.va = cells.a
+    this.vb = cells.b
+    this.vc = cells.c
+    this.vd = cells.d
+    this.restVol = cells.vol
+
+    this.reset()
+  }
+
+  private index(ix: number, iy: number, iz: number): number {
+    return ix + iy * this.nx + iz * this.nx * this.ny
+  }
+
+  /**
+   * Structural, shear and bend distance constraints.
+   *
+   * Shear is what stops the lattice collapsing into a parallelogram under a
+   * sideways press; bend (two-step) keeps the long axis from folding like a
+   * hinge, which a stick this slender otherwise does readily.
+   */
+  private buildEdges() {
+    const a: number[] = []
+    const b: number[] = []
+    const len: number[] = []
+    const compliance: number[] = []
+
+    const restDist = (i: number, j: number) =>
+      Math.hypot(
+        this.rest[i * 3]! - this.rest[j * 3]!,
+        this.rest[i * 3 + 1]! - this.rest[j * 3 + 1]!,
+        this.rest[i * 3 + 2]! - this.rest[j * 3 + 2]!,
+      )
+
+    // Compliance from the instantaneous modulus: alpha = 1 / (E0 * L0).
+    const e0 = this.material.e0
+    const add = (i: number, j: number, scale: number) => {
+      const l = restDist(i, j)
+      a.push(i)
+      b.push(j)
+      len.push(l)
+      compliance.push(scale / (e0 * l))
+    }
+
+    for (let iz = 0; iz < this.nz; iz++) {
+      for (let iy = 0; iy < this.ny; iy++) {
+        for (let ix = 0; ix < this.nx; ix++) {
+          const i = this.index(ix, iy, iz)
+          if (ix + 1 < this.nx) add(i, this.index(ix + 1, iy, iz), 1)
+          if (iy + 1 < this.ny) add(i, this.index(ix, iy + 1, iz), 1)
+          if (iz + 1 < this.nz) add(i, this.index(ix, iy, iz + 1), 1)
+
+          // Face diagonals.
+          if (ix + 1 < this.nx && iy + 1 < this.ny) {
+            add(i, this.index(ix + 1, iy + 1, iz), 2)
+            add(this.index(ix + 1, iy, iz), this.index(ix, iy + 1, iz), 2)
+          }
+          if (iy + 1 < this.ny && iz + 1 < this.nz) {
+            add(i, this.index(ix, iy + 1, iz + 1), 2)
+            add(this.index(ix, iy + 1, iz), this.index(ix, iy, iz + 1), 2)
+          }
+          if (ix + 1 < this.nx && iz + 1 < this.nz) {
+            add(i, this.index(ix + 1, iy, iz + 1), 2)
+            add(this.index(ix + 1, iy, iz), this.index(ix, iy, iz + 1), 2)
+          }
+
+          // Bend along the long axis only — that is the direction that folds.
+          if (ix + 2 < this.nx) add(i, this.index(ix + 2, iy, iz), 6)
+        }
+      }
+    }
+
+    return {
+      a: Int32Array.from(a),
+      b: Int32Array.from(b),
+      len: Float32Array.from(len),
+      compliance: Float32Array.from(compliance),
+    }
+  }
+
+  private buildCells() {
+    const a: number[] = []
+    const b: number[] = []
+    const c: number[] = []
+    const d: number[] = []
+    const vol: number[] = []
+    const v0 = this.cell.x * this.cell.y * this.cell.z
+    for (let iz = 0; iz + 1 < this.nz; iz++) {
+      for (let iy = 0; iy + 1 < this.ny; iy++) {
+        for (let ix = 0; ix + 1 < this.nx; ix++) {
+          a.push(this.index(ix, iy, iz))
+          b.push(this.index(ix + 1, iy, iz))
+          c.push(this.index(ix, iy + 1, iz))
+          d.push(this.index(ix, iy, iz + 1))
+          vol.push(v0)
+        }
+      }
+    }
+    return {
+      a: Int32Array.from(a),
+      b: Int32Array.from(b),
+      c: Int32Array.from(c),
+      d: Int32Array.from(d),
+      vol: Float32Array.from(vol),
+    }
+  }
+
+  reset(): void {
+    this.pos.set(this.rest)
+    this.prev.set(this.rest)
+
+    // Start RESTING on the tray, not hovering 55 mm above it. The rest lattice
+    // is built centred on the origin so that shape matching and the shell's
+    // bindings have a clean reference frame, but leaving the live positions
+    // there means the object free-falls the moment gravity is switched on and
+    // shatters its own shell on landing before the player has touched it.
+    // Shape matching is translation-invariant, so moving only the live
+    // positions costs nothing.
+    if (this.config.gravity !== 0) {
+      const drop = this.config.trayY + this.shape.halfHeight
+      for (let i = 0; i < this.count; i++) {
+        this.pos[i * 3 + 1] = this.pos[i * 3 + 1]! + drop
+        this.prev[i * 3 + 1] = this.prev[i * 3 + 1]! + drop
+      }
+    }
+    this.vel.fill(0)
+    this.restLen.set(this.restLen0)
+    this.motion = 0
+  }
+
+  /** Bind an arbitrary rest-space point to the lattice, once, at load. */
+  bind(x: number, y: number, z: number): LatticeBinding {
+    const gx = (x - this.origin.x) / this.cell.x
+    const gy = (y - this.origin.y) / this.cell.y
+    const gz = (z - this.origin.z) / this.cell.z
+    const ix = Math.min(this.nx - 2, Math.max(0, Math.floor(gx)))
+    const iy = Math.min(this.ny - 2, Math.max(0, Math.floor(gy)))
+    const iz = Math.min(this.nz - 2, Math.max(0, Math.floor(gz)))
+    return {
+      base: this.index(ix, iy, iz),
+      // Clamped rather than wrapped: points on the surface can sit slightly
+      // outside the lattice, and they should ride the nearest cell, not fold in.
+      fx: Math.min(1.4, Math.max(-0.4, gx - ix)),
+      fy: Math.min(1.4, Math.max(-0.4, gy - iy)),
+      fz: Math.min(1.4, Math.max(-0.4, gz - iz)),
+    }
+  }
+
+  /** Trilinear blend of the deformed lattice at a bound point. */
+  sample(binding: LatticeBinding, out: Vector3): Vector3 {
+    const { base, fx, fy, fz } = binding
+    const sx = 1
+    const sy = this.nx
+    const sz = this.nx * this.ny
+    let x = 0
+    let y = 0
+    let z = 0
+    for (let k = 0; k < 8; k++) {
+      const bx = k & 1
+      const by = (k >> 1) & 1
+      const bz = (k >> 2) & 1
+      const w =
+        (bx ? fx : 1 - fx) * (by ? fy : 1 - fy) * (bz ? fz : 1 - fz)
+      if (w === 0) continue
+      const n = base + bx * sx + by * sy + bz * sz
+      x += this.pos[n * 3]! * w
+      y += this.pos[n * 3 + 1]! * w
+      z += this.pos[n * 3 + 2]! * w
+    }
+    return out.set(x, y, z)
+  }
+
+  step(dt: number, contacts: readonly SphereContact[]): void {
+    const h = Math.min(dt, 1 / 30) / this.config.substeps
+    for (let s = 0; s < this.config.substeps; s++) {
+      this.integrate(h)
+      // Internal constraints must not move the body as a whole. XPBD's
+      // Gauss-Seidel sweep is not momentum-conserving — each projection is
+      // weighted by inverse mass, so the corrections do not sum to zero — and
+      // recentre() was silently absorbing that bias. With it gone the bias
+      // showed up immediately: a 45 mm drag recoiled 100 mm backwards on
+      // release. Capturing the centroid before the internal solves and
+      // restoring it after removes only the drift THEY caused, measured against
+      // the body's own centre. That is not a pin: the grip and contacts run
+      // afterwards and are free to move the object anywhere.
+      this.centroid(_c0)
+      this.solveDistance(h)
+      this.solveVolume(h)
+      this.solveShapeMatch(h)
+      this.restoreCentroid(_c0)
+
+      // Ground BEFORE grips and contacts. Position-level friction cancels a
+      // node's whole tangential slide when it falls inside the static cone, and
+      // it cannot see how much force is driving that slide — so whichever
+      // constraint runs last wins outright. Solved last, friction pinned the
+      // object to the tray against a grip pulling with sixty times its weight.
+      // Solved first, the hand gets the final say and friction still holds a
+      // resting object still, which is all it is there for.
+      this.solveGround()
+      this.solveGrips(h)
+      this.solveContacts(contacts)
+      this.solveBounds()
+      this.finish(h)
+    }
+    this.relax(Math.min(dt, 1 / 30))
+    this.measureMotion()
+  }
+
+  /**
+   * Damp DEFORMATION only, never rigid motion.
+   *
+   * The old version damped absolute velocity, which quietly gave the whole body
+   * a terminal velocity of about 0.79 m/s — a fourth pin nobody had named. A
+   * thrown or dropped object was damped exactly as hard as a wobbling one, so
+   * nothing could ever look thrown. Extracting the rigid linear and angular
+   * velocity and damping only what is left over makes the body free to move
+   * while still killing the ringing that makes foam look like jelly.
+   */
+  private dampDeformation(h: number): void {
+    const damp = Math.exp(-14 * h)
+    // A little drag on rigid motion too — far weaker than the deformation
+    // damping, so a throw still carries, but without it a released object coasts
+    // forever in a milestone that has no gravity and no ground friction to stop
+    // it. Measured: a 45 mm drag ended 289 mm away five seconds later.
+    const rigidDamp = Math.exp(-1.6 * h)
+    const invM = 1 / (this.totalMass || 1)
+
+    let cx = 0, cy = 0, cz = 0
+    let vx = 0, vy = 0, vz = 0
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      cx += this.pos[i * 3]! * m
+      cy += this.pos[i * 3 + 1]! * m
+      cz += this.pos[i * 3 + 2]! * m
+      vx += this.vel[i * 3]! * m
+      vy += this.vel[i * 3 + 1]! * m
+      vz += this.vel[i * 3 + 2]! * m
+    }
+    cx *= invM; cy *= invM; cz *= invM
+    vx *= invM; vy *= invM; vz *= invM
+
+    // Angular momentum and inertia about the centroid.
+    let lx = 0, ly = 0, lz = 0
+    const inertia = _inertia
+    inertia.fill(0)
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      const rx = this.pos[i * 3]! - cx
+      const ry = this.pos[i * 3 + 1]! - cy
+      const rz = this.pos[i * 3 + 2]! - cz
+      const wx = this.vel[i * 3]!
+      const wy = this.vel[i * 3 + 1]!
+      const wz = this.vel[i * 3 + 2]!
+      lx += m * (ry * wz - rz * wy)
+      ly += m * (rz * wx - rx * wz)
+      lz += m * (rx * wy - ry * wx)
+      const r2 = rx * rx + ry * ry + rz * rz
+      inertia[0] += m * (r2 - rx * rx); inertia[1] += m * -rx * ry; inertia[2] += m * -rx * rz
+      inertia[3] += m * -ry * rx; inertia[4] += m * (r2 - ry * ry); inertia[5] += m * -ry * rz
+      inertia[6] += m * -rz * rx; inertia[7] += m * -rz * ry; inertia[8] += m * (r2 - rz * rz)
+    }
+
+    const inv = invert3(inertia, _inertiaInv)
+    const ox = inv ? inv[0]! * lx + inv[1]! * ly + inv[2]! * lz : 0
+    const oy = inv ? inv[3]! * lx + inv[4]! * ly + inv[5]! * lz : 0
+    const oz = inv ? inv[6]! * lx + inv[7]! * ly + inv[8]! * lz : 0
+
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      const rx = this.pos[i3]! - cx
+      const ry = this.pos[i3 + 1]! - cy
+      const rz = this.pos[i3 + 2]! - cz
+
+      // Split against the UNDAMPED rigid velocity, then damp the two parts
+      // separately. Subtracting an already-damped rigid velocity puts the
+      // removed rigid motion into the "deformation" residual, which the weaker
+      // deformation factor then hands straight back: measured, that turned a
+      // 0.9934 per-substep decay into 0.9996, and a released object coasted
+      // 100 mm across the scene instead of stopping.
+      const rvx = vx + (oy * rz - oz * ry)
+      const rvy = vy + (oz * rx - ox * rz)
+      const rvz = vz + (ox * ry - oy * rx)
+
+      this.vel[i3] = rvx * rigidDamp + (this.vel[i3]! - rvx) * damp
+      this.vel[i3 + 1] = rvy * rigidDamp + (this.vel[i3 + 1]! - rvy) * damp
+      this.vel[i3 + 2] = rvz * rigidDamp + (this.vel[i3 + 2]! - rvz) * damp
+    }
+  }
+
+  private integrate(h: number): void {
+    this.dampDeformation(h)
+    const g = this.config.gravity * h
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      if (g !== 0 && this.invMass[i]! > 0) this.vel[i3 + 1] = this.vel[i3 + 1]! - g
+      this.prev[i3] = this.pos[i3]!
+      this.prev[i3 + 1] = this.pos[i3 + 1]!
+      this.prev[i3 + 2] = this.pos[i3 + 2]!
+      this.pos[i3] = this.pos[i3]! + this.vel[i3]! * h
+      this.pos[i3 + 1] = this.pos[i3 + 1]! + this.vel[i3 + 1]! * h
+      this.pos[i3 + 2] = this.pos[i3 + 2]! + this.vel[i3 + 2]! * h
+    }
+  }
+
+  private finish(h: number): void {
+    const inv = 1 / h
+    for (let i = 0; i < this.count * 3; i++) {
+      this.vel[i] = (this.pos[i]! - this.prev[i]!) * inv
+    }
+  }
+
+  private solveDistance(h: number): void {
+    const h2 = h * h
+    for (let e = 0; e < this.ea.length; e++) {
+      const i = this.ea[e]!
+      const j = this.eb[e]!
+      const i3 = i * 3
+      const j3 = j * 3
+      const dx = this.pos[i3]! - this.pos[j3]!
+      const dy = this.pos[i3 + 1]! - this.pos[j3 + 1]!
+      const dz = this.pos[i3 + 2]! - this.pos[j3 + 2]!
+      const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      if (len < 1e-9) continue
+
+      const alpha = this.compliance[e]! / h2
+      const wi = this.invMass[i]!
+      const wj = this.invMass[j]!
+      const wsum = wi + wj
+      if (wsum <= 0) continue
+
+      const dLambda = -(len - this.restLen[e]!) / (wsum + alpha)
+      const nx = dx / len
+      const ny = dy / len
+      const nz = dz / len
+      this.pos[i3] = this.pos[i3]! + wi * dLambda * nx
+      this.pos[i3 + 1] = this.pos[i3 + 1]! + wi * dLambda * ny
+      this.pos[i3 + 2] = this.pos[i3 + 2]! + wi * dLambda * nz
+      this.pos[j3] = this.pos[j3]! - wj * dLambda * nx
+      this.pos[j3 + 1] = this.pos[j3 + 1]! - wj * dLambda * ny
+      this.pos[j3 + 2] = this.pos[j3 + 2]! - wj * dLambda * nz
+    }
+  }
+
+  /**
+   * Per-cell volume, as the scalar triple product of the three edges leaving one
+   * corner. `volumeConservation` sets the compliance, which is what separates a
+   * foam that expels air from butter that has to go somewhere.
+   */
+  private solveVolume(h: number): void {
+    // The constraint is VOLUMETRIC STRAIN, C = V/V0 - 1, not raw volume: raw
+    // volume makes C ~1e-7 m³ and the compliance term swamps the gradients.
+    //
+    // Compliance is now derived from a real bulk modulus, α = 1/(K·V₀), rather
+    // than from hand-picked constants. Those constants were tuned when every
+    // node had unit mass; assigning real masses made `invMass` ~60,000, and
+    // since the gradient term scales with it, the whole calibration was out by
+    // four orders of magnitude. The constraint became inert for EVERY material
+    // and the lattice collapsed to zero volume under a press.
+    //
+    // Deriving α from K makes it immune to that: both sides now scale with mass
+    // and cell size, so the material parameter keeps its meaning if the lattice
+    // resolution or the object's mass ever changes.
+    const conservation = Math.min(1, Math.max(0, this.material.volumeConservation))
+    const bulkModulus = 2e3 * Math.pow(1e6, conservation)
+
+    for (let c = 0; c < this.va.length; c++) {
+      const p0 = this.va[c]! * 3
+      const p1 = this.vb[c]! * 3
+      const p2 = this.vc[c]! * 3
+      const p3 = this.vd[c]! * 3
+
+      const e1x = this.pos[p1]! - this.pos[p0]!
+      const e1y = this.pos[p1 + 1]! - this.pos[p0 + 1]!
+      const e1z = this.pos[p1 + 2]! - this.pos[p0 + 2]!
+      const e2x = this.pos[p2]! - this.pos[p0]!
+      const e2y = this.pos[p2 + 1]! - this.pos[p0 + 1]!
+      const e2z = this.pos[p2 + 2]! - this.pos[p0 + 2]!
+      const e3x = this.pos[p3]! - this.pos[p0]!
+      const e3y = this.pos[p3 + 1]! - this.pos[p0 + 1]!
+      const e3z = this.pos[p3 + 2]! - this.pos[p0 + 2]!
+
+      // Gradients are the cross products of the other two edges.
+      let g1x = e2y * e3z - e2z * e3y
+      let g1y = e2z * e3x - e2x * e3z
+      let g1z = e2x * e3y - e2y * e3x
+      let g2x = e3y * e1z - e3z * e1y
+      let g2y = e3z * e1x - e3x * e1z
+      let g2z = e3x * e1y - e3y * e1x
+      let g3x = e1y * e2z - e1z * e2y
+      let g3y = e1z * e2x - e1x * e2z
+      let g3z = e1x * e2y - e1y * e2x
+
+      const vol = e1x * g1x + e1y * g1y + e1z * g1z
+      const invV0 = 1 / this.restVol[c]!
+      // Scale the gradients into strain space along with C.
+      g1x *= invV0; g1y *= invV0; g1z *= invV0
+      g2x *= invV0; g2y *= invV0; g2z *= invV0
+      g3x *= invV0; g3y *= invV0; g3z *= invV0
+      const g0x = -(g1x + g2x + g3x)
+      const g0y = -(g1y + g2y + g3y)
+      const g0z = -(g1z + g2z + g3z)
+
+      const denom =
+        this.invMass[this.va[c]!]! * (g0x * g0x + g0y * g0y + g0z * g0z) +
+        this.invMass[this.vb[c]!]! * (g1x * g1x + g1y * g1y + g1z * g1z) +
+        this.invMass[this.vc[c]!]! * (g2x * g2x + g2y * g2y + g2z * g2z) +
+        this.invMass[this.vd[c]!]! * (g3x * g3x + g3y * g3y + g3z * g3z)
+      if (denom < 1e-18) continue
+
+      const alpha = 1 / (bulkModulus * this.restVol[c]!) / (h * h)
+      const dLambda = -(vol * invV0 - 1) / (denom + alpha)
+
+      const w0 = this.invMass[this.va[c]!]! * dLambda
+      const w1 = this.invMass[this.vb[c]!]! * dLambda
+      const w2 = this.invMass[this.vc[c]!]! * dLambda
+      const w3 = this.invMass[this.vd[c]!]! * dLambda
+      this.pos[p0] = this.pos[p0]! + w0 * g0x
+      this.pos[p0 + 1] = this.pos[p0 + 1]! + w0 * g0y
+      this.pos[p0 + 2] = this.pos[p0 + 2]! + w0 * g0z
+      this.pos[p1] = this.pos[p1]! + w1 * g1x
+      this.pos[p1 + 1] = this.pos[p1 + 1]! + w1 * g1y
+      this.pos[p1 + 2] = this.pos[p1 + 2]! + w1 * g1z
+      this.pos[p2] = this.pos[p2]! + w2 * g2x
+      this.pos[p2 + 1] = this.pos[p2 + 1]! + w2 * g2y
+      this.pos[p2 + 2] = this.pos[p2 + 2]! + w2 * g2z
+      this.pos[p3] = this.pos[p3]! + w3 * g3x
+      this.pos[p3 + 1] = this.pos[p3 + 1]! + w3 * g3y
+      this.pos[p3 + 2] = this.pos[p3 + 2]! + w3 * g3z
+    }
+  }
+
+  /**
+   * The equilibrium branch: a weak pull toward the undeformed SHAPE.
+   *
+   * Restoring rest lengths alone does not restore shape. A fingertip dent lives
+   * mostly in the shear and bend modes, which are deliberately several times
+   * more compliant than the structural edges, so a dented configuration
+   * satisfies the recovered edge lengths almost as well as the original one —
+   * measured, that capped shape recovery at 47% no matter how long you waited.
+   *
+   * Physically this is the equilibrium spring of a standard linear solid, and it
+   * is not optional: viscoelastic PU foam has a genuine restoring force toward
+   * its moulded shape, roughly E0/25 (a 76 kPa instantaneous modulus against a
+   * 3 kPa relaxed one, from the Prony fit). Materials that never recover —
+   * kinetic sand, butter — simply have no equilibrium branch, and disabling it
+   * for them is what makes their dents permanent.
+   */
+  /** Shift every node so the centre of mass returns to `target`. */
+  private restoreCentroid(target: Vector3): void {
+    this.centroid(_c1)
+    const dx = target.x - _c1.x
+    const dy = target.y - _c1.y
+    const dz = target.z - _c1.z
+    if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) < 1e-14) return
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      this.pos[i3] = this.pos[i3]! + dx
+      this.pos[i3 + 1] = this.pos[i3 + 1]! + dy
+      this.pos[i3 + 2] = this.pos[i3 + 2]! + dz
+      // `prev` moves with it, so this bookkeeping shift is not read as velocity.
+      // That is the right call for a correction that exists only to cancel
+      // solver drift: it must not show up as motion the body then carries.
+      //
+      // Now that solveShapeMatch uses a uniform blend and the walls are
+      // inelastic, this stage measures a flat 0.0000 mm — every remaining
+      // internal constraint is momentum-conserving on its own. It is kept as a
+      // cheap guard against drift creeping back in, not because anything
+      // currently needs it.
+      this.prev[i3] = this.prev[i3]! + dx
+      this.prev[i3 + 1] = this.prev[i3 + 1]! + dy
+      this.prev[i3 + 2] = this.prev[i3 + 2]! + dz
+    }
+  }
+
+  private solveShapeMatch(h: number): void {
+    if (!Number.isFinite(this.material.recovery90s)) return
+    const eInf = this.material.e0 / 25
+    const alpha = 1 / (eInf * this.cell.x) / (h * h)
+
+    // Current centroid.
+    let cx = 0
+    let cy = 0
+    let cz = 0
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      cx += this.pos[i * 3]! * m
+      cy += this.pos[i * 3 + 1]! * m
+      cz += this.pos[i * 3 + 2]! * m
+    }
+    const invM = 1 / (this.totalMass || 1)
+    cx *= invM
+    cy *= invM
+    cz *= invM
+
+    // Apq = sum m_i (p_i - c) (q_i)^T, with q_i the rest offset.
+    const a = _apq
+    a.fill(0)
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      const px = this.pos[i * 3]! - cx
+      const py = this.pos[i * 3 + 1]! - cy
+      const pz = this.pos[i * 3 + 2]! - cz
+      const qx = this.restLocal[i * 3]!
+      const qy = this.restLocal[i * 3 + 1]!
+      const qz = this.restLocal[i * 3 + 2]!
+      a[0] += m * px * qx; a[1] += m * px * qy; a[2] += m * px * qz
+      a[3] += m * py * qx; a[4] += m * py * qy; a[5] += m * py * qz
+      a[6] += m * pz * qx; a[7] += m * pz * qy; a[8] += m * pz * qz
+    }
+
+    const r = polarRotation(a, _rot)
+    if (!r) return
+
+    // Pull each node toward where the rigidly-rotated rest shape says it should
+    // be. Because the reference is the rotated rest shape ABOUT THE CURRENT
+    // CENTROID, this restores shape without restoring position or orientation —
+    // the object keeps whatever pose you left it in.
+    // UNIFORM blend, not per-node inverse-mass weighting — Müller's original
+    // formulation, and the only version that provably cannot translate the body.
+    //
+    // Shape matching is a GLOBAL node-to-target constraint, not a pairwise one.
+    // For a pairwise constraint the inverse-mass weighting conserves momentum
+    // automatically — the two corrections are m_a·w_a·λn and −m_b·w_b·λn, which
+    // cancel. Here there is no partner to cancel against, so weighting each node
+    // by its own inverse mass leaves Σ m_i·Δp_i ≠ 0 and injects a little net
+    // momentum every substep. Boundary nodes carry a quarter or an eighth of an
+    // interior node's mass, so that imbalance is systematic rather than noise.
+    //
+    // With one shared coefficient, Σ m_i·Δp_i = s·Σ m_i(target_i − p_i), and that
+    // sum is exactly zero by construction because the targets are built around
+    // the current centre of mass. A per-stage centroid trace confirms it: this
+    // stage now moves the centroid by 0.0000 mm over 180 frames.
+    //
+    // Worth stating plainly, because the comments here used to claim otherwise:
+    // this was NOT the cause of the spring-to-origin bug. That was solveBounds
+    // returning stored energy from a wall the drag had pushed into. The change
+    // stands on its own merits.
+    const meanMass = this.totalMass / this.count
+    const s = 1 / (1 + alpha * meanMass)
+
+    for (let i = 0; i < this.count; i++) {
+      if (this.invMass[i]! <= 0) continue
+      const i3 = i * 3
+      const qx = this.restLocal[i3]!
+      const qy = this.restLocal[i3 + 1]!
+      const qz = this.restLocal[i3 + 2]!
+      const tx = cx + r[0]! * qx + r[1]! * qy + r[2]! * qz
+      const ty = cy + r[3]! * qx + r[4]! * qy + r[5]! * qz
+      const tz = cz + r[6]! * qx + r[7]! * qy + r[8]! * qz
+
+      this.pos[i3] = this.pos[i3]! + (tx - this.pos[i3]!) * s
+      this.pos[i3 + 1] = this.pos[i3 + 1]! + (ty - this.pos[i3 + 1]!) * s
+      this.pos[i3 + 2] = this.pos[i3 + 2]! + (tz - this.pos[i3 + 2]!) * s
+    }
+  }
+
+  // --- grips ---------------------------------------------------------------
+
+  /**
+   * Bind a grip at a world point. Returns false if nothing is close enough.
+   *
+   * The offsets are frozen at commit and the object is never snapped to the
+   * hand: a grab that teleports the body is the classic way to make physics
+   * grabbing feel broken.
+   */
+  addGrip(id: number, x: number, y: number, z: number, radius = 0.02, forceScale = 12): boolean {
+    const found: Array<{ i: number; d: number }> = []
+    for (let i = 0; i < this.count; i++) {
+      const dx = this.pos[i * 3]! - x
+      const dy = this.pos[i * 3 + 1]! - y
+      const dz = this.pos[i * 3 + 2]! - z
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      if (d < radius) found.push({ i, d })
+    }
+    if (!found.length) return false
+
+    found.sort((p, q) => p.d - q.d)
+    const picked = found.slice(0, 12)
+    const nodes = new Int32Array(picked.length)
+    const weights = new Float32Array(picked.length)
+    const offsets = new Float32Array(picked.length * 3)
+    let wsum = 0
+    for (let k = 0; k < picked.length; k++) {
+      const { i, d } = picked[k]!
+      nodes[k] = i
+      weights[k] = 1 / (d + 1e-4)
+      wsum += weights[k]!
+      offsets[k * 3] = this.pos[i * 3]! - x
+      offsets[k * 3 + 1] = this.pos[i * 3 + 1]! - y
+      offsets[k * 3 + 2] = this.pos[i * 3 + 2]! - z
+    }
+    for (let k = 0; k < weights.length; k++) weights[k] = weights[k]! / wsum
+
+    this.grips.set(id, { nodes, weights, offsets, tx: x, ty: y, tz: z, forceScale })
+    return true
+  }
+
+  moveGrip(id: number, x: number, y: number, z: number): void {
+    const g = this.grips.get(id)
+    if (!g) return
+    g.tx = x
+    g.ty = y
+    g.tz = z
+  }
+
+  releaseGrip(id: number): void {
+    this.grips.delete(id)
+  }
+
+  get gripCount(): number {
+    return this.grips.size
+  }
+
+  /**
+   * Force-limited attachment. The clamp on lambda is the entire design: it caps
+   * how hard the grip can pull, which is what makes the object feel like it has
+   * weight and stops a jumped tracking landmark from launching it.
+   */
+  private solveGrips(h: number): void {
+    if (!this.grips.size) return
+    // 5 Hz spring, Box2D's mouse-joint default.
+    const omega = 2 * Math.PI * 5
+    const weight = this.totalMass * 9.81
+
+    for (const g of this.grips.values()) {
+      const fMax = (g.forceScale * weight) / g.nodes.length
+      const maxLambda = fMax * h * h
+
+      // Size the spring against the mass it actually has to MOVE, which is each
+      // bound node's share of the WHOLE BODY, not the node's own mass.
+      //
+      // A grip binds ~12 of 425 nodes, so tuning the spring to a single node's
+      // 1.65e-5 kg left twelve featherweight nodes trying to carry something 35x
+      // heavier through the internal constraints. The authority that reaches the
+      // centre of mass came out ~35x too weak: the arithmetic gives an
+      // equilibrium sag of 0.35 m, which is not a sag at all — the object simply
+      // fell out of the hand, and every symptom downstream followed from that.
+      const shareOfBody = this.totalMass / g.nodes.length
+
+      for (let k = 0; k < g.nodes.length; k++) {
+        const i = g.nodes[k]!
+        const w = this.invMass[i]!
+        if (w <= 0) continue
+        const i3 = i * 3
+        const tx = g.tx + g.offsets[k * 3]!
+        const ty = g.ty + g.offsets[k * 3 + 1]!
+        const tz = g.tz + g.offsets[k * 3 + 2]!
+
+        const dx = tx - this.pos[i3]!
+        const dy = ty - this.pos[i3 + 1]!
+        const dz = tz - this.pos[i3 + 2]!
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
+        if (d < 1e-9) continue
+
+        const alpha = 1 / (shareOfBody * omega * omega) / (h * h)
+        let dLambda = d / (w + alpha)
+        if (dLambda > maxLambda) dLambda = maxLambda
+        const s = (w * dLambda) / d
+        this.pos[i3] = this.pos[i3]! + dx * s
+        this.pos[i3 + 1] = this.pos[i3 + 1]! + dy * s
+        this.pos[i3 + 2] = this.pos[i3 + 2]! + dz * s
+      }
+    }
+  }
+
+  /** Fingertips are one-sided spheres: nodes get pushed out, never pulled in. */
+  private solveContacts(contacts: readonly SphereContact[]): void {
+    for (const c of contacts) {
+      if (c.strength <= 0) continue
+      const r2 = c.radius * c.radius
+      for (let i = 0; i < this.count; i++) {
+        const i3 = i * 3
+        const dx = this.pos[i3]! - c.x
+        const dy = this.pos[i3 + 1]! - c.y
+        const dz = this.pos[i3 + 2]! - c.z
+        const d2 = dx * dx + dy * dy + dz * dz
+        if (d2 >= r2 || d2 < 1e-14) continue
+        const d = Math.sqrt(d2)
+        const push = (c.radius - d) * c.strength
+        const px = (dx / d) * push
+        const py = (dy / d) * push
+        const pz = (dz / d) * push
+        this.pos[i3] = this.pos[i3]! + px
+        this.pos[i3 + 1] = this.pos[i3 + 1]! + py
+        this.pos[i3 + 2] = this.pos[i3 + 2]! + pz
+        // Move the PREVIOUS position by the same amount so finish() derives no
+        // velocity from this correction. Without it the contact injects momentum
+        // every substep, the node accelerates into the body, and a 2 mm press
+        // drives a 7 mm dent — the object behaves as if it were being punched
+        // rather than pressed, and the depth stops tracking the input at all.
+        this.prev[i3] = this.prev[i3]! + px
+        this.prev[i3 + 1] = this.prev[i3 + 1]! + py
+        this.prev[i3 + 2] = this.prev[i3 + 2]! + pz
+      }
+    }
+  }
+
+  /**
+   * Ground half-space with POSITION-LEVEL friction (Macklin 2014).
+   *
+   * Velocity-level damping cannot hold a resting object still — a stick left on
+   * the tray creeps sideways forever, slowly, which is the kind of bug that
+   * looks like a rendering problem. Resolving friction as a position correction
+   * gives true static friction with zero drift: if the tangential motion this
+   * substep is smaller than the static cone allows, it is cancelled outright.
+   */
+  private solveGround(): void {
+    const y = this.config.trayY
+    const us = this.config.frictionStatic
+    const uk = this.config.frictionKinetic
+
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      const depth = y - this.pos[i3 + 1]!
+      if (depth <= 0) continue
+
+      this.pos[i3 + 1] = y
+      // ABSORB the downward velocity — do not carry it, the way the fingertip
+      // contact does. A kinematic pusher must not inject momentum, so there
+      // `prev` moves with the correction; a floor must REMOVE the momentum
+      // arriving into it. Carrying it here preserves the fall velocity, gravity
+      // re-accelerates the same node next substep, and the body sinks through
+      // its own support: measured, a resting stick flattened 18.4 mm onto the
+      // tray, exactly its half-height. Only downward motion is cancelled, so a
+      // node travelling upward is left alone.
+      if (this.prev[i3 + 1]! > y) this.prev[i3 + 1] = y
+
+      // Tangential motion accumulated this substep, in the ground plane.
+      const dx = this.pos[i3]! - this.prev[i3]!
+      const dz = this.pos[i3 + 2]! - this.prev[i3 + 2]!
+      const slide = Math.sqrt(dx * dx + dz * dz)
+      if (slide < 1e-12) continue
+
+      if (slide < us * depth) {
+        // Inside the static cone: cancel the slide completely.
+        this.pos[i3] = this.prev[i3]!
+        this.pos[i3 + 2] = this.prev[i3 + 2]!
+      } else {
+        const keep = Math.max(0, 1 - (uk * depth) / slide)
+        this.pos[i3] = this.prev[i3]! + dx * keep
+        this.pos[i3 + 2] = this.prev[i3 + 2]! + dz * keep
+      }
+    }
+  }
+
+  /**
+   * Soft viscous walls, so a flung object cannot leave the shot.
+   *
+   * Deliberately not a hard wall: a hard one reads as an invisible box, and the
+   * player notices the box long before they notice the physics.
+   */
+  /**
+   * Inelastic walls that keep the object from leaving the frame.
+   *
+   * These used to relax 5% of the penetration per substep and leave `prev`
+   * alone. Both halves of that were wrong. Leaving `prev` alone means `finish`
+   * reads the push-out as velocity, so the wall behaves as a compressed spring:
+   * it stores every substep's correction and hands it back. And relaxing only a
+   * twentieth of the overlap means a node sits inside the wall for hundreds of
+   * substeps, charging that spring the whole time.
+   *
+   * The symptom was a body that sprang back to its starting point after a drag,
+   * which cost a long hunt through the shape matcher before a per-stage centroid
+   * trace put the entire −39 mm on `integrate` (i.e. on velocity) with a −0.27 mm
+   * positional residue here. The object was simply being dragged into the wall.
+   *
+   * Now the node is placed exactly on the boundary and `prev` is carried to kill
+   * the inward component of its velocity — the same treatment `solveGround`
+   * already uses. A wall that absorbs momentum instead of returning it lets the
+   * object stop at the edge and stay there, which is what "put it down and it
+   * stays put" requires.
+   */
+  private solveBounds(): void {
+    const bx = this.config.boundX
+    const by = this.config.boundYTop
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      const x = this.pos[i3]!
+      if (x > bx) {
+        this.pos[i3] = bx
+        if (this.prev[i3]! < bx) this.prev[i3] = bx
+      } else if (x < -bx) {
+        this.pos[i3] = -bx
+        if (this.prev[i3]! > -bx) this.prev[i3] = -bx
+      }
+      const yy = this.pos[i3 + 1]!
+      if (yy > by) {
+        this.pos[i3 + 1] = by
+        if (this.prev[i3 + 1]! < by) this.prev[i3 + 1] = by
+      }
+    }
+  }
+
+  /**
+   * Plastic flow and slow recovery on rest lengths.
+   *
+   * The 90%-recovery time is authored directly and converted here. Feeding a
+   * 4-second target straight into an exponential as its time constant gives a
+   * body that takes over nine seconds to reach 90% — the conversion is
+   * ln(10) ~= 2.303, and getting it wrong is invisible frame to frame because
+   * the shape is correct at every instant; only its clock is wrong.
+   */
+  private relax(dt: number): void {
+    const m = this.material
+    const yieldStrain = m.yieldStatic / m.e0
+    const permanentStrain = m.yieldPermanent / m.e0
+    const flowRate = Math.min(1, (dt * m.e0) / m.viscosity)
+
+    const tau = Number.isFinite(m.recovery90s) ? m.recovery90s / Math.LN10 : Infinity
+    const recover = Number.isFinite(tau) ? 1 - Math.exp(-dt / tau) : 0
+
+    for (let e = 0; e < this.ea.length; e++) {
+      const i = this.ea[e]! * 3
+      const j = this.eb[e]! * 3
+      const len = Math.hypot(
+        this.pos[i]! - this.pos[j]!,
+        this.pos[i + 1]! - this.pos[j + 1]!,
+        this.pos[i + 2]! - this.pos[j + 2]!,
+      )
+      const rest = this.restLen[e]!
+      const strain = (len - rest) / rest
+      const mag = Math.abs(strain)
+
+      if (mag > yieldStrain) {
+        // Above the permanent yield the flow is not recoverable at all; below
+        // it, the rest length moves but creeps back.
+        const excess = mag - yieldStrain
+        this.restLen[e] = rest + Math.sign(strain) * excess * rest * flowRate
+        const r0 = this.restLen0[e]!
+        this.restLen[e] = Math.max(r0 * 0.5, Math.min(r0 * 1.5, this.restLen[e]!))
+      }
+
+      if (recover > 0 && mag < permanentStrain) {
+        this.restLen[e] = this.restLen[e]! + (this.restLen0[e]! - this.restLen[e]!) * recover
+      }
+    }
+  }
+
+  private measureMotion(): void {
+    let sum = 0
+    for (let i = 0; i < this.count * 3; i++) sum += Math.abs(this.vel[i]!)
+    this.motion = sum / (this.count * 3)
+  }
+
+  /**
+   * RMS deviation from the best-fit rigid placement of the rest shape, metres.
+   *
+   * This is the honest deformation measure now that the body is free:
+   * `maxDisplacement` compares against absolute rest coordinates, so once the
+   * object can be picked up and moved it reports mostly translation. This
+   * subtracts the rigid motion first and reports only actual squash.
+   */
+  get deformationRms(): number {
+    let cx = 0
+    let cy = 0
+    let cz = 0
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      cx += this.pos[i * 3]! * m
+      cy += this.pos[i * 3 + 1]! * m
+      cz += this.pos[i * 3 + 2]! * m
+    }
+    const invM = 1 / (this.totalMass || 1)
+    cx *= invM
+    cy *= invM
+    cz *= invM
+
+    const a = _apq
+    a.fill(0)
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      const px = this.pos[i * 3]! - cx
+      const py = this.pos[i * 3 + 1]! - cy
+      const pz = this.pos[i * 3 + 2]! - cz
+      const qx = this.restLocal[i * 3]!
+      const qy = this.restLocal[i * 3 + 1]!
+      const qz = this.restLocal[i * 3 + 2]!
+      a[0] += m * px * qx; a[1] += m * px * qy; a[2] += m * px * qz
+      a[3] += m * py * qx; a[4] += m * py * qy; a[5] += m * py * qz
+      a[6] += m * pz * qx; a[7] += m * pz * qy; a[8] += m * pz * qz
+    }
+    const r = polarRotation(a, _rot)
+    if (!r) return Infinity
+
+    let sum = 0
+    for (let i = 0; i < this.count; i++) {
+      const qx = this.restLocal[i * 3]!
+      const qy = this.restLocal[i * 3 + 1]!
+      const qz = this.restLocal[i * 3 + 2]!
+      const dx = this.pos[i * 3]! - (cx + r[0]! * qx + r[1]! * qy + r[2]! * qz)
+      const dy = this.pos[i * 3 + 1]! - (cy + r[3]! * qx + r[4]! * qy + r[5]! * qz)
+      const dz = this.pos[i * 3 + 2]! - (cz + r[6]! * qx + r[7]! * qy + r[8]! * qz)
+      sum += dx * dx + dy * dy + dz * dz
+    }
+    return Math.sqrt(sum / this.count)
+  }
+
+  /** Peak displacement of any node from rest, metres. For the HUD and tests. */
+  get maxDisplacement(): number {
+    let m = 0
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      const d = Math.hypot(
+        this.pos[i3]! - this.rest[i3]!,
+        this.pos[i3 + 1]! - this.rest[i3 + 1]!,
+        this.pos[i3 + 2]! - this.rest[i3 + 2]!,
+      )
+      if (d > m) m = d
+    }
+    return m
+  }
+
+  /**
+   * Total lattice volume, m³. Pose-invariant, so it stays meaningful once the
+   * body can be picked up and turned — which the axis-aligned extent measures
+   * do not.
+   */
+  get volume(): number {
+    let total = 0
+    for (let c = 0; c < this.va.length; c++) {
+      const p0 = this.va[c]! * 3
+      const p1 = this.vb[c]! * 3
+      const p2 = this.vc[c]! * 3
+      const p3 = this.vd[c]! * 3
+      const e1x = this.pos[p1]! - this.pos[p0]!
+      const e1y = this.pos[p1 + 1]! - this.pos[p0 + 1]!
+      const e1z = this.pos[p1 + 2]! - this.pos[p0 + 2]!
+      const e2x = this.pos[p2]! - this.pos[p0]!
+      const e2y = this.pos[p2 + 1]! - this.pos[p0 + 1]!
+      const e2z = this.pos[p2 + 2]! - this.pos[p0 + 2]!
+      const e3x = this.pos[p3]! - this.pos[p0]!
+      const e3y = this.pos[p3 + 1]! - this.pos[p0 + 1]!
+      const e3z = this.pos[p3 + 2]! - this.pos[p0 + 2]!
+      total += Math.abs(
+        e1x * (e2y * e3z - e2z * e3y) +
+          e1y * (e2z * e3x - e2x * e3z) +
+          e1z * (e2x * e3y - e2y * e3x),
+      )
+    }
+    return total
+  }
+
+  /** Half-extent of the lattice along an axis, metres. Silhouette check. */
+  halfExtent(axis: 0 | 1 | 2): number {
+    let lo = Infinity
+    let hi = -Infinity
+    for (let i = 0; i < this.count; i++) {
+      const v = this.pos[i * 3 + axis]!
+      if (v < lo) lo = v
+      if (v > hi) hi = v
+    }
+    return (hi - lo) / 2
+  }
+
+  get shapeRef(): StickShape {
+    return this.shape
+  }
+
+  /** Mass-weighted mean velocity, m/s. Diagnostic. */
+  meanVelocity(out: Vector3): Vector3 {
+    let vx = 0
+    let vy = 0
+    let vz = 0
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      vx += this.vel[i * 3]! * m
+      vy += this.vel[i * 3 + 1]! * m
+      vz += this.vel[i * 3 + 2]! * m
+    }
+    const invM = 1 / (this.totalMass || 1)
+    return out.set(vx * invM, vy * invM, vz * invM)
+  }
+
+  /** Centre of mass. The renderer and the grab UI both need it. */
+  centroid(out: Vector3): Vector3 {
+    let cx = 0
+    let cy = 0
+    let cz = 0
+    for (let i = 0; i < this.count; i++) {
+      const m = this.mass[i]!
+      cx += this.pos[i * 3]! * m
+      cy += this.pos[i * 3 + 1]! * m
+      cz += this.pos[i * 3 + 2]! * m
+    }
+    const invM = 1 / (this.totalMass || 1)
+    return out.set(cx * invM, cy * invM, cz * invM)
+  }
+}
+
+// --- small 3x3 helpers -------------------------------------------------------
+
+/** Inverse of a row-major 3x3. Returns null if singular. */
+function invert3(m: Float64Array, out: Float64Array): Float64Array | null {
+  const a = m[0]!, b = m[1]!, c = m[2]!
+  const d = m[3]!, e = m[4]!, f = m[5]!
+  const g = m[6]!, h = m[7]!, i = m[8]!
+  const A = e * i - f * h
+  const B = -(d * i - f * g)
+  const C = d * h - e * g
+  const det = a * A + b * B + c * C
+  if (Math.abs(det) < 1e-18) return null
+  const inv = 1 / det
+  out[0] = A * inv
+  out[1] = (c * h - b * i) * inv
+  out[2] = (b * f - c * e) * inv
+  out[3] = B * inv
+  out[4] = (a * i - c * g) * inv
+  out[5] = (c * d - a * f) * inv
+  out[6] = C * inv
+  out[7] = (b * g - a * h) * inv
+  out[8] = (a * e - b * d) * inv
+  return out
+}
+
+/**
+ * Orthogonal factor of a 3x3, by Higham's iteration R <- (R + R^-T) / 2.
+ *
+ * This is the rotation that best matches the deformed shape to its rest shape.
+ * Converges in a handful of steps for anything not badly degenerate, and
+ * degenerating is exactly what a fully collapsed or inverted lattice does, so
+ * the singular case returns null and the caller skips the constraint rather
+ * than propagating NaN through every node.
+ */
+function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null {
+  // NORMALISE FIRST. Apq is a mass-weighted covariance, so at this object's
+  // scale its entries are ~1e-5 and its determinant ~1e-16. Starting Higham's
+  // iteration from that is catastrophically ill-conditioned — it diverges, and
+  // the resulting garbage rotation flings every node hundreds of metres. Polar
+  // decomposition is scale-invariant (polar(cA) = polar(A) for c > 0), so
+  // rescaling to unit norm is free and exact.
+  let norm = 0
+  for (let k = 0; k < 9; k++) norm += a[k]! * a[k]!
+  norm = Math.sqrt(norm / 3)
+  if (!(norm > 1e-30)) return null
+
+  const inv = 1 / norm
+  for (let k = 0; k < 9; k++) out[k] = a[k]! * inv
+
+  // A negative determinant means the lattice has turned itself inside out;
+  // the "rotation" would be a reflection and would keep it inverted.
+  const det =
+    out[0]! * (out[4]! * out[8]! - out[5]! * out[7]!) -
+    out[1]! * (out[3]! * out[8]! - out[5]! * out[6]!) +
+    out[2]! * (out[3]! * out[7]! - out[4]! * out[6]!)
+  if (!(det > 1e-9)) return null
+
+  for (let iter = 0; iter < 12; iter++) {
+    const inv = invert3(out, _polarTmp)
+    if (!inv) return null
+    // out <- (out + inv^T) / 2
+    out[0] = 0.5 * (out[0]! + inv[0]!)
+    const o1 = 0.5 * (out[1]! + inv[3]!)
+    const o2 = 0.5 * (out[2]! + inv[6]!)
+    const o3 = 0.5 * (out[3]! + inv[1]!)
+    out[4] = 0.5 * (out[4]! + inv[4]!)
+    const o5 = 0.5 * (out[5]! + inv[7]!)
+    const o6 = 0.5 * (out[6]! + inv[2]!)
+    const o7 = 0.5 * (out[7]! + inv[5]!)
+    out[8] = 0.5 * (out[8]! + inv[8]!)
+    out[1] = o1; out[2] = o2; out[3] = o3; out[5] = o5; out[6] = o6; out[7] = o7
+  }
+  return Number.isFinite(out[0]!) ? out : null
+}
+
+const _apq = new Float64Array(9)
+const _rot = new Float64Array(9)
+const _polarTmp = new Float64Array(9)
+const _inertia = new Float64Array(9)
+const _inertiaInv = new Float64Array(9)
+const _c0 = new Vector3()
+const _c1 = new Vector3()

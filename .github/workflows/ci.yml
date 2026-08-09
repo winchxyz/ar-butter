@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+# A second push to the same branch cancels the first: nothing here is worth
+# queueing behind a run that is already stale.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: typecheck + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      # `npm ci` rather than `npm install`: it installs exactly what the
+      # lockfile says and fails if package.json and the lock have drifted apart,
+      # which is the whole reason to run this on a clean machine.
+      - run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      # Not `npm run check` — running these as separate steps means a red build
+      # tells you WHICH one failed from the job list, without opening the log.
+      - name: Unit tests
+        run: npx vitest run --reporter=verbose
+
+  build:
+    name: production build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # `npm run vendor` is deliberately NOT run here. It downloads model
+      # weights from Google's CDN, so putting it in CI trades a real signal for
+      # a network flake. Vite copies whatever is in public/ and does not fail on
+      # its absence, so the bundle still builds and typechecks; only the runtime
+      # assets are missing, and those are regenerated at release time.
+      - name: Build
+        run: npm run build
+
+      - name: Report bundle size
+        run: du -sh dist && find dist -type f -name '*.js' -exec du -h {} + | sort -rh | head -10

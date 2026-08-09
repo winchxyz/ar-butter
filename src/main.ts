@@ -1,0 +1,551 @@
+/**
+ * ar-butter — real fracture.
+ *
+ * The coating is ~150 discrete plates of real geometry. Pressing deforms the
+ * core; the rigid plates riding it move apart and tilt; bond strain crosses a
+ * Weibull threshold; the crack floods across the bond graph in one frame; and
+ * any group of plates cut free of the main body falls off.
+ *
+ * Nothing in the crack path is painted.
+ */
+import { Box3, Raycaster, Vector2, Vector3 } from 'three'
+import { AsmrAudio } from './audio/engine'
+import { BUTTER_SQUISHY, COATINGS, HARD_WAX, type CoatingMaterial } from './materials/presets'
+import { ButterScene } from './render3d/scene'
+import { CoreLattice, PHYSICS_DT, type SphereContact } from './sim3d/core'
+import { Debris } from './sim3d/debris'
+import { Shell } from './sim3d/shell'
+import { ShellSim, type FractureEvent } from './sim3d/shellSim'
+import { Camera, CameraError } from './input/camera'
+import { HandContactMapper } from './input/handContacts'
+import { HandInputModel } from './input/handModel'
+import { HandTracker } from './input/handTracker'
+import { surfaceNormal } from './sim3d/chart'
+import { DEFAULT_STICK, surfacePoint, trayYFor } from './sim3d/stickGeometry'
+
+/** Shards per coating, from the reference plate size for each material. */
+const SHARD_COUNT: Record<string, number> = {
+  hardwax: 150,
+  chocolate: 90,
+  sugarglass: 320,
+  nailpolish: 260,
+  softwax: 110,
+}
+
+const canvas = document.getElementById('scene') as HTMLCanvasElement
+const curtain = document.getElementById('curtain') as HTMLDivElement
+const messageEl = document.getElementById('message') as HTMLParagraphElement
+const startMouseBtn = document.getElementById('start-mouse') as HTMLButtonElement
+const startCameraBtn = document.getElementById('start-camera') as HTMLButtonElement
+const hudEl = document.getElementById('hud') as HTMLDivElement
+
+const shape = DEFAULT_STICK
+let coating: CoatingMaterial = HARD_WAX
+let shell = new Shell({ shape, coating, shardCount: SHARD_COUNT[coating.id] ?? 150 })
+let core = new CoreLattice(shape, BUTTER_SQUISHY)
+const debris = new Debris()
+void debris.init(trayYFor(shape)).catch((err) => {
+  // Debris is an enhancement: without it, broken plates simply freeze where they
+  // detached rather than tumbling. Everything else still works.
+  console.warn('[debris] physics unavailable, pieces will not fall:', err)
+})
+let sim = new ShellSim(shell, shape, coating, core, debris)
+// Before the first frame, not after: the object must reach its gravity-loaded
+// shape while the shell is still being baselined, or the startup sag shatters it.
+sim.settle()
+
+const audio = new AsmrAudio()
+let scene: ButterScene
+try {
+  scene = new ButterScene(canvas, shell, coating, shape)
+} catch (err) {
+  messageEl.textContent = `WebGL2 unavailable: ${String(err)}`
+  startMouseBtn.disabled = true
+  startCameraBtn.disabled = true
+  throw err
+}
+
+function rebuild(next: CoatingMaterial): void {
+  coating = next
+  shell = new Shell({ shape, coating, shardCount: SHARD_COUNT[coating.id] ?? 150 })
+  core = new CoreLattice(shape, BUTTER_SQUISHY)
+  debris.reset()
+  sim = new ShellSim(shell, shape, coating, core, debris)
+  sim.settle()
+  scene.dispose()
+  scene = new ButterScene(canvas, shell, coating, shape)
+  scene.turntable.rotation.x = spin
+}
+
+// --- input -----------------------------------------------------------------
+
+const handModel = new HandInputModel()
+const handMapper = new HandContactMapper()
+let camera: Camera | null = null
+let tracker: HandTracker | null = null
+let mode: 'mouse' | 'camera' = 'mouse'
+let tracking = false
+
+const raycaster = new Raycaster()
+const pointer = new Vector2()
+let pointerInside = false
+let pointerDown = false
+let press = 0
+let spin = 0
+let grabbing = false
+let muted = false
+let handRotating = false
+
+canvas.addEventListener('pointermove', (e) => {
+  const rect = canvas.getBoundingClientRect()
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
+  pointerInside = true
+})
+canvas.addEventListener('pointerleave', () => {
+  pointerInside = false
+  pointerDown = false
+})
+canvas.addEventListener('pointerdown', (e) => {
+  // Left = grab and move. Right (or shift) = press into it.
+  if (e.button === 0 && !e.shiftKey) grabbing = true
+  else pointerDown = true
+})
+window.addEventListener('pointerup', () => {
+  pointerDown = false
+  grabbing = false
+})
+canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return
+  const key = e.key.toLowerCase()
+  if (key === 'r') {
+    rebuild(coating)
+  } else if (key === 'm') {
+    muted = !muted
+    audio.setMuted(muted)
+  } else if (key === 'f' && tracker) {
+    mode = mode === 'camera' ? 'mouse' : 'camera'
+  } else if (key >= '1' && key <= '5') {
+    const next = COATINGS[Number(key) - 1]
+    if (next) rebuild(next)
+  }
+})
+
+// --- loop ------------------------------------------------------------------
+
+let last = performance.now()
+/** Unspent real time owed to the fixed-step physics. */
+let accumulator = 0
+/** ~4 frames of catch-up at 60 fps before we give up and let sim time slip. */
+const MAX_CATCHUP_STEPS = 8
+let fps = 0
+let fpsAccum = 0
+let fpsFrames = 0
+let simMs = 0
+let started = false
+
+/** Fingertip radius, metres. Roughly a real fingertip against a 27 mm stick. */
+const FINGER_RADIUS = 0.011
+/** Maximum indentation at full press. */
+const MAX_DEPTH = 0.006
+
+/**
+ * Turn the pointer into a sphere contact in LATTICE space.
+ *
+ * The ray hits the core mesh in world space, but the lattice lives in the
+ * turntable's local frame, so the hit has to be brought back through the
+ * turntable's rotation — otherwise pressing works only at spin = 0 and the
+ * contact drifts off the object as it turns.
+ */
+/**
+ * Left-drag GRABS the butter and moves it. Right-drag (or shift) presses into
+ * it. Until now the only interaction in the whole build was a pointer-down
+ * pushing a sphere in — there was no way to move the object at all.
+ */
+function updateMouseGrab(): void {
+  if (mode === 'camera') return
+
+  if (grabbing && !mouseGripActive) {
+    raycaster.setFromCamera(pointer, scene.camera)
+    const hit = raycaster.intersectObject(scene.pickProxy, false)[0]
+    if (hit) {
+      const local = scene.turntable.worldToLocal(hit.point.clone())
+      grabPlaneZ = hit.point.z
+      if (core.addGrip(MOUSE_GRIP, local.x, local.y, local.z, 0.022, 12)) {
+        mouseGripActive = true
+      }
+    }
+  }
+
+  if (mouseGripActive) {
+    if (!grabbing) {
+      core.releaseGrip(MOUSE_GRIP)
+      mouseGripActive = false
+      return
+    }
+    // Track the pointer on the plane the grab started on. Depth from a mouse is
+    // unknowable, and guessing it makes the object lunge at the camera.
+    raycaster.setFromCamera(pointer, scene.camera)
+    const dir = raycaster.ray.direction
+    const origin = raycaster.ray.origin
+    const t = (grabPlaneZ - origin.z) / (dir.z || 1e-6)
+    _hit.copy(origin).addScaledVector(dir, t)
+    const local = scene.turntable.worldToLocal(_hit)
+    core.moveGrip(MOUSE_GRIP, local.x, local.y, local.z)
+  }
+}
+
+const MOUSE_GRIP = 1
+const _hit = new Vector3()
+let mouseGripActive = false
+let grabPlaneZ = 0
+
+function currentContacts(): SphereContact[] {
+  if (mode === 'camera') {
+    // MUST be kept in sync with the viewport. The input model multiplies
+    // landmark x by this to reach stage space, and the mapper divides by it
+    // again to get back to NDC; if it is left at its default of 1 while the
+    // viewport is 16:9, every contact is squeezed 1.78x toward the centre of
+    // the screen and the dent lands nowhere near the finger.
+    handModel.aspect = scene.aspect
+    const frame = handModel.sample(performance.now())
+    tracking = frame.tracking
+    const result = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect)
+    // Two-handed twist is retired along with the turntable: orientation now
+    // comes from the body's own shape-matched rotation, so turning it means
+    // gripping it with two hands and turning, which M6 wires up properly.
+    handRotating = result.rotating
+    return result.contacts
+  }
+
+  const target = pointerDown && pointerInside ? 1 : 0
+  press += (target - press) * 0.2
+  if (press < 0.02 || !pointerInside) return []
+
+  raycaster.setFromCamera(pointer, scene.camera)
+  const hit = raycaster.intersectObject(scene.core, false)[0]
+  if (!hit) return []
+
+  const local = scene.turntable.worldToLocal(hit.point.clone())
+  // Outward direction on the stick: its axis is x, so the surface normal is the
+  // radial component. Using the mesh normal would also work but goes stale as
+  // soon as the core deforms.
+  _dir.set(0, local.y, local.z)
+  if (_dir.lengthSq() < 1e-12) _dir.set(0, 1, 0)
+  _dir.normalize()
+
+  // Place the sphere so it penetrates by `depth`.
+  const depth = MAX_DEPTH * press
+  return [
+    {
+      x: local.x + _dir.x * (FINGER_RADIUS - depth),
+      y: local.y + _dir.y * (FINGER_RADIUS - depth),
+      z: local.z + _dir.z * (FINGER_RADIUS - depth),
+      radius: FINGER_RADIUS,
+      strength: 1,
+    },
+  ]
+}
+
+const _dir = new Vector3()
+
+function frame(now: number): void {
+  const dtMs = now - last
+  last = now
+  const dt = Math.min(dtMs / 1000, 1 / 30)
+
+  fpsAccum += dtMs / 1000
+  fpsFrames++
+  if (fpsAccum >= 0.5) {
+    fps = fpsFrames / fpsAccum
+    fpsAccum = 0
+    fpsFrames = 0
+  }
+
+  updateMouseGrab()
+  const t0 = performance.now()
+
+  // Fixed timestep. The physics must NEVER see a raw frame delta: the solver's
+  // residual leaves a resting deformation proportional to h², so a variable dt
+  // makes the object's shape a function of the frame rate. Measured, a drop to
+  // 30 fps sagged the stick 2.5 mm and cracked its own wax shell with nobody
+  // touching it. See PHYSICS_DT.
+  accumulator += dt
+  const events: FractureEvent[] = []
+  let steps = 0
+  while (accumulator >= PHYSICS_DT && steps < MAX_CATCHUP_STEPS) {
+    core.step(PHYSICS_DT, currentContacts())
+    for (const e of sim.step(PHYSICS_DT)) events.push(e)
+    accumulator -= PHYSICS_DT
+    steps++
+  }
+  // Too far behind to catch up: drop the backlog rather than spiral, which on a
+  // slow machine would otherwise make every frame progressively more expensive.
+  if (steps === MAX_CATCHUP_STEPS) accumulator = 0
+
+  simMs = performance.now() - t0
+
+  if (events.length) {
+    audio.update(
+      events.map((e) => ({
+        x: e.position.x * 12,
+        y: e.position.y,
+        energy: e.energy,
+        kind: 'shell' as const,
+      })),
+      Math.min(1, events.length / 8),
+      1,
+    )
+  }
+
+  // No turntable spin. The idle drift was the most obviously scripted thing in
+  // the build, and gravity in lattice space under a rotating parent would give
+  // a gravity direction that rotates with the object. Orientation now comes
+  // from the body's own shape-matched rotation: you turn it by picking it up.
+  void handRotating
+
+  scene.syncCore(core)
+  scene.shell.sync(sim.frames)
+  scene.resize(canvas.clientWidth, canvas.clientHeight)
+  scene.render()
+
+  const inputLabel =
+    mode === 'camera'
+      ? tracking
+        ? `hands (${tracker?.stats.delegate ?? '?'}, ${tracker?.stats.fps.toFixed(0) ?? 0} Hz)`
+        : 'hands — none detected'
+      : 'mouse'
+
+  hudEl.textContent =
+    `${fps.toFixed(0)} fps · sim ${simMs.toFixed(2)} ms · ${inputLabel}\n` +
+    `${shell.shards.length} plates · ${sim.openBondCount} cracks · ` +
+    `${sim.crackedCount} cracked-attached · ${sim.detachedCount} fallen · ` +
+    `squash ${(core.deformationRms * 1000).toFixed(2)} mm · ` +
+    `${coating.label}${muted ? ' · muted' : ''}`
+
+  requestAnimationFrame(frame)
+}
+
+function begin(): void {
+  if (started) return
+  started = true
+  curtain.classList.add('fading')
+  window.setTimeout(() => curtain.setAttribute('hidden', ''), 450)
+  last = performance.now()
+  requestAnimationFrame(frame)
+}
+
+startMouseBtn.addEventListener('click', () => {
+  void audio.start().catch(() => {})
+  begin()
+})
+async function startCamera(): Promise<void> {
+  startCameraBtn.disabled = true
+  messageEl.textContent = 'Starting camera…'
+
+  camera = new Camera()
+  try {
+    await camera.start()
+  } catch (err) {
+    messageEl.textContent =
+      err instanceof CameraError && err.kind === 'denied'
+        ? 'Camera permission denied. You can still play with the mouse.'
+        : `${String(err instanceof Error ? err.message : err)} You can still play with the mouse.`
+    startCameraBtn.disabled = false
+    camera = null
+    return
+  }
+
+  tracker = new HandTracker(camera.video, 2)
+  tracker.onResult = (hands) => handModel.update(hands, performance.now())
+  tracker.onError = (msg) => console.warn('[tracker]', msg)
+
+  try {
+    await tracker.start()
+  } catch (err) {
+    messageEl.textContent = `Hand tracking failed to load: ${String(err)} Falling back to the mouse.`
+    startCameraBtn.disabled = false
+    camera.stop()
+    camera = null
+    tracker = null
+    return
+  }
+
+  mode = 'camera'
+  begin()
+}
+
+startCameraBtn.addEventListener('click', () => {
+  void audio.start().catch(() => {})
+  void startCamera()
+})
+
+if (import.meta.env.DEV) {
+  Object.assign(window, {
+    __butter: {
+      get shell() {
+        return shell
+      },
+      get sim() {
+        return sim
+      },
+      get scene() {
+        return scene
+      },
+      get core() {
+        return core
+      },
+      /** M1 acceptance, runnable from the console: grab, drag, release, wait. */
+      dragTest: (dx = 0.04, holdSeconds = 1.5, waitSeconds = 5) => {
+        const start = core.centroid(new Vector3())
+        if (!core.addGrip(7, start.x, start.y, start.z, 0.03, 12)) return { error: 'no grip' }
+        // PHYSICS_DT throughout, or the console harness measures a body of a
+        // different shape than the one the game actually runs.
+        const steps = Math.round(holdSeconds / PHYSICS_DT)
+        for (let i = 1; i <= steps; i++) {
+          core.moveGrip(7, start.x + dx * (i / steps), start.y, start.z)
+          core.step(PHYSICS_DT, [])
+          sim.step(PHYSICS_DT)
+        }
+        const dragged = core.centroid(new Vector3())
+        core.releaseGrip(7)
+        for (let i = 0; i < Math.round(waitSeconds / PHYSICS_DT); i++) {
+          core.step(PHYSICS_DT, [])
+          sim.step(PHYSICS_DT)
+        }
+        const settled = core.centroid(new Vector3())
+        return {
+          draggedMm: +((dragged.x - start.x) * 1000).toFixed(2),
+          settledMm: +((settled.x - start.x) * 1000).toFixed(2),
+          deformationMm: +(core.deformationRms * 1000).toFixed(3),
+          massG: +(core.totalMass * 1000).toFixed(2),
+        }
+      },
+      setCoating: (id: string) => rebuild(COATINGS.find((c) => c.id === id) ?? HARD_WAX),
+      /**
+       * Drop the authored butter model into the scene in place of the
+       * procedural core, purely to look at it. Scales it to the same length as
+       * the parametric stick so the framing is comparable.
+       */
+      loadModel: async (url = '/models/butter.glb', showShell = false) => {
+        const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js')
+        const gltf = await new GLTFLoader().loadAsync(url)
+        const root = gltf.scene
+
+        const box = new Box3().setFromObject(root)
+        const size = new Vector3()
+        box.getSize(size)
+        const centre = new Vector3()
+        box.getCenter(centre)
+
+        const scaleTo = shape.length / size.x
+        root.scale.setScalar(scaleTo)
+        root.position.copy(centre).multiplyScalar(-scaleTo)
+
+        scene.core.visible = false
+        scene.shell.batch.visible = showShell
+        scene.turntable.add(root)
+        Object.assign(window, { __model: root })
+
+        const mats: unknown[] = []
+        root.traverse((o) => {
+          const m = (o as unknown as { material?: unknown }).material
+          if (m) mats.push(m)
+        })
+        return {
+          rawSizeM: size.toArray().map((v) => +v.toFixed(3)),
+          scaledLengthMm: +(size.x * scaleTo * 1000).toFixed(1),
+          scaledHeightMm: +(size.y * scaleTo * 1000).toFixed(1),
+          scaledDepthMm: +(size.z * scaleTo * 1000).toFixed(1),
+          materials: mats.length,
+        }
+      },
+      /**
+       * Boot the tracking worker against a blank video, with no camera.
+       * Verifies the worker loads and MediaPipe initialises its WASM without
+       * needing a permission grant — which is exactly the part that broke.
+       */
+      testWorker: async () => {
+        const probe = new HandTracker(document.createElement('video'), 2)
+        try {
+          await probe.start()
+          const stats = { ...probe.stats }
+          probe.stop()
+          return { ok: true, ...stats }
+        } catch (err) {
+          probe.stop()
+          return { ok: false, error: String(err) }
+        }
+      },
+      /** Press at a surface (u, v), stepping deterministically. */
+      pokeAt: (u: number, v: number, seconds = 1, depthMm = 5, radius = FINGER_RADIUS) => {
+        const p = surfacePoint(u, v, shape, new Vector3())
+        const n = surfaceNormal(u, v, shape, new Vector3())
+        // surfacePoint() answers in the analytic frame; under gravity the body
+        // has been dropped onto the tray 55 mm below it, so an un-offset poke
+        // pushes a sphere through empty air and reports "0 cracks" forever.
+        // The real input path raycasts the rendered mesh and never had this.
+        p.add(core.centroid(new Vector3()))
+        const steps = Math.round(seconds / PHYSICS_DT)
+        for (let i = 0; i < steps; i++) {
+          const depth = (depthMm / 1000) * Math.min(1, i / 12)
+          core.step(PHYSICS_DT, [
+            {
+              x: p.x + n.x * (radius - depth),
+              y: p.y + n.y * (radius - depth),
+              z: p.z + n.z * (radius - depth),
+              radius,
+              strength: 1,
+            },
+          ])
+          sim.step(PHYSICS_DT)
+        }
+        return {
+          cracks: sim.openBondCount,
+          fallen: sim.detachedCount,
+          // deformationRms, not maxDisplacement: the latter measures against
+          // absolute rest coordinates, so with gravity on it reads a constant
+          // ~55 mm of drop-to-tray translation and tells you nothing about squash.
+          squashMm: +(core.deformationRms * 1000).toFixed(3),
+        }
+      },
+      settle: (seconds = 1) => {
+        const steps = Math.round(seconds / PHYSICS_DT)
+        for (let i = 0; i < steps; i++) {
+          core.step(PHYSICS_DT, [])
+          sim.step(PHYSICS_DT)
+        }
+        return {
+          cracks: sim.openBondCount,
+          fallen: sim.detachedCount,
+          // deformationRms, not maxDisplacement: the latter measures against
+          // absolute rest coordinates, so with gravity on it reads a constant
+          // ~55 mm of drop-to-tray translation and tells you nothing about squash.
+          squashMm: +(core.deformationRms * 1000).toFixed(3),
+        }
+      },
+      capture: (w = 900, h = 506) => {
+        scene.syncCore(core)
+        scene.shell.sync(sim.frames)
+        scene.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720)
+        scene.render()
+        const small = document.createElement('canvas')
+        small.width = w
+        small.height = h
+        small.getContext('2d')!.drawImage(canvas, 0, 0, w, h)
+        return small.toDataURL('image/jpeg', 0.8)
+      },
+      save: async (name = 'capture', w = 900, h = 506) => {
+        const hook = (window as unknown as { __butter: { capture: (a: number, b: number) => string } }).__butter
+        const res = await fetch('/__capture', {
+          method: 'POST',
+          headers: { 'x-capture-name': name },
+          body: hook.capture(w, h),
+        })
+        return res.json()
+      },
+    },
+  })
+}

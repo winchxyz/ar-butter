@@ -1,0 +1,31 @@
+{
+  "name": "ar-butter",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Hand-tracked ASMR butter squishy sandbox",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "vendor": "node scripts/vendor-mediapipe.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "tsc --noEmit && vitest run",
+    "smoke": "tsc --noEmit && vitest run && vite build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.2.1",
+    "vitest": "^4.1.10"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.20.0",
+    "@mediapipe/tasks-vision": "^1.0.1",
+    "@types/d3-delaunay": "^6.0.4",
+    "@types/three": "^0.185.4",
+    "d3-delaunay": "^6.0.4",
+    "three": "^0.185.1"
+  }
+}

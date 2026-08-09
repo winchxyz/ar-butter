@@ -1,0 +1,339 @@
+# Next steps
+
+Ordered by "what most changes whether this is fun", not by what is easiest.
+
+Every number here was measured, not estimated. Where a claim is about absence, it
+is backed by a grep that returned nothing.
+
+---
+
+## Just fixed (so you know the baseline)
+
+Four defects were repaired in the session that produced this document. They are
+listed because each one invalidated a measurement someone might otherwise trust.
+
+- **The object was not on screen.** `trayY` existed as three independent
+  literals — physics at −73.4 mm, the rendered plane and the Rapier floor both
+  computing `−halfHeight−13 mm` = −31.4 mm. The body settled at the bottom of
+  that 42 mm gap while an opaque half-metre tray plane sat 5.6 mm *above* the top
+  of the butter, seen from a camera looking down. The product rendered an empty
+  tray. There is now one `trayYFor()` in `stickGeometry.ts` and a test asserting
+  the three agree.
+- **Input never reached the object.** `pickProxy` — the invisible mesh every
+  raycast tests, for both the mouse grab and all ten fingertips — was built once
+  at the analytic rest pose and never moved. It is now skinned to the lattice in
+  `syncCore`, with its bounding sphere recomputed so the raycaster does not
+  early-out.
+- **The shell shattered itself on load.** Untouched, it opened 123 bonds and
+  dropped 84 plates within one second. Two causes: the solver's residual makes
+  the resting shape a function of the timestep (0.03 mm at 144 Hz, 0.57 at 60,
+  2.50 at 30) and the app was stepping on the raw frame delta; and the shell's
+  zero-strain reference came from the pristine analytic surface, so the
+  gravity-settled shape read as permanent strain. Fixed with `PHYSICS_DT` plus a
+  clamped accumulator, and `ShellSim.settle()`/`rebaseline()`.
+- **The frame walls were a charged spring.** `solveBounds` relaxed 5 % of
+  penetration per substep without carrying `prev`, so `finish()` re-read every
+  correction as velocity. A 40 mm drag walked all the way home on release. Now a
+  hard inelastic wall; retention is 39.4 mm of 40.
+
+**Measured now:** 0.451 ms mean / 0.683 ms p95 per 120 Hz substep for
+`core.step + sim.step`; 0.167 ms to skin 5,883 core verts. 108 tests pass, 1
+skipped.
+
+---
+
+## 1. The shell cannot be destroyed
+
+This is the biggest gap between the build and the trend, and nothing else on this
+list matters as much.
+
+Pressing the same spot at the same depth six times opens **exactly 13 of 444
+bonds every time** — no accumulation. Pressing to 12 mm, twice the depth the
+input actually permits, reaches 18 bonds and 15 fallen plates. So **96 % of the
+shell can never be broken**, and the toy is finished after one poke.
+
+The reference is progressive: the coating sheds patch after patch until the stick
+is bare. That arc — *finishing* — is where the satisfaction lives, and it is
+currently unreachable by construction. Three contributing causes, all separable:
+
+- **Damage does not accumulate** because a bond's strain returns below threshold
+  as soon as the finger leaves, and nothing records that it was ever close.
+- **Detachment is per-plate cell isolation**, which `RESEARCH-04 §4` explicitly
+  forbids: it can only ever produce single ~11 mm chips, never the 5–12 large
+  first-break plates or the peelable sheet the reference shows. The union-find
+  that would fix this is still allocated in `shellSim.ts` and never read.
+- **Crack gaps are a third of the designed width.** `shell.ts`'s own note
+  promises ~1 mm of parallax; the widest measured after a 6 mm press is 0.31 mm.
+  At macro framing that is a hairline, which is the same complaint as a painted
+  crack texture.
+
+## 2. The look pack
+
+Do this early. It is cheap, and it changes how every later judgement is made.
+
+Nothing here is a refinement of an existing setup — the setup is absent:
+
+- **No shadows at all.** `renderer.shadowMap` is never enabled, no light sets
+  `castShadow`, the tray never sets `receiveShadow`. Contact shadow is the
+  strongest monocular depth cue there is; it is what grounds the stick on the
+  tray and makes a fingertip dent read as an indentation rather than a smudge.
+- **No environment map.** `scene.environment` is never assigned. The shell sets
+  `clearcoat: 1.0` with `clearcoatRoughness: 0.06` and has nothing to reflect but
+  five punctual lights, so the coat shows a few isolated white dots instead of
+  the broad shaped ring-light reflection that makes real dipped wax look wet.
+  This is the largest single gap between the current look and the reference.
+- **No post-processing chain.** `render()` is a bare `renderer.render()`. Macro
+  depth of field, bloom on the hotspots, AO, vignette and grain all live in post,
+  so the missing piece is the framework, not any one effect.
+- **No ambient occlusion**, so a 1 mm gap between plates renders as two lit
+  surfaces with no shading gradient — open cracks read as flat seams.
+- **The pour texture perturbs no normals.** It writes `diffuseColor` and
+  `roughnessFactor` only. In a high-key setup a poured coat is carried almost
+  entirely by how the highlight *bends* over the runs and pools; modulating
+  roughness alone keeps the highlight geometrically perfect, which still reads as
+  a smooth manufactured surface.
+- **The drip anisotropy runs the wrong way.** `shellRenderer.ts` samples ~9
+  cycles along the 115 mm axis against ~22.5 around the ~100 mm circumference, so
+  features elongate *along* the stick — horizontal bands on screen, perpendicular
+  to gravity, reading as machining marks. The comment two lines above claims they
+  follow gravity. Swapping the ratio is one line.
+- **The pour noise is discontinuous at the v = 0/1 wrap**, and that seam lands on
+  the front centreline pointing straight at the camera — the exact place
+  `stickGeometry.ts` warns is the worst possible one for a seam.
+- **The backdrop is a flat constant colour** meeting a hard tray edge 69 % up the
+  frame. A high-key reference has a seamless with visible falloff.
+
+## 3. Audio — where most of the ASMR payload actually lives
+
+`src/audio/engine.ts` is one 286-line file, unchanged since before the research
+landed, with no test. Two of these are defects rather than gaps:
+
+- **The beds get stuck on.** `audio.update()` is called only inside
+  `if (events.length)`, and `setTargetAtTime` holds its target indefinitely — so
+  after the last crack the crackle bed parks at its final gain forever. On soft
+  wax, which never cracks, that is a hiss that never decays.
+- **The squelch bed is driven by a fracture count.** `main.ts` passes
+  `Math.min(1, events.length / 8)` where the engine's own docblock says it wants
+  mean speed. `CoreLattice.motion` is computed every step and read by nobody. A
+  slow silent squeeze of intact shell — the core ASMR gesture — is silent.
+- **Add a brickwall limiter** (ratio ~20, fast attack). The research marks this
+  mandatory on hearing-safety grounds: the mix is deliberately quiet, so players
+  raise system volume, and an unlimited large fracture is a genuine hazard on
+  headphones. Five lines, and it should go in before anything else here.
+- **Cut around 5 kHz, don't boost it.** There is no EQ in the master chain at
+  all, and the shell one-shot bandpass sweeps 1900–7800 Hz with Q up to 13,
+  landing crack energy at ~5.7 kHz. Tingle intensity correlates with *lower*
+  amplitude near 5 kHz, so this is not merely missing — it is inverted.
+- **Decorrelate rather than spatialise.** `makeNoiseBuffer` allocates one channel
+  and both beds connect straight to master: interaural cross-correlation 1.0, the
+  worst case for the strongest single correlate in the research (r = −0.89).
+  Skipping HRTF was the easy half; decorrelation is the load-bearing half.
+- **Ship the anticipation tell.** Tingles are predicted from a window 1500–750 ms
+  *before* them. `evaluateBonds()` already computes `worst = max(strain −
+  threshold)` across every bond and then discards it into a local.
+- **Detachment is silent**, and landings are detected then thrown away.
+  `Debris.step` populates `this.landings` on every speed collapse and nothing
+  outside `debris.ts` ever reads it — and the record hardcodes `areaMm2: 0`, so
+  the loudness cue is discarded at source. The click of a shard hitting the tray
+  is one of the two signature sounds of the trend and the detection is paid for.
+- **All five coatings sound identical.** `AsmrAudio` never receives a
+  `CoatingMaterial`; the per-material `f0`/`q`/`nModes`/`noiseRatio`/
+  `crackleLambda` block is dead data. Chocolate should be one tonal SNAP and
+  sugar glass a shatter — that is most of the reason to have five presets.
+
+## 4. Hand verbs
+
+The camera path is fully wired — camera → worker → MediaPipe → One Euro →
+`HandInputModel` → `HandContactMapper` → `CoreLattice` — and now that the pick
+proxy follows the body, contacts land on it. What is missing is everything that
+makes hands worth using instead of a mouse:
+
+- **The caliper squeeze does not exist.** `HandContactMapper` issues three
+  independent one-way pokes. There is no aperture measurement and no opposed
+  pair. NEXT.md has called this "the signature gesture" since the first draft and
+  the README calls it "the one verb a mouse cannot do"; without it the camera
+  path buys nothing. Note it needs the contact fix below first.
+- **Pinch-to-grab never reaches the sim.** `HandInputModel` computes and exports
+  a latched `grabbing` and `pinch` per hand, `HandState` declares both, and no
+  consumer exists — `updateMouseGrab()` returns immediately in camera mode. The
+  detection half is finished and tested; only the wiring to
+  `addGrip`/`moveGrip`/`releaseGrip` is missing. Cheapest large gain available.
+- **Sphere contacts invert past the contact radius.** Nodes beyond the sphere
+  centre are pushed radially out the far side. Measured with a 12 mm sphere: a
+  10 mm press moves the face 9.92 mm in, a 14 mm press moves it 10.00 mm *out*.
+  The opposed-caliper case is already non-monotonic inside the legal range —
+  8 mm/side thins the body 4.82 mm, 10 mm/side only 2.84 mm. The shipping path is
+  safe only by the accident that `MAX_DEPTH` 6 mm < `FINGER_RADIUS` 11 mm.
+  Shipping the caliper without fixing this ships a gesture that un-squashes the
+  object when you squeeze harder.
+- **No hand overlay, fingertip cursor or camera preview.** `HAND_CONNECTIONS` is
+  declared "for drawing the hand overlay" and imported by nothing. With a
+  depth-free monocular mapping the player has no way to learn where their
+  fingertip is except by successfully denting something.
+- **Two-hand twist is computed every frame and voided.** The turntable it used to
+  drive was deliberately removed without giving it a new destination.
+  `OrientationAccumulator` has four passing tests and zero production callers.
+- **Press smoothing is frame-rate dependent.** `press += (target − press) * 0.2`
+  lives in `currentContacts()`, which runs once per *substep*, not per frame — so
+  a tap ramps 2–4× faster on a slow machine. The fixed timestep was introduced
+  precisely so behaviour stops being a function of frame rate; the input that
+  drives it still is.
+- **No test places a contact.** Everything upstream of the raycast is well
+  tested; the one step that puts a contact on the object is tested nowhere, which
+  is exactly why the stale pick proxy survived a 107-test suite.
+
+## 5. Debris hardening
+
+`RESEARCH-05 §6` lists these as required before tearing ships. One is a live bug:
+
+- **A body that sleeps is teleported back to where it broke off.** `Debris.step`
+  retires it and drops it from `bodies`; the next frame `updateFrames` sees
+  `isLive() === false` and rewrites the matrix from `shard.restPosition`, which
+  `detach()` set to the break point. Nothing ever writes the landed transform
+  back. Retire-on-sleep is the mechanism that is supposed to let the tray
+  accumulate indefinitely; as written every settled piece jumps back up.
+- Sleep tolerances are at Rapier's defaults, where the allowed linear error is
+  larger than the 0.9 mm plate thickness — so bodies never sleep and one sinks
+  through the tray.
+- The force-retire removes an awake body wherever it happens to be, visibly
+  stopping plates in mid-air.
+- **The stick has no collider in the Rapier world at all** — the ground is the
+  only one — so debris falls straight through the object it came off.
+- Fallen pieces are inert scenery forever: `retired` permanently blocks respawn
+  and both input paths raycast only the core. The README's own "known rough" note
+  wants plates that rock and click until the player picks at them.
+
+## 6. Tearing (M5)
+
+The payoff mechanic, and a genuine week-plus. Unstarted in every part. The core
+does not merely lack it — the design actively prevents it:
+
+- Edge and cell arrays are `readonly`, built once at construction. No break flag,
+  no constraint removal, no node duplication, no component tracking.
+- The plastic branch clamps rest length to ±50 %, an explicit anti-separation
+  clamp. Measured: two grips at the shipping force stretch the 115 mm stick to
+  200.6 mm (74 % strain) with zero breakage and it recovers to 0.001 µm RMS.
+- Shape matching would actively **re-fuse** torn pieces: it builds one rigid
+  template about the whole-body centroid. The same whole-body assumption runs
+  through `restoreCentroid`, the rigid-velocity split, `totalMass` and every
+  diagnostic. Per-component shape matching has to go in from the start — the plan
+  is explicit that retrofitting it is the expensive ordering.
+- Skinning cannot represent a crack surface: `sample()` blends 8 nodes of one
+  continuous lattice and every binding is made once at load, so a vertex
+  straddling a tear interpolates across the gap. Without split-aware skinning the
+  tear is invisible no matter how correct the solver is.
+- 17×5×5 is too coarse. Cells are 7.2 × 9.2 × 7.6 mm and the cross-section is
+  4×4, so a tear face is a 16-quad staircase and there is no room across the
+  section for a neck to form — butter's stringy pull-apart cannot appear.
+  Measured cost of raising it: 25×7×7 → 2.37 ms/frame, 33×9×9 → 5.26 ms/frame.
+- Nothing in the input path can drive it: `addGrip` is called from exactly one
+  place, the mouse. Hands emit only contacts, so there is no two-grip gesture.
+
+## 7. Nothing produces the artifact the product exists to produce
+
+The premise is a viral-clip format, and there is no capture, no recording, no
+screenshot and no share in any shipping path. `__butter.capture`/`save` is
+DEV-only and POSTs to a Vite middleware that does not exist in a build. Because
+the audio is synthesised, a screen recorder loses it unless the user knows to
+enable tab audio — and audio is where most of the payload lives.
+
+`MediaRecorder` over `canvas.captureStream()` plus a `MediaStreamDestination` tap
+on the audio master is about a day, and it is the difference between a demo and a
+distribution format.
+
+## 8. Reward slow hands
+
+Pleasant-touch response peaks at 1–10 cm/s. Richest sound and finest crack detail
+should live in the slow band, with fast flailing giving a dull, muddy response.
+Good for the mood, and it doubles as an anti-spam mechanic. Note this needs
+`core.motion` plumbed to the audio engine first (§3).
+
+---
+
+## Cross-cutting, and nobody owns these
+
+- **There is no version control.** No `.git`, no CI, no `LICENSE`. Every claim in
+  this document is about a codebase that cannot be diffed or bisected, and a
+  regression cannot be attributed to a change.
+- **No determinism and no seed.** `Shell` accepts an injectable RNG and `main.ts`
+  never passes one; `ShellSim.detach()` calls `Math.random()` directly. So there
+  is no shareable crack pattern, no replay, no way for a user to report "this
+  stick broke wrong", and no deterministic test of the detach path. Cheap now,
+  expensive after tearing lands.
+- **The privacy promise has no runtime backing.** `index.html` makes an explicit,
+  load-bearing trust claim. The code honours it, but there is no camera-on
+  indicator, no stop-camera control, and no way back to mouse except an
+  undocumented `f` key. Once started the webcam runs until the tab closes. For a
+  webcam toy this is the most reputationally sensitive gap in the build.
+- **Vitest runs with no DOM environment**, so `main.ts`, `scene.ts`,
+  `shellRenderer.ts`, `engine.ts`, `camera.ts`, `handTracker.ts` and `debris.ts`
+  are never executed by any test. That is the wiring layer, and nearly every
+  defect in this document lives there.
+- **Mobile is shipped for but not built for.** `index.html` sets
+  `width=device-width, user-scalable=no`, yet every affordance is desktop:
+  number keys, right-click, `pointerleave`, no `touch-action: none`, and a ~17 MB
+  WASM + model download. The trend's audience is overwhelmingly mobile. This
+  needs a written scope decision more than it needs code.
+- **Accessibility is entirely absent** — no keyboard path to press or grab, no
+  `prefers-reduced-motion`, no focus management, and no visual substitute for the
+  audio in a product whose primary channel is sound.
+- **`public/models/butter.glb` has no provenance.** 18.4 MB, unknown origin, no
+  attribution, a printed wrapper resembling a real dairy brand, and it is copied
+  into `dist/` on every build although no production code path can reach it.
+  Headed for a Steam release, that is a trademark question, not a rendering one.
+
+---
+
+## Known gaps and honest caveats
+
+- **`deformationRms` can return `Infinity` on a perfectly valid state**, and the
+  same code path silently disables shape matching. `polarRotation` rejects any
+  normalised `Apq` with `det <= 1e-9`; measured for `REAL_BUTTER` after a hard
+  pull, with 0/256 cells inverted and volume within 0.3 % of rest. When it fires
+  the object stops recovering its shape permanently, invisibly. Hours to fix, and
+  probably the best value-per-hour item in this file.
+- **The core unit tests run at `DT = 1/60` while the app runs at `PHYSICS_DT =
+  1/120`**, so every test exercises a body ~3.8× more sagged than the shipping
+  one — on a solver whose own docstring says the resting shape is a function of
+  h. `settle()` was fixed for exactly this reason; `core.test.ts` was not. This
+  is a prerequisite for trusting any threshold in that file.
+- **Two "KNOWN GAP" comment blocks in `core.test.ts` are stale by an order of
+  magnitude** and their thresholds are ~20× looser than reality. A regression
+  back to the 90 %-walk-home failure the tests exist to catch would pass
+  silently, and the comments actively mislead the next reader into re-debugging a
+  solver that was fixed.
+- **The momentum-conservation property has no regression test.** The comments
+  assert per-stage centroid drift of 0.0000 mm; nothing asserts it.
+- **The headline silhouette gate is still `it.skip`** although it now passes with
+  24 % margin (5 mm press → 4.975 mm of pressed-node travel against a 4 mm
+  threshold). It is the test that distinguishes this lattice from the
+  displacement-map build it replaced.
+- **`computeVertexNormals()` on the 11k-triangle core mesh every frame** is the
+  single most expensive CPU item in the chain, measured around 0.5–0.8 ms.
+- **No self-collision.** Nothing stops the lattice folding through itself;
+  2 of 256 cells inverted at the peak of a two-grip pull. Tearing means thin
+  folded sections, which is exactly the regime that inverts elements.
+- **No z containment.** `solveBounds` handles ±x and +y only. A grip dragged the
+  centroid to z = +492 mm and it stayed there. The mouse path is safe only
+  because it pins a constant grab plane; any 3D input can push the object out of
+  shot with no way back but `R`.
+- **Nine preset fields have no consumer**: `rateCrossover`, `rateStiffening`,
+  `dynamicYieldRatio`, `packMin`, `packMax`, `branchP`, `tortuosity`, plus the
+  whole `appearance.ior`/`sssRadiusMm`/`sheen` group and the entire `audio`
+  block. `rateCrossover` is documented in the presets as *the* kinetic-sand
+  parameter, and rate stiffening is what would make a fast pull snap while a slow
+  pull stretches — precisely the distinction a tear model needs.
+- **Dead code**: `src/sim3d/srf.ts` (238 lines + 305 lines of tests) and
+  `src/input/mouseInput.ts` (117 lines) are imported by nothing. `mouseInput.ts`
+  is worse than unused — it documents the *opposite* binding to the one `main.ts`
+  implements, so it is a trap. `ShellSim.parent` and `Shard.component` are
+  allocated, initialised and never read.
+- **The mechanical coating parameters are still estimates.** `epsFail`,
+  `weibullM` and `branchP` came from a partial source after the coating research
+  agent died twice on API errors. The cheapest fix is empirical: buy a butter
+  squishy, wax and chocolate, film the cracks at 240 fps, and fit from footage —
+  which also produces the audio reference recordings.
+- **`ButterScene.dispose()` leaks on every rebuild** — it strands `coreMaterial`,
+  the tray geometry and its material, then constructs a fresh `WebGLRenderer`
+  over a canvas that already owns a WebGL2 context. `rebuild()` runs on every `R`
+  and every coating switch, which is the main way the toy is exercised.
