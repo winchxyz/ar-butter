@@ -116,31 +116,34 @@ Still open, and worth measuring rather than assuming:
 - **The object lags the hand heavily**: a requested 20 mm lift produces 9 mm.
   Intended ("heavy, laggy mass") but never judged on screen.
 
-## 2. The look pack
+## 2. The look pack — tone, environment and shadows are done; the rest is not
 
-Do this early. It is cheap, and it changes how every later judgement is made.
+The first three items landed and the wax is now visible: the plate network reads,
+bare butter shows where a plate has come away, and the object is grounded.
+Measured against the research's gates, p5–p95 across the object went **10.1 →
+93.1 levels of 255** (gate 90) and contact darkening **1 → 72.5** (gate 40).
+`__butter.look()` measures both. Still open:
 
-Nothing here is a refinement of an existing setup — the setup is absent:
-
-- **No shadows at all.** `renderer.shadowMap` is never enabled, no light sets
-  `castShadow`, the tray never sets `receiveShadow`. Contact shadow is the
-  strongest monocular depth cue there is; it is what grounds the stick on the
-  tray and makes a fingertip dent read as an indentation rather than a smudge.
-- **No environment map.** `scene.environment` is never assigned. The shell sets
-  `clearcoat: 1.0` with `clearcoatRoughness: 0.06` and has nothing to reflect but
-  five punctual lights, so the coat shows a few isolated white dots instead of
-  the broad shaped ring-light reflection that makes real dipped wax look wet.
-  This is the largest single gap between the current look and the reference.
 - **No post-processing chain.** `render()` is a bare `renderer.render()`. Macro
   depth of field, bloom on the hotspots, AO, vignette and grain all live in post,
-  so the missing piece is the framework, not any one effect.
+  so the missing piece is the framework, not any one effect. Now that the tonal
+  range is above 90, GTAO is unblocked — the research is explicit that it must
+  not go in before that, or it lands in the shoulder and vanishes.
 - **No ambient occlusion**, so a 1 mm gap between plates renders as two lit
-  surfaces with no shading gradient — open cracks read as flat seams.
+  surfaces with no shading gradient — open cracks read as flat seams. Research
+  recommends GTAO at `radius: 0.012`; the example default of 0.25 is 2.2× the
+  whole object and produces a grey wash.
 - **The pour texture perturbs no normals.** It writes `diffuseColor` and
   `roughnessFactor` only. In a high-key setup a poured coat is carried almost
   entirely by how the highlight *bends* over the runs and pools; modulating
   roughness alone keeps the highlight geometrically perfect, which still reads as
   a smooth manufactured surface.
+- **Fallen plates are not drawn where they land.** They leave bare butter behind
+  on the object, which reads well, but the piece itself never appears on the
+  tray. Suspect the retire-on-sleep teleport in §5.
+- **The plates read as soft quilting rather than flat wax facets** at the current
+  shading. Geometry-level pour displacement (±0.35–0.5 mm on the 1.2 mm shell) is
+  the research's answer, and it is the item that moves the silhouette.
 - **The drip anisotropy runs the wrong way.** `shellRenderer.ts` samples ~9
   cycles along the 115 mm axis against ~22.5 around the ~100 mm circumference, so
   features elongate *along* the stick — horizontal bands on screen, perpendicular

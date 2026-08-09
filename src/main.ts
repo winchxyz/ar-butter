@@ -528,6 +528,91 @@ if (import.meta.env.DEV) {
           squashMm: +(core.deformationRms * 1000).toFixed(3),
         }
       },
+      /**
+       * The look acceptance gate from RESEARCH-05, measured rather than eyed.
+       *
+       * `range` is p5-p95 luminance across the object's own pixels, in levels of
+       * 255 — how much of the available tonal range the shading actually uses.
+       * Baseline was 10.1, i.e. 4%; the gate is >= 90. `contact` is how many
+       * levels darker the tray is just under the object than far from it, which
+       * is what stops the thing floating. Baseline 1, gate >= 40.
+       */
+      look: () => {
+        scene.syncCore(core)
+        scene.shell.sync(sim.frames)
+        scene.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720)
+        scene.render()
+        const w = 640
+        const h = 360
+        const off = document.createElement('canvas')
+        off.width = w
+        off.height = h
+        const ctx = off.getContext('2d')!
+        ctx.drawImage(canvas, 0, 0, w, h)
+        const px = ctx.getImageData(0, 0, w, h).data
+        const lum = (i: number) =>
+          0.2126 * px[i]! + 0.7152 * px[i + 1]! + 0.0722 * px[i + 2]!
+
+        // Object pixels: project the lattice to screen and take its bounding box,
+        // shrunk a little so the silhouette's own antialiasing is excluded.
+        const v = new Vector3()
+        let minX = Infinity
+        let maxX = -Infinity
+        let minY = Infinity
+        let maxY = -Infinity
+        for (let i = 0; i < core.count; i++) {
+          v.set(core.pos[i * 3]!, core.pos[i * 3 + 1]!, core.pos[i * 3 + 2]!)
+          v.project(scene.camera)
+          const sx = ((v.x + 1) / 2) * w
+          const sy = ((1 - v.y) / 2) * h
+          if (sx < minX) minX = sx
+          if (sx > maxX) maxX = sx
+          if (sy < minY) minY = sy
+          if (sy > maxY) maxY = sy
+        }
+        const inset = 0.12
+        const x0 = Math.max(0, Math.round(minX + (maxX - minX) * inset))
+        const x1 = Math.min(w - 1, Math.round(maxX - (maxX - minX) * inset))
+        const y0 = Math.max(0, Math.round(minY + (maxY - minY) * inset))
+        const y1 = Math.min(h - 1, Math.round(maxY - (maxY - minY) * inset))
+
+        const vals: number[] = []
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) vals.push(lum((y * w + x) * 4))
+        }
+        vals.sort((a, b) => a - b)
+        const pick = (p: number) => vals[Math.min(vals.length - 1, Math.floor(vals.length * p))]!
+        const range = vals.length ? pick(0.95) - pick(0.05) : 0
+
+        // Contact darkening: a band of tray just below the object versus the
+        // same band far to the side.
+        const bandY = Math.min(h - 2, Math.round(maxY) + 3)
+        const sample = (xa: number, xb: number) => {
+          let s = 0
+          let n = 0
+          for (let x = Math.max(0, xa); x <= Math.min(w - 1, xb); x++) {
+            for (let y = bandY; y < Math.min(h, bandY + 4); y++) {
+              s += lum((y * w + x) * 4)
+              n++
+            }
+          }
+          return n ? s / n : 0
+        }
+        const under = sample(Math.round(minX), Math.round(maxX))
+        // Both sides: the key is camera-left, so the cast shadow falls to the
+        // RIGHT, and sampling only the left returned -1 on a frame where the
+        // shadow was plainly visible.
+        const awayL = sample(4, Math.max(6, Math.round(minX) - 40))
+        const awayR = sample(Math.round(maxX) + 40, w - 4)
+        const away = Math.max(awayL, awayR)
+        return {
+          rangeLevels: +range.toFixed(1),
+          rangeGate: 90,
+          contactLevels: +(away - under).toFixed(1),
+          contactGate: 40,
+          medianLevel: vals.length ? +pick(0.5).toFixed(1) : 0,
+        }
+      },
       capture: (w = 900, h = 506) => {
         scene.syncCore(core)
         scene.shell.sync(sim.frames)

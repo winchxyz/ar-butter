@@ -52,7 +52,12 @@ export class ShellRenderer {
       // alpha over the opaque core is both cheaper and what the reference
       // actually looks like.
       transparent: true,
-      opacity: Math.max(0.35, Math.min(0.85, 0.40 + a.absorption * 0.22)),
+      // Raised from 0.40 + absorption*0.22. At ~0.45 the coat took almost all
+      // its colour from the saturated yellow core beneath and read as a tint
+      // rather than as a layer of wax — you could see the plate SEAMS but not
+      // the plates. Translucent is still the goal (the printed wrapper has to
+      // read through it), just not to the point of invisibility.
+      opacity: Math.max(0.5, Math.min(0.88, 0.58 + a.absorption * 0.3)),
       // Keep depth writes: the plates barely overlap each other, so ordinary
       // sorting is fine, and without it they blend with each other and go milky.
       depthWrite: true,

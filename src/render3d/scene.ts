@@ -11,21 +11,24 @@
  * physically moved apart, and what you see through the gap is the core.
  */
 import {
-  ACESFilmicToneMapping,
   AmbientLight,
   Color,
   DirectionalLight,
   Group,
   Mesh,
+  MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
+  NeutralToneMapping,
+  PCFSoftShadowMap,
   PerspectiveCamera,
   PlaneGeometry,
-  PointLight,
+  PMREMGenerator,
   Scene,
   SRGBColorSpace,
   Vector3,
   WebGLRenderer,
+  type WebGLRenderTarget,
 } from 'three'
 import type { CoatingMaterial } from '../materials/presets'
 import type { CoreLattice, LatticeBinding } from '../sim3d/core'
@@ -52,6 +55,8 @@ export class ButterScene {
   /** Same, for the invisible pick proxy — it has to follow the body too. */
   private readonly proxyRest: Float32Array
   private proxyBindings: LatticeBinding[] | null = null
+  /** Pre-filtered studio environment. Owned here so dispose() can free it. */
+  private envTarget: WebGLRenderTarget | null = null
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -65,8 +70,17 @@ export class ButterScene {
       powerPreference: 'high-performance',
     })
     this.renderer.outputColorSpace = SRGBColorSpace
-    this.renderer.toneMapping = ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 0.92
+    // NEUTRAL, not ACESFilmic. ACES pre-multiplies by exposure/0.6, so the old
+    // 0.92 was an effective 1.53x and parked the whole object in the shoulder,
+    // where p5-p95 across it measured 10.1 levels of 255. Neutral at 1.0 keeps
+    // the midtones linear and gives the shading somewhere to live.
+    this.renderer.toneMapping = NeutralToneMapping
+    // Exposure barely moves the tonal RANGE — swept live, 1.0 through 0.5 held
+    // p5-p95 between 53.7 and 42.6 — because the range is set by the lighting
+    // ratio, not by the transfer curve. 0.9 simply centres the histogram.
+    this.renderer.toneMappingExposure = 0.9
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = PCFSoftShadowMap
 
     this.scene = new Scene()
     // Bright, but a MID-TONE surface, not white. The reference is a phone video
@@ -139,46 +153,188 @@ export class ButterScene {
     // Shared with the physics floor and the debris floor. Computing it here
     // independently is what put this plane 42 mm above the body and hid it.
     tray.position.y = trayYFor(shape)
+    // The contact shadow is what stops the object floating. Measured darkening
+    // under it before this: 1 level out of 255.
+    tray.receiveShadow = true
     this.scene.add(tray)
 
+    this.core.castShadow = true
+    this.core.receiveShadow = true
+    this.shell.batch.castShadow = true
+    this.shell.batch.receiveShadow = true
+
     this.buildLightingRig()
+    this.buildEnvironment()
   }
 
   /**
-   * Key / fill / rim. Contrast is the whole game: a pale object under a bright
-   * key plus generous ambient saturates into a flat slab with no readable form,
-   * and then neither a dent nor an open crack is visible however correct the
-   * physics beneath them is.
+   * Key / fill / rim, sized for NEUTRAL tone mapping.
+   *
+   * These values are much lower than they look like they should be, and that is
+   * the fix rather than a side effect. The rig was built under ACESFilmic at
+   * exposure 0.92 — and ACES pre-multiplies by exposure/0.6, so 0.92 is an
+   * effective 1.53x. The whole object sat in the ACES shoulder, where measured
+   * p5-p95 across it was 10.1 levels of 255. Four per cent of the available
+   * range. Every roughness procedural, every crack, every dent was being
+   * authored into a tonal window too narrow to show any of it, which is why the
+   * pour shader was invisible and why a shell with 121 broken bonds rendered
+   * indistinguishably from a pristine one.
+   *
+   * Target, from the research: key-lit face around 0.78 linear, shadow side
+   * around 0.20.
    */
   private buildLightingRig(): void {
-    // Big frontal key, standing in for a ring light.
-    const key = new DirectionalLight(0xfff6e8, 2.3)
+    // Frontal key, standing in for a ring light. Much weaker than it looks like
+    // it should be: swept live, raising it past ~1.0 pushes the lit face into
+    // the top of the range and COMPRESSES p5-p95 rather than widening it (2.1
+    // gave 78.9 levels, 3.0 gave 45.4). The shaping comes from `above`.
+    const key = new DirectionalLight(0xfff6e8, 1.0)
     key.position.set(-0.18, 0.45, 0.62)
+    key.castShadow = true
+    key.shadow.mapSize.set(2048, 2048)
+    // The object is 115 mm across, so the shadow camera is a few centimetres of
+    // world, not the default 10 m. Leaving the default put the entire stick
+    // inside one texel.
+    const cam = key.shadow.camera
+    cam.left = -0.12
+    cam.right = 0.12
+    cam.top = 0.12
+    cam.bottom = -0.12
+    cam.near = 0.2
+    cam.far = 1.2
+    cam.updateProjectionMatrix()
+    // Bias in world units at a 0.115 m object scale. The stock defaults are
+    // tuned for metre-scale scenes and shadow-acne this object into stripes.
+    key.shadow.bias = -0.00005
+    key.shadow.normalBias = 0.0006
     this.scene.add(key)
 
-    const fill = new DirectionalLight(0xe8eeff, 0.9)
-    fill.position.set(0.60, -0.10, 0.35)
+    // Overhead softbox, and its real job is the CONTACT SHADOW. The key sits
+    // forward of the object, so from the locked-off camera its shadow falls
+    // behind and is hidden by the object itself — measured 1.8 levels of
+    // darkening under the stick against a gate of 40, on a frame where a shadow
+    // was plainly visible off to one side. A near-vertical caster puts the dark
+    // directly underneath, where the eye reads contact, and it works from every
+    // viewpoint rather than only from the side the key happens to favour.
+    // High and slightly BEHIND, not straight overhead. A vertical caster drops
+    // its shadow exactly inside the object's own footprint, and from a camera
+    // looking nearly along the tray the object hides it completely — measured
+    // 0.8 levels of darkening. Pushing the source behind stretches the shadow
+    // toward the viewer so it emerges in front of the base, which is the part
+    // the eye actually reads as contact.
+    // It is the main source, not a rim. Swept against both acceptance numbers,
+    // it drives them together — at key 1.0, raising this from 1.1 to 3.0 took
+    // p5-p95 from 57.2 to 91.1 and contact darkening from 34.5 to 72.5 — because
+    // it lights the top the camera sees most AND casts the shadow the tray
+    // receives. Both gates pass here; the object stops being a flat slab.
+    const above = new DirectionalLight(0xfff2e2, 3.0)
+    above.position.set(0.1, 1.0, -0.35)
+    above.castShadow = true
+    above.shadow.mapSize.set(2048, 2048)
+    // A wide PCF kernel. A hard-edged shadow under a soft object reads as a
+    // decal; the spread beyond the footprint is what sells the contact.
+    above.shadow.radius = 6
+    const acam = above.shadow.camera
+    acam.left = -0.1
+    acam.right = 0.1
+    acam.top = 0.1
+    acam.bottom = -0.1
+    acam.near = 0.5
+    acam.far = 1.5
+    acam.updateProjectionMatrix()
+    above.shadow.bias = -0.00005
+    above.shadow.normalBias = 0.0006
+    this.scene.add(above)
+
+    const fill = new DirectionalLight(0xe8eeff, 0.12)
+    fill.position.set(0.6, -0.1, 0.35)
     this.scene.add(fill)
 
     // Behind the object, pushing light through it. A translucent solid lit only
     // from the front is indistinguishable from painted plastic.
-    const rim = new DirectionalLight(0xffe6c0, 1.1)
-    rim.position.set(0.30, 0.35, -0.70)
+    const rim = new DirectionalLight(0xffe6c0, 0.28)
+    rim.position.set(0.3, 0.35, -0.7)
     this.scene.add(rim)
 
-    // Two close point lights give the gloss two distinct highlights to catch.
-    // A single source produces one dead spot that reads as plastic; real dipped
-    // wax always shows several, because a ring light is not a point.
-    const kickerA = new PointLight(0xffffff, 0.55, 1.0, 2)
-    kickerA.position.set(-0.09, 0.10, 0.20)
-    this.scene.add(kickerA)
-    const kickerB = new PointLight(0xfff2e0, 0.35, 1.0, 2)
-    kickerB.position.set(0.11, 0.06, 0.17)
-    this.scene.add(kickerB)
+    // The two point kickers are gone. They existed to give the gloss more than
+    // one highlight, which is a real requirement — a single specular dot reads
+    // as plastic — but an environment map does it properly, with a shaped
+    // reflection instead of two dots, and for no per-frame cost.
 
-    // Enough ambient for a lit room, but not so much that it flattens the form:
-    // past about 1.0 the shading collapses and the object loses its shape.
-    this.scene.add(new AmbientLight(0xa8aab0, 0.7))
+    // Ambient is now a floor under the environment rather than the main source
+    // of fill. It was 0.7, which alone was most of why the object had no form.
+    this.scene.add(new AmbientLight(0xa8aab0, 0.03))
+  }
+
+  /**
+   * A studio environment, built in code.
+   *
+   * This is the single largest item in the look, and its absence is why the
+   * shell was invisible. The coat carries `clearcoat: 1.0` at roughness 0.06 —
+   * a mirror-smooth lacquer layer — with nothing whatsoever to mirror, so it
+   * contributed no reflection at all and the wax read as a flat tint over the
+   * core. Measured high-pass detail on the object was 0.05 levels of 255.
+   *
+   * Built rather than loaded: an HDR file is another asset to ship, another
+   * fetch to fail offline, and this needs four shapes, not a photograph. A big
+   * soft source above and in front is the ring light the reference is shot
+   * under; a warm panel behind the camera fills the shadow side; a cool strip
+   * gives the top edge a cold rim to separate it from the backdrop; a dark floor
+   * band stops the underside picking up light it should not have.
+   *
+   * PMREM pre-filters it once at construction, so the per-frame cost is zero.
+   */
+  private buildEnvironment(): void {
+    const env = new Scene()
+
+    const panel = (
+      w: number,
+      h: number,
+      colour: number,
+      intensity: number,
+      pos: [number, number, number],
+      lookAt: [number, number, number] = [0, 0, 0],
+    ) => {
+      const m = new Mesh(
+        new PlaneGeometry(w, h),
+        new MeshBasicMaterial({ color: new Color(colour).multiplyScalar(intensity) }),
+      )
+      m.position.set(...pos)
+      m.lookAt(...lookAt)
+      env.add(m)
+    }
+
+    // Overall room tone, so nothing is lit by pure black.
+    env.background = new Color(0x2a2622)
+    // The ring light: broad, above and in front, slightly camera-left to match
+    // the key so the reflection and the diffuse highlight agree.
+    panel(6, 3.4, 0xfff4e6, 4.2, [-0.6, 3.2, 3.4])
+    // Warm bounce behind the camera, filling the shadow side.
+    panel(7, 4, 0xffd8b4, 0.85, [1.2, 0.4, 5.0])
+    // Cool ceiling strip for a cold top rim against the warm backdrop.
+    panel(5, 1.2, 0xbfd4ff, 1.5, [0, 4.0, -1.2])
+    // Dark desk below, so the underside stays anchored.
+    panel(8, 8, 0x3a3229, 0.5, [0, -1.6, 0], [0, 1, 0])
+
+    const pmrem = new PMREMGenerator(this.renderer)
+    pmrem.compileEquirectangularShader()
+    const target = pmrem.fromScene(env, 0.04)
+    this.scene.environment = target.texture
+    // Low on purpose. The environment is here to give the clearcoat something
+    // SHAPED to reflect, not to light the object — at 0.85 it acted as a giant
+    // fill and flattened the form back out, holding p5-p95 at 35 levels against
+    // a gate of 90. Directional contrast has to come from the key.
+    this.scene.environmentIntensity = 0.22
+
+    env.traverse((o) => {
+      const mesh = o as Mesh
+      if (mesh.isMesh) {
+        mesh.geometry.dispose()
+        ;(mesh.material as MeshBasicMaterial).dispose()
+      }
+    })
+    pmrem.dispose()
+    this.envTarget = target
   }
 
   /**
@@ -257,9 +413,23 @@ export class ButterScene {
 
   dispose(): void {
     this.coreBindings = null
+    this.proxyBindings = null
     this.pickProxy.geometry.dispose()
     this.core.geometry.dispose()
+    ;(this.core.material as MeshPhysicalMaterial).dispose()
     this.shell.dispose()
+    this.envTarget?.dispose()
+    this.envTarget = null
+    this.scene.environment = null
+    // The tray is the only thing left holding GPU memory, and rebuild() runs on
+    // every coating switch and every 'R'.
+    this.scene.traverse((o) => {
+      const m = o as Mesh
+      if (m.isMesh && m.geometry instanceof PlaneGeometry) {
+        m.geometry.dispose()
+        ;(m.material as MeshStandardMaterial).dispose()
+      }
+    })
     this.renderer.dispose()
     void this.canvas
   }

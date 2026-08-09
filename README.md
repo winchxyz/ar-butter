@@ -141,6 +141,44 @@ three agree, and the proxy skinned to the lattice alongside the core mesh. The
 lesson is the general one: **a value that describes one physical surface must
 have one definition.** Correcting three numbers would only have postponed it.
 
+### Making the wax visible — a tonal-range problem, not a shader one
+
+For a long time the coating was invisible. It read as a thin dark rim on the
+silhouette and nothing else; a shell with 121 broken bonds and 10 fallen plates
+rendered indistinguishably from a pristine one. The instinct is to reach for the
+material. The cause was the tone curve.
+
+`ACESFilmic` pre-multiplies by `exposure / 0.6`, so the authored 0.92 was an
+effective **1.53×** and the whole object sat in the shoulder. Measured p5–p95
+luminance across it was **10.1 levels of 255** — four per cent of the available
+range. Every roughness procedural, every crack and every dent was being written
+into a window too narrow to show any of them.
+
+Three changes, in this order, because order matters — detail added before the
+curve is fixed lands in the shoulder and vanishes:
+
+1. **`NeutralToneMapping` at 0.9**, and relight for it. The rig was built for the
+   old curve, so the correct new values look far too low: ambient 0.7 → 0.03,
+   key 2.3 → 1.0, both point kickers deleted.
+2. **A procedural studio environment** (four emissive panels, PMREM-filtered once
+   at load, zero per-frame cost). The coat carries `clearcoat: 1.0` at roughness
+   0.06 — a mirror-smooth lacquer with nothing whatsoever to mirror.
+3. **Shadows**, including a high, slightly-behind caster whose only job is the
+   contact shadow. A vertical caster drops its shadow inside the object's own
+   footprint, where the object hides it; pushing the source behind stretches it
+   toward the viewer where the eye reads contact.
+
+Two things worth knowing, both measured by sweeping live rather than guessed:
+
+- **Exposure does not widen the range.** From 1.0 down to 0.5 it moved p5–p95
+  between 53.7 and 42.6 levels. Range comes from the lighting ratio.
+- **Raising the key COMPRESSES the range.** Past about 1.0 it pushes the lit face
+  into the top of the curve: 2.1 gave 78.9 levels, 3.0 gave 45.4.
+
+Result against the research's acceptance gates: p5–p95 **10.1 → 93.1** (gate 90),
+contact darkening **1 → 72.5** levels (gate 40). `__butter.look()` measures both,
+so this is a number that can be regressed rather than an opinion.
+
 ### Rendering — `src/render3d/`
 
 three.js r185 `WebGLRenderer`. Two meshes: an 11.3k-triangle core skinned to the
@@ -181,11 +219,9 @@ post-processing, per-material audio voices, and any way to capture a clip.
   single ~11 mm chips — never the large first-break plates or the peelable sheet
   the reference shows. The union-find that would fix it is allocated and never
   read.
-- **The wax is nearly invisible.** Checked from eight viewpoints: the coating
-  reads only as a thin dark rim on the silhouette, and on the flat faces you look
-  straight through it to the core. 121 open bonds and 10 fallen plates produce a
-  render indistinguishable from a pristine one, and fallen pieces never appear on
-  the tray. Everything in the fracture system is currently invisible.
+- **Fallen pieces never appear on the tray.** They leave bare butter behind, but
+  the plate itself is not drawn where it lands — suspect the retire-on-sleep
+  teleport, which rewrites a settled body's transform back to its break point.
 - Detachment is per-plate cell isolation rather than by connected component, so
   it can only ever produce single small chips, never a peelable sheet.
 - Crack gaps measure 0.31 mm against the ~1 mm the design calls for.
