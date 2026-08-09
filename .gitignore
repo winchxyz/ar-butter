@@ -25,3 +25,9 @@ Thumbs.db
 # Test and tooling output
 coverage/
 *.tsbuildinfo
+
+# Scratch diagnostics. Convention: a leading underscore means throwaway — a
+# probe written to measure one thing, kept only until its number is recorded in
+# a real test or a doc. Two of these reached the history via `git add -A` before
+# this rule existed, which is why the rule exists.
+src/**/_*.test.ts
