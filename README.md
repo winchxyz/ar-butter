@@ -177,9 +177,11 @@ post-processing, per-material audio voices, and any way to capture a clip.
 
 **Known rough:**
 
-- **The shell cannot be destroyed.** Pressing the same spot at the same depth six
-  times opens exactly 13 of 444 bonds every time — damage does not accumulate, so
-  96 % of the coating is unbreakable and the toy is finished after one poke.
+- **Working at one spot achieves nothing.** Pressing the same place at the same
+  depth five times opens exactly 19 of 444 bonds every time. Coverage does work —
+  a dense sweep of the whole surface takes it to 444/444 and all 150 plates
+  off — but a repeated press produces an identical strain field, so the natural
+  gesture of working a patch gives no progress.
 - Detachment is per-plate cell isolation rather than by connected component, so
   it can only ever produce single small chips, never a peelable sheet.
 - Crack gaps measure 0.31 mm against the ~1 mm the design calls for.

@@ -42,22 +42,38 @@ skipped.
 
 ---
 
-## 1. The shell cannot be destroyed
+## 1. Working at one spot achieves nothing
 
-This is the biggest gap between the build and the trend, and nothing else on this
-list matters as much.
+An earlier draft of this file claimed the shell "cannot be destroyed" and that
+96 % of it was unbreakable. **That was wrong, and it was wrong because a
+single-spot measurement was generalised without testing coverage.** A dense sweep
+of the whole surface — 108 presses on a 9×12 grid at 6 mm — opens **444 of 444
+bonds and drops all 150 plates**. The shell goes completely to bare. There is no
+ceiling.
 
-Pressing the same spot at the same depth six times opens **exactly 13 of 444
-bonds every time** — no accumulation. Pressing to 12 mm, twice the depth the
-input actually permits, reaches 18 bonds and 15 fallen plates. So **96 % of the
-shell can never be broken**, and the toy is finished after one poke.
+The real defect is narrower and is about *feel*, not reachability: **a spot gives
+up everything it will ever give on the first press.** Measured, pressing the same
+place at the same depth five times opens exactly 19 bonds, then 19, 19, 19, 19.
+The natural gesture — keep working the patch you started — produces no progress
+at all, so the player has to learn to hop around instead.
 
-The reference is progressive: the coating sheds patch after patch until the stick
-is bare. That arc — *finishing* — is where the satisfaction lives, and it is
-currently unreachable by construction. Three contributing causes, all separable:
+The cause is that strain is a pure geometric function of the current core
+deformation, so an identical press reproduces an identical strain field. Every
+bond whose threshold was below the peak already went; the survivors are above it
+and nothing records that they were ever loaded. It is perfectly brittle
+elasticity with no memory, and real coatings do not behave that way — they
+fatigue under repeated and sustained sub-critical load.
 
-- **Damage does not accumulate** because a bond's strain returns below threshold
-  as soon as the finger leaves, and nothing records that it was ever close.
+Any fix has to reckon with how sharply localised the load is. At the peak of a
+6 mm press, **385 of 444 bonds sit below 0.1× their own threshold**, and there is
+nothing at all between 0.6× and 1.0×; the hottest bond is at 11.8×. So a
+textbook subcritical-growth exponent (n ≈ 15–40 for glassy solids) would bite on
+almost nothing here. That sharp falloff is itself a modelling gap: rigid plates
+bonded only at their centres cannot spread a point load the way a real shell on
+an elastic foundation does.
+
+Two related defects, both separable from the above:
+
 - **Detachment is per-plate cell isolation**, which `RESEARCH-04 §4` explicitly
   forbids: it can only ever produce single ~11 mm chips, never the 5–12 large
   first-break plates or the peelable sheet the reference shows. The union-find
