@@ -336,6 +336,7 @@ describe('ShellSim fatigue — working at one spot', () => {
       nudge: () => live,
       revive: () => false,
       isLost: () => false,
+      landings: [],
       step: (
         _dt: number,
         write: (shardIndex: number, p: Vector3, q: Quaternion) => void,
@@ -429,6 +430,62 @@ describe('ShellSim fatigue — working at one spot', () => {
     p.add(core.centroid(new Vector3()))
     expect(sim.disturb(p, 0.02, new Vector3(0.01, 0, 0))).toBe(0)
     expect(sim.fallenCount).toBe(0)
+  })
+
+  it('makes a sound when a plate is picked off', () => {
+    // Detachment used to be silent. `detach()` set state, built the transform
+    // and spawned the body, and pushed no event at all — the only events.push in
+    // the file was on a bond opening — so the single most satisfying moment in
+    // the whole toy made no noise.
+    const { core, sim } = buildFalling()
+    sim.setStickiness(1)
+    for (let i = 0; i < 3; i++) poke(core, sim, 0.5, 0.02, 7)
+    idle(core, sim, 2)
+
+    const p = surfacePoint(0.5, 0.02, DEFAULT_STICK, new Vector3())
+    p.add(core.centroid(new Vector3()))
+    sim.disturb(p, 0.02, new Vector3(0.4, 0, 0))
+    // `disturb` runs BETWEEN steps, which is how main.ts drives it, so its
+    // events have to survive into the next step's batch. They did not: step()
+    // cleared the queue on entry and every pick sound was discarded unheard.
+    const picks = sim.step(PHYSICS_DT).filter((e) => e.kind === 'pick')
+    expect(picks.length).toBeGreaterThan(0)
+    expect(picks[0]!.areaMm2).toBeGreaterThan(0)
+  })
+
+  it('makes a sound when a piece hits the tray', () => {
+    // Debris has been detecting landings from the speed collapse since it was
+    // written, and nothing outside debris.ts ever read the array.
+    const landings = [{ shardIndex: 0, speed: 0.4, areaMm2: 0 }]
+    const stub = {
+      ready: true,
+      atCapacity: false,
+      isLive: () => false,
+      isLost: () => false,
+      spawn: () => true,
+      reset: () => {},
+      syncObstacle: () => {},
+      nudge: () => false,
+      revive: () => false,
+      step: () => {},
+      landings,
+    }
+    const shell = new Shell({
+      shape: DEFAULT_STICK,
+      coating: HARD_WAX,
+      shardCount: 150,
+      random: seeded(4242),
+    })
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
+    const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core, stub as unknown as Debris)
+    sim.settle()
+
+    const events = sim.step(PHYSICS_DT)
+    const land = events.filter((e) => e.kind === 'land')
+    expect(land.length).toBe(1)
+    // Area comes from the SHARD, not from the landing record, which hardcodes 0.
+    expect(land[0]!.areaMm2).toBeGreaterThan(0)
+    expect(land[0]!.energy).toBeGreaterThan(0)
   })
 
   it('counts plates that actually left separately from cracked ones', () => {
@@ -595,7 +652,10 @@ describe('ShellSim crack states — the M4 gate', () => {
           strength: 1,
         },
       ])
-      events += sim.step(DT).length
+      // Only 'crack'. The stream also carries 'pick' when a plate comes away
+      // and 'land' when it hits the tray, and this assertion is specifically
+      // that a BOND emits once — not once per frame while it stays open.
+      events += sim.step(DT).filter((e) => e.kind === 'crack').length
     }
     // One event per bond that opened, not one per frame per damaged region.
     expect(events).toBe(sim.openBondCount)

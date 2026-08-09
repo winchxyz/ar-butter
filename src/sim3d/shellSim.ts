@@ -136,10 +136,23 @@ const PICK_SPEED = 0.05
 /** How hard a pick throws what it dislodges. */
 const PICK_IMPULSE = 0.35
 
+/**
+ * What made the noise.
+ *
+ * `crack` is a bond opening — the dry tk-tk-krrk of wax crazing, and until now
+ * the only thing that made any sound at all. `pick` is a plate being levered off
+ * the butter, which is a different event physically (adhesion tearing, not
+ * brittle fracture) and should be duller and wetter. `land` is a chip hitting
+ * the tray, which the research calls one of the two signature sounds of the
+ * whole trend, and which was already being detected and thrown away.
+ */
+export type FractureKind = 'crack' | 'pick' | 'land'
+
 export interface FractureEvent {
   position: Vector3
   energy: number
   areaMm2: number
+  kind: FractureKind
 }
 
 interface ShardBinding {
@@ -337,7 +350,10 @@ export class ShellSim {
 
   /** Advance one frame. The core must already have been stepped THIS frame. */
   step(dt: number): FractureEvent[] {
-    this.events.length = 0
+    // NOT cleared here. `disturb()` runs between steps — main.ts calls it after
+    // core.step and before sim.step — so clearing on entry silently discarded
+    // every pick sound before anyone could hear it. The contract is "everything
+    // that has happened since the last step", and the drain is at the end.
     this.sampleAll()
     // Fatigue accrues only while something is actually pressing. This is the
     // primary guard and it is exact rather than a margin: with no contact the
@@ -367,9 +383,29 @@ export class ShellSim {
         s.restPosition.copy(p)
         s.restQuaternion.copy(q)
       })
+
+      // The click of a chip hitting the tray. `Debris` has been detecting these
+      // from the speed collapse since it was written and nothing ever read the
+      // array — the detection was done and the sound was simply never made.
+      // `areaMm2` comes from the shard rather than the landing record, which
+      // hardcodes 0, so a big slab lands like a big slab.
+      for (const l of this.debris.landings) {
+        const s = this.shell.shards[l.shardIndex]
+        if (!s) continue
+        this.events.push({
+          position: s.restPosition.clone(),
+          energy: Math.max(0.05, Math.min(1, l.speed / 0.6)),
+          areaMm2: s.areaMm2,
+          kind: 'land',
+        })
+      }
     }
     this.updateFrames()
-    return this.events
+
+    if (!this.events.length) return EMPTY_EVENTS
+    const out = this.events.slice()
+    this.events.length = 0
+    return out
   }
 
   private strainOf(b: number): number {
@@ -505,6 +541,7 @@ export class ShellSim {
         // tick, while an overload crack keeps its energy and snaps.
         energy: Math.max(0.05, Math.min(1, (strain / thresh - 1) * 0.8 + 0.3)),
         areaMm2: shell.shards[a]!.areaMm2,
+        kind: 'crack',
       })
 
       // Spread only through bonds sharing an endpoint, and never through one
@@ -709,6 +746,17 @@ export class ShellSim {
         areaMm2: shard.areaMm2,
       })
 
+    // The sound of a plate coming away. Distinct from the crack that preceded
+    // it: a bond opening is brittle fracture, this is the last of the adhesion
+    // letting go, and a piece being levered off deliberately should be louder
+    // than one that finally gave up on its own.
+    this.events.push({
+      position: _p.clone(),
+      energy: thrown ? 0.85 : 0.5,
+      areaMm2: shard.areaMm2,
+      kind: 'pick',
+    })
+
     // With no physics available, freeze the plate where it broke rather than
     // teleporting it: a piece that vanishes is worse than one that lingers.
     shard.restPosition.copy(_p)
@@ -787,3 +835,5 @@ const _m = new Matrix4()
 const _one = new Vector3(1, 1, 1)
 const _v = new Vector3()
 const _v2 = new Vector3()
+/** Shared, so a quiet frame allocates nothing. Never mutated. */
+const EMPTY_EVENTS: FractureEvent[] = []

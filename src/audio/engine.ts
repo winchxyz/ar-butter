@@ -28,8 +28,22 @@ export interface FractureEvent {
   y: number
   /** 0..1. Drives loudness and brightness — a big tear should sound like one. */
   energy: number
-  /** Shell = crisp wax crackle. Core = duller, wetter tear. */
-  kind: 'shell' | 'core'
+  /**
+   * shell — crisp wax crackle, a bond opening.
+   * core  — duller, wetter tear.
+   * pick  — a plate levered off the butter. Brittle fracture is over by this
+   *         point; what is left is adhesion giving way, so it is lower, longer
+   *         and wetter than a crack, with some body under it.
+   * land  — a chip hitting the tray. Very short, and pitched by SIZE rather
+   *         than by force, which is what tells a big slab from a crumb.
+   */
+  kind: 'shell' | 'core' | 'pick' | 'land'
+  /**
+   * Plate area, mm². Research is specific: gain proportional to area and pitch
+   * to 1/sqrt(area) — a plate rings like a plate of its size. This was computed
+   * per shard, carried on the sim event, and then dropped by the adapter.
+   */
+  areaMm2?: number
 }
 
 const TUNING = {
@@ -58,6 +72,32 @@ const TUNING = {
     decayMax: 0.180,
     gain: 0.7,
   },
+  /** A plate levered off: lower and longer than a crack, and wetter. */
+  pick: {
+    freqMin: 700,
+    freqMax: 2600,
+    qMin: 2.0,
+    qMax: 6.0,
+    decayMin: 0.045,
+    decayMax: 0.110,
+    gain: 0.66,
+  },
+  /** A chip hitting the tray: the shortest sound in the build. */
+  land: {
+    freqMin: 1400,
+    freqMax: 5200,
+    qMin: 6,
+    qMax: 16,
+    decayMin: 0.008,
+    decayMax: 0.030,
+    gain: 0.5,
+  },
+
+  /**
+   * Plate area that counts as "typical", mm². Bigger plates are pitched down by
+   * sqrt of the ratio and get more gain; smaller ones up and quieter.
+   */
+  refAreaMm2: 90,
 
   /** How much simulated motion counts as "full" squelch. */
   motionFullScale: 0.85,
@@ -111,10 +151,24 @@ export class AsmrAudio {
     comp.attack.value = 0.004
     comp.release.value = 0.18
 
+    // A BRICKWALL after the glue, and this one is a safety device rather than a
+    // mix choice. The target loudness here is deliberately low, which means
+    // players turn their system volume up to hear it — so an unlimited transient
+    // reaches the ear at whatever level that dial happens to be at. A hard knee
+    // at ratio 20 with a near-instant attack caps it. Everything upstream can
+    // then be as impulsive as the material wants without becoming a hazard.
+    const limiter = ctx.createDynamicsCompressor()
+    limiter.threshold.value = -3
+    limiter.knee.value = 0
+    limiter.ratio.value = 20
+    limiter.attack.value = 0.001
+    limiter.release.value = 0.06
+
     const master = ctx.createGain()
     master.gain.value = TUNING.masterGain
     master.connect(comp)
-    comp.connect(ctx.destination)
+    comp.connect(limiter)
+    limiter.connect(ctx.destination)
     this.master = master
 
     this.noise = this.makeNoiseBuffer(ctx, 2)
@@ -205,9 +259,23 @@ export class AsmrAudio {
     when: number,
     aspect: number,
   ): void {
-    const cfg = event.kind === 'shell' ? TUNING.shell : TUNING.core
+    const cfg =
+      event.kind === 'shell'
+        ? TUNING.shell
+        : event.kind === 'core'
+          ? TUNING.core
+          : event.kind === 'pick'
+            ? TUNING.pick
+            : TUNING.land
     const energy = clamp01(event.energy)
     const jitter = Math.random()
+
+    // A plate rings like its size: pitch falls as 1/sqrt(area), gain rises with
+    // it. Clamped, because the shard distribution has a long tail and an
+    // unclamped ratio turns the smallest chip into a dog whistle.
+    const area = event.areaMm2 && event.areaMm2 > 0 ? event.areaMm2 : TUNING.refAreaMm2
+    const sizePitch = Math.min(1.8, Math.max(0.55, Math.sqrt(TUNING.refAreaMm2 / area)))
+    const sizeGain = Math.min(1.4, Math.max(0.5, Math.sqrt(area / TUNING.refAreaMm2)))
 
     const src = ctx.createBufferSource()
     src.buffer = this.noise
@@ -218,12 +286,15 @@ export class AsmrAudio {
     const filter = ctx.createBiquadFilter()
     filter.type = 'bandpass'
     // Harder breaks ring higher and tighter — brittle failure is bright.
-    filter.frequency.value = lerp(cfg.freqMin, cfg.freqMax, energy * 0.7 + jitter * 0.3)
+    filter.frequency.value = Math.min(
+      16000,
+      lerp(cfg.freqMin, cfg.freqMax, energy * 0.7 + jitter * 0.3) * sizePitch,
+    )
     filter.Q.value = lerp(cfg.qMin, cfg.qMax, jitter)
 
     const gain = ctx.createGain()
     const decay = lerp(cfg.decayMax, cfg.decayMin, energy)
-    const peak = cfg.gain * lerp(0.35, 1.0, energy)
+    const peak = cfg.gain * lerp(0.35, 1.0, energy) * sizeGain
 
     gain.gain.setValueAtTime(0.0001, when)
     gain.gain.linearRampToValueAtTime(peak, when + 0.0012)

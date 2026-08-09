@@ -349,18 +349,29 @@ function frame(now: number): void {
 
   simMs = performance.now() - t0
 
-  if (events.length) {
-    audio.update(
-      events.map((e) => ({
-        x: e.position.x * 12,
-        y: e.position.y,
-        energy: e.energy,
-        kind: 'shell' as const,
-      })),
-      Math.min(1, events.length / 8),
-      1,
-    )
-  }
+  // EVERY frame, not only frames that produced a fracture. The old gate meant
+  // `updateBeds` stopped being called the moment cracking stopped, and
+  // `setTargetAtTime` holds its target forever, so the crackle bed parked at its
+  // last gain and hissed indefinitely. It also swallowed the new landing sounds
+  // outright, since a chip hits the tray long after the crack that freed it.
+  audio.update(
+    events.map((e) => ({
+      // Lattice x is metres across a ~115 mm object; the panner wants roughly
+      // -1..1, and `aspect` below completes the mapping.
+      x: e.position.x,
+      y: e.position.y,
+      energy: e.energy,
+      areaMm2: e.areaMm2,
+      kind: e.kind === 'crack' ? ('shell' as const) : e.kind,
+    })),
+    // core.motion, not a fracture count. The squelch bed is the continuous
+    // "soft material moving" layer and the engine's own docblock says it wants
+    // mean speed; feeding it `events.length / 8` meant a slow silent squeeze of
+    // intact shell — the core ASMR gesture — made no sound at all.
+    core.motion,
+    // Half-width of the play area, so an event at the far end pans fully.
+    0.09,
+  )
 
   // No turntable spin. The idle drift was the most obviously scripted thing in
   // the build, and gravity in lattice space under a rotating parent would give

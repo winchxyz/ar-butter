@@ -154,21 +154,14 @@ Measured against the research's gates, p5–p95 across the object went **10.1 �
 
 ## 3. Audio — where most of the ASMR payload actually lives
 
-`src/audio/engine.ts` is one 286-line file, unchanged since before the research
-landed, with no test. Two of these are defects rather than gaps:
+Four things landed with the pick/knock work: plates now make a sound when they
+are levered off (`pick`) and when they hit the tray (`land`), `areaMm2` is
+carried through so a plate rings like its size, `audio.update` runs every frame
+rather than only on fracture frames (the old gate parked the crackle bed at its
+last gain forever, and would have swallowed every landing), the squelch bed is
+driven by `core.motion` rather than by a fracture count, and there is a brickwall
+limiter. What is left:
 
-- **The beds get stuck on.** `audio.update()` is called only inside
-  `if (events.length)`, and `setTargetAtTime` holds its target indefinitely — so
-  after the last crack the crackle bed parks at its final gain forever. On soft
-  wax, which never cracks, that is a hiss that never decays.
-- **The squelch bed is driven by a fracture count.** `main.ts` passes
-  `Math.min(1, events.length / 8)` where the engine's own docblock says it wants
-  mean speed. `CoreLattice.motion` is computed every step and read by nobody. A
-  slow silent squeeze of intact shell — the core ASMR gesture — is silent.
-- **Add a brickwall limiter** (ratio ~20, fast attack). The research marks this
-  mandatory on hearing-safety grounds: the mix is deliberately quiet, so players
-  raise system volume, and an unlimited large fracture is a genuine hazard on
-  headphones. Five lines, and it should go in before anything else here.
 - **Cut around 5 kHz, don't boost it.** There is no EQ in the master chain at
   all, and the shell one-shot bandpass sweeps 1900–7800 Hz with Q up to 13,
   landing crack energy at ~5.7 kHz. Tingle intensity correlates with *lower*
@@ -180,11 +173,6 @@ landed, with no test. Two of these are defects rather than gaps:
 - **Ship the anticipation tell.** Tingles are predicted from a window 1500–750 ms
   *before* them. `evaluateBonds()` already computes `worst = max(strain −
   threshold)` across every bond and then discards it into a local.
-- **Detachment is silent**, and landings are detected then thrown away.
-  `Debris.step` populates `this.landings` on every speed collapse and nothing
-  outside `debris.ts` ever reads it — and the record hardcodes `areaMm2: 0`, so
-  the loudness cue is discarded at source. The click of a shard hitting the tray
-  is one of the two signature sounds of the trend and the detection is paid for.
 - **All five coatings sound identical.** `AsmrAudio` never receives a
   `CoatingMaterial`; the per-material `f0`/`q`/`nModes`/`noiseRatio`/
   `crackleLambda` block is dead data. Chocolate should be one tonal SNAP and
