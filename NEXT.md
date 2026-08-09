@@ -252,9 +252,10 @@ Good for the mood, and it doubles as an anti-spam mechanic. Note this needs
 
 ## Cross-cutting, and nobody owns these
 
-- **There is no version control.** No `.git`, no CI, no `LICENSE`. Every claim in
-  this document is about a codebase that cannot be diffed or bisected, and a
-  regression cannot be attributed to a change.
+- **The repository is local only.** Git, CI and licensing now exist — PolyForm
+  Noncommercial 1.0.0, and a GitHub Actions job running typecheck, tests and a
+  production build — but there is no remote, so nothing is backed up off this
+  machine and the CI has never actually run. Pushing is a publishing decision.
 - **No determinism and no seed.** `Shell` accepts an injectable RNG and `main.ts`
   never passes one; `ShellSim.detach()` calls `Math.random()` directly. So there
   is no shareable crack pattern, no replay, no way for a user to report "this

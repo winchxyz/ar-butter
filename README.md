@@ -191,9 +191,20 @@ post-processing, per-material audio voices, and any way to capture a clip.
 - `src/sim3d/srf.ts` and `src/input/mouseInput.ts` are dead code. `mouseInput.ts`
   documents the *opposite* mouse binding to the one `main.ts` implements.
 
-This is a prototype, not a release: there is no version control, no CI and no
-licence in this tree, and the physics-adjacent wiring layer (`main.ts`,
-`scene.ts`, `engine.ts`) has no test coverage because vitest runs without a DOM.
+This is a prototype, not a release: the physics-adjacent wiring layer
+(`main.ts`, `scene.ts`, `engine.ts`) has no test coverage, because vitest runs
+without a DOM and nothing constructs a renderer or an audio context.
 
 See `docs/` for the five research documents these decisions came from, and
 `NEXT.md` for the ordered next steps with measurements.
+
+## Licence
+
+**PolyForm Noncommercial License 1.0.0** — source-available, *not* open source.
+You may run, modify and redistribute it for study, hobby and other noncommercial
+purposes; you may not use it commercially. Full terms in [LICENSE.md](LICENSE.md),
+plain-language summary and the reasoning in [COPYRIGHT.md](COPYRIGHT.md),
+third-party attributions in [NOTICE.md](NOTICE.md).
+
+`public/models/butter.glb` is not covered and is not in this repository — its
+provenance is unrecorded. See `COPYRIGHT.md` before any release.
