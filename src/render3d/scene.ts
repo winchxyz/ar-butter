@@ -25,6 +25,7 @@ import {
   PlaneGeometry,
   PMREMGenerator,
   Scene,
+  SphereGeometry,
   SRGBColorSpace,
   Vector3,
   WebGLRenderer,
@@ -46,6 +47,16 @@ export class ButterScene {
   readonly shell: ShellRenderer
   /** Invisible, undeformed, low-poly. Everything raycasts against this. */
   readonly pickProxy: Mesh
+  /**
+   * One marker per tracked fingertip, drawn IN the scene on the object.
+   *
+   * The camera preview shows that fingers are tracked; it cannot show what they
+   * mean for the butter. Without a marker on the object itself the player is
+   * aiming at something they cannot see themselves aiming at, which is the
+   * entire complaint. These sit on the object's own depth plane, so a fingertip
+   * over the butter visibly touches it.
+   */
+  private readonly cursors: Mesh[] = []
 
   aspect = 1
 
@@ -163,8 +174,47 @@ export class ButterScene {
     this.shell.batch.castShadow = true
     this.shell.batch.receiveShadow = true
 
+    // Ten, because two hands have ten fingers. Unused ones are simply hidden.
+    // 3.5 mm against a 37 mm-thick object: a fingertip mark, not a blob. At the
+    // 6 mm this started at, and growing to 2.4x while squeezing, the markers
+    // covered a third of the butter and hid the thing they exist to help you aim
+    // at.
+    const cursorGeo = new SphereGeometry(0.0035, 16, 12)
+    for (let i = 0; i < 10; i++) {
+      const m = new Mesh(
+        cursorGeo,
+        new MeshBasicMaterial({ color: 0xffd88a, transparent: true, opacity: 0.7, depthTest: false }),
+      )
+      m.visible = false
+      // depthTest off and a late render order: a marker hidden behind the very
+      // object you are aiming at is worse than useless.
+      m.renderOrder = 10
+      this.cursors.push(m)
+      this.scene.add(m)
+    }
+
     this.buildLightingRig()
     this.buildEnvironment()
+  }
+
+  /**
+   * Place the fingertip markers. `points` are world positions; anything beyond
+   * the supplied count is hidden.
+   */
+  setCursors(points: readonly Vector3[], colours: readonly number[], scales: readonly number[]): void {
+    for (let i = 0; i < this.cursors.length; i++) {
+      const c = this.cursors[i]!
+      const p = points[i]
+      if (!p) {
+        c.visible = false
+        continue
+      }
+      c.visible = true
+      c.position.copy(p)
+      const s = scales[i] ?? 1
+      c.scale.setScalar(s)
+      ;(c.material as MeshBasicMaterial).color.setHex(colours[i] ?? 0xffd88a)
+    }
   }
 
   /**

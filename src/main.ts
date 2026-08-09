@@ -485,7 +485,24 @@ function frame(now: number): void {
   scene.resize(canvas.clientWidth, canvas.clientHeight)
   scene.render()
 
-  if (mode === 'camera' && lastFrame) overlay.draw(lastFrame.hands, tracking, scene.aspect)
+  if (mode === 'camera' && lastFrame) {
+    overlay.draw(lastFrame.hands, tracking, scene.aspect)
+    // Markers ON the object. The preview proves the fingers are tracked; only
+    // these say what that means for the butter, which is the difference between
+    // aiming and guessing.
+    const pts: Vector3[] = []
+    const cols: number[] = []
+    const scales: number[] = []
+    for (const c of handMapper.cursors) {
+      pts.push(c.point)
+      // Amber while hovering, hot orange while actually squeezing.
+      cols.push(c.squeeze > 0.0005 ? 0xff8a3d : 0xffd88a)
+      scales.push(1 + Math.min(0.7, c.squeeze * 60))
+    }
+    scene.setCursors(pts, cols, scales)
+  } else {
+    scene.setCursors([], [], [])
+  }
 
   const inputLabel =
     mode === 'camera'

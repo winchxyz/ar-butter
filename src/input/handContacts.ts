@@ -14,7 +14,17 @@
  *   against a palm's ~0.08 m, so it carries roughly an order of magnitude better
  *   angular signal-to-noise, and it is measured in the image plane too.
  */
-import { Matrix4, Quaternion, Raycaster, Vector2, Vector3, type Camera, type Object3D } from 'three'
+import {
+  Matrix4,
+  Plane,
+  Quaternion,
+  Raycaster,
+  Vector2,
+  Vector3,
+  type Camera,
+  type Mesh,
+  type Object3D,
+} from 'three'
 import type { InputFrame } from '../core/types'
 import type { SphereContact } from '../sim3d/core'
 import { mat3ToQuat, palmNormal, twoHandFrame } from './handPose'
@@ -24,13 +34,18 @@ import { LM } from './landmarks'
 const FINGER_RADIUS = 0.011
 /** Indentation at full press. */
 const MAX_DEPTH = 0.006
-/** Below this the finger is hovering, not touching. */
-const PRESS_FLOOR = 0.06
 /**
- * Only these fingers push. Ten simultaneous colliders turn every press into a
- * whole-palm mash, and the reference gesture is a fingertip.
+ * Opposed fingertip pairs, by index into `fingertips` (thumb, index, middle,
+ * ring, pinky). Thumb against index is the pinch everyone reaches for first;
+ * thumb against middle is the wider one people use for a bigger object.
+ *
+ * Deliberately not every pair: ten colliders turn any gesture into a whole-palm
+ * mash, and two opposed pairs already cover both natural squeezes.
  */
-const PUSHING_FINGERS = [0, 1, 2] // thumb, index, middle
+const CALIPER_PAIRS: ReadonlyArray<readonly [number, number]> = [
+  [0, 1],
+  [0, 2],
+]
 
 export interface HandContactResult {
   contacts: SphereContact[]
@@ -62,35 +77,139 @@ export class HandContactMapper {
     // contact slides off the object as it turns.
     this.inverse.copy(target.matrixWorld).invert()
 
+    this.cursors.length = 0
+
     for (const hand of frame.hands) {
-      for (const f of PUSHING_FINGERS) {
-        const tip = hand.fingertips[f]
-        if (!tip || tip.press < PRESS_FLOOR) continue
-
-        // Stage space is x in [-aspect, aspect], y in [-1, 1]; NDC is [-1, 1].
-        this.ndc.set(tip.x / aspect, tip.y)
-        this.raycaster.setFromCamera(this.ndc, camera)
-        const hit = this.raycaster.intersectObject(target, false)[0]
-        if (!hit) continue
-
-        const local = hit.point.clone().applyMatrix4(this.inverse)
-        // The stick's axis is x, so the outward direction is the radial part.
-        _dir.set(0, local.y, local.z)
-        if (_dir.lengthSq() < 1e-12) _dir.set(0, 1, 0)
-        _dir.normalize()
-
-        const depth = MAX_DEPTH * tip.press
-        contacts.push({
-          x: local.x + _dir.x * (FINGER_RADIUS - depth),
-          y: local.y + _dir.y * (FINGER_RADIUS - depth),
-          z: local.z + _dir.z * (FINGER_RADIUS - depth),
-          radius: FINGER_RADIUS,
-          strength: hand.confidence,
-        })
+      for (const [a, b] of CALIPER_PAIRS) {
+        this.squeeze(hand, a, b, camera, target, aspect, contacts)
       }
     }
 
     return { contacts, ...this.rotation(frame) }
+  }
+
+  /** Where each tracked fingertip lands on the object, for the on-object markers. */
+  readonly cursors: Array<{ point: Vector3; over: boolean; squeeze: number }> = []
+
+  /**
+   * A CALIPER: two fingertips closing ACROSS the object's silhouette.
+   *
+   * The old model made press the apparent closure of the whole hand — how big
+   * it looks, i.e. how close it is to the camera — and any fingertip over the
+   * object with press above a floor pushed in. So simply holding an open palm
+   * up near the camera dented the butter, which is exactly the report, and
+   * there was no gesture that read as SQUEEZING at all. Deforming something by
+   * moving your whole hand toward the lens is not what a squish is.
+   *
+   * With one camera both fingers are necessarily on the camera side, so the
+   * caliper cannot straddle the object in depth. It straddles it in SCREEN
+   * SPACE instead: put a finger either side of the silhouette and bring them
+   * together. Compression is how far the gap has closed past the object's own
+   * width along that axis, so an open hand — gap wider than the object —
+   * produces exactly zero, and closing produces exactly as much as you closed.
+   *
+   * Entirely depth-free. Nothing here reads MediaPipe z.
+   */
+  private squeeze(
+    hand: InputFrame['hands'][number],
+    ia: number,
+    ib: number,
+    camera: Camera,
+    target: Object3D,
+    aspect: number,
+    out: SphereContact[],
+  ): void {
+    const a = hand.fingertips[ia]
+    const b = hand.fingertips[ib]
+    if (!a || !b) return
+
+    // Both fingertips on the object's own depth plane, which is where the
+    // markers are drawn too — so what the player sees IS what is measured.
+    const pa = this.onPlane(a.x, a.y, camera, target, aspect, _pa)
+    const pb = this.onPlane(b.x, b.y, camera, target, aspect, _pb)
+    if (!pa || !pb) return
+
+    this.cursors.push({ point: pa.clone(), over: true, squeeze: 0 })
+    this.cursors.push({ point: pb.clone(), over: true, squeeze: 0 })
+
+    _axis.copy(pb).sub(pa)
+    const gap = _axis.length()
+    if (gap < 1e-5) return
+    _axis.multiplyScalar(1 / gap)
+
+    // The object's own width along that axis, measured from the render proxy's
+    // world-space bounds rather than assumed, so it stays right as the body
+    // deforms and turns.
+    const width = this.widthAlong(target, _axis)
+    if (width <= 0) return
+
+    const compression = width - gap
+    if (compression <= 0) return
+
+    const depth = Math.min(MAX_DEPTH * 2, compression * 0.5)
+    this.cursors[this.cursors.length - 2]!.squeeze = depth
+    this.cursors[this.cursors.length - 1]!.squeeze = depth
+
+    // One sphere per finger, each pushed in along the axis by half the closure.
+    for (const [p, sign] of [
+      [pa, 1],
+      [pb, -1],
+    ] as const) {
+      _hit.copy(p).addScaledVector(_axis, sign * (FINGER_RADIUS - depth))
+      const local = _hit.applyMatrix4(this.inverse)
+      out.push({
+        x: local.x,
+        y: local.y,
+        z: local.z,
+        radius: FINGER_RADIUS,
+        strength: hand.confidence,
+      })
+    }
+  }
+
+  /**
+   * Project a stage-space fingertip onto the plane the object sits on.
+   *
+   * The plane, not the surface: a finger beside the object still has a defined
+   * position, which is what lets the caliper measure a gap wider than the body.
+   * Raycasting the mesh would return nothing there and the gesture would only
+   * exist once you were already touching.
+   */
+  private onPlane(
+    x: number,
+    y: number,
+    camera: Camera,
+    target: Object3D,
+    aspect: number,
+    out: Vector3,
+  ): Vector3 | null {
+    this.ndc.set(x / aspect, y)
+    this.raycaster.setFromCamera(this.ndc, camera)
+    target.getWorldPosition(_centre)
+    _plane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(_n).negate(), _centre)
+    return this.raycaster.ray.intersectPlane(_plane, out)
+  }
+
+  /** World-space extent of the target along a unit axis. */
+  private widthAlong(target: Object3D, axis: Vector3): number {
+    const geo = (target as Mesh).geometry
+    if (!geo) return 0
+    const pos = geo.getAttribute('position')
+    if (!pos) return 0
+    let lo = Infinity
+    let hi = -Infinity
+    // A fixed sample COUNT, not a fixed stride. A stride of 8 quietly took three
+    // vertices of one face on a 24-vertex box and reported a width of zero, so
+    // the caliper never fired. Roughly 200 samples of a smooth lofted solid land
+    // within a fraction of a millimetre of the true extent.
+    const stride = Math.max(1, Math.floor(pos.count / 200))
+    for (let i = 0; i < pos.count; i += stride) {
+      _v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(target.matrixWorld)
+      const d = _v.dot(axis)
+      if (d < lo) lo = d
+      if (d > hi) hi = d
+    }
+    return hi > lo ? hi - lo : 0
   }
 
   /**
@@ -145,6 +264,13 @@ export class HandContactMapper {
   }
 }
 
-const _dir = new Vector3()
+const _pa = new Vector3()
+const _pb = new Vector3()
+const _axis = new Vector3()
+const _hit = new Vector3()
+const _centre = new Vector3()
+const _n = new Vector3()
+const _v = new Vector3()
+const _plane = new Plane()
 const _q = new Quaternion()
 const _delta = new Quaternion()
