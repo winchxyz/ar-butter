@@ -173,8 +173,21 @@ export class CoreLattice {
   private readonly origin = new Vector3()
   private readonly cell = new Vector3()
 
-  /** Mean node speed, for rate-dependent stiffening and for audio. */
+  /**
+   * Mean node speed, for audio.
+   *
+   * The name promises more than it delivers twice over: there is no
+   * rate-dependent stiffening anywhere in the solver, and the value is the mean
+   * absolute velocity COMPONENT rather than the mean speed.
+   */
   motion = 0
+
+  private _activeContacts = 0
+
+  /** How many contact spheres were pressing on the last `step()`. */
+  get activeContactCount(): number {
+    return this._activeContacts
+  }
 
   constructor(
     private readonly shape: StickShape,
@@ -439,6 +452,17 @@ export class CoreLattice {
   }
 
   step(dt: number, contacts: readonly SphereContact[]): void {
+    // Recorded for ShellSim, which needs to know whether anything is actually
+    // touching the object. It cannot be given a defaulted `contacts` parameter
+    // of its own: a default of `[]` would silently mean "nothing is ever
+    // pressing", which is the wrong answer in the direction that disables shell
+    // fatigue entirely. The core already has the truth, so it publishes it.
+    //
+    // This makes step ordering load-bearing: core.step() must run before
+    // sim.step() in the same frame. That holds at every call site today.
+    this._activeContacts = 0
+    for (const c of contacts) if (c.strength > 0) this._activeContacts++
+
     const h = Math.min(dt, 1 / 30) / this.config.substeps
     for (let s = 0; s < this.config.substeps; s++) {
       this.integrate(h)

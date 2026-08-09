@@ -40,6 +40,70 @@ const MAX_OPEN_PER_EVENT = 24
 /** Stress concentration at a crack tip: a bond beside a crack fails earlier. */
 const TIP_RELIEF = 0.55
 
+/**
+ * Fatigue: how a bond remembers having been loaded.
+ *
+ * Without this the shell is perfectly brittle elasticity with NO memory, and the
+ * consequence is a feel bug rather than a reachability one. The shell is fully
+ * destructible — a dense 9x12 sweep at 6 mm opens all 444 bonds — but a single
+ * spot yields everything it will ever yield on the first press. Measured, five
+ * presses at the same place and depth open 19 bonds, then 19, 19, 19, 19,
+ * because an identical press reproduces an identical strain field and nothing
+ * records that the survivors were ever loaded. The natural human gesture, work
+ * the patch you started, produces literally zero progress.
+ *
+ * The law is Miner-linear in the load ratio above a floor:
+ *
+ *   D += dt * brittle * (load - floor) / (1 - floor) / FATIGUE_TIME
+ *
+ * with `load` the NOMINAL strain/threshold, never fed back through D. Kachanov's
+ * accelerating form (s/(1-D)) was measured and rejected: it collapses the whole
+ * population into a single batch, taking 19 bonds to 21 over sixteen presses,
+ * all of them in one press.
+ *
+ * FLOOR, not exponent, is what makes this safe. The measured strain histogram at
+ * the peak of a 6 mm press puts 385 of 444 bonds below 0.1x their own threshold,
+ * with nothing at all between 0.6x and 1.0x. A textbook subcritical-growth
+ * exponent (Charles law, n = 15-40 for glassy solids) evaluated on the survivors
+ * at 0.1-0.6 yields 1e-3 to 1e-9 and would bite on nothing whatsoever. Dropping
+ * the exponent to make it bite would instead make the 385 far-field bonds rot
+ * during ordinary play. A hard floor decouples the two: below it the rate is
+ * EXACTLY zero, not merely small, so the far field is protected by construction
+ * and the exponent is then free to be low enough to matter. This is also the one
+ * genuinely defensible piece of materials physics here — K_th is real, roughly
+ * 0.2-0.5 K_IC for glassy solids. The n = 1 is calibration, not physics.
+ */
+const FATIGUE_TIME = 1.0
+/** Brittle end of the floor. Ductile coatings raise it and so never fatigue. */
+const FATIGUE_FLOOR = 0.15
+const FATIGUE_FLOOR_DUCTILE = 0.6
+/**
+ * Cap on accumulated damage. Provably non-binding rather than load-bearing:
+ * reaching it without opening needs load < 0.1, which is under the floor and
+ * accrues nothing. It exists to keep `threshOf` away from zero.
+ */
+const MAX_DAMAGE = 0.9
+/**
+ * Time constant for the rest baseline to follow the object's actual resting
+ * shape, seconds, while nothing is touching it.
+ *
+ * `rebaseline()` captures zero strain ONCE, at load, in one pose. Pick the
+ * object up and put it down again and that baseline is stale for the new pose:
+ * measured, a 20 mm lift and 12 mm translate leaves a residual of 0.204 of
+ * threshold on the hottest closed bond, stable to four decimals over 30 s and
+ * never decaying. Three bonds sit above the fatigue floor. Left alone, that is a
+ * slow leak that cracks the shell while the player is doing nothing.
+ *
+ * Physically this is stress relaxation — wax at room temperature is strongly
+ * viscoelastic and does not hold a static sub-critical strain indefinitely.
+ * Numerically it is the correction for a once-captured baseline. Both readings
+ * are true. Two seconds is a compressed stand-in for a much longer real
+ * relaxation time; gating it on "nothing is touching" is the coarse way of
+ * saying relaxation is slow against a press and fast against how long a toy is
+ * left alone. This is the least principled constant in the file.
+ */
+const TAU_RELAX = 2.0
+
 export const SHARD_INTACT = 0
 /**
  * Unbonded from at least one neighbour, but still riding the core.
@@ -83,6 +147,21 @@ export class ShellSim {
   private readonly defPos: Float32Array
   private readonly defNrm: Float32Array
 
+  /**
+   * Irreversible fatigue damage per bond, 0..MAX_DAMAGE. Public because the
+   * renderer should eventually show it — a bond at 0.74 currently looks exactly
+   * like a pristine one, so without a visual the whole mechanic reads only as
+   * "somewhat more bonds open".
+   */
+  readonly bondDamage: Float32Array
+  /** Highest nominal load ratio each bond has ever seen. */
+  readonly bondPeak: Float32Array
+
+  /** 1 - ductility. Soft wax at 0.80 fatigues five times slower than hard wax. */
+  private readonly brittle: number
+  /** Load ratio below which fatigue is exactly zero, not merely slow. */
+  private readonly fatigueFloor: number
+
   readonly events: FractureEvent[] = []
 
   constructor(
@@ -98,6 +177,12 @@ export class ShellSim {
     this.parent = new Int32Array(n)
     this.defPos = new Float32Array(n * 3)
     this.defNrm = new Float32Array(n * 3)
+    this.bondDamage = new Float32Array(shell.bondA.length)
+    this.bondPeak = new Float32Array(shell.bondA.length)
+
+    const ductility = Math.max(0, Math.min(1, coating.ductility))
+    this.brittle = 1 - ductility
+    this.fatigueFloor = FATIGUE_FLOOR + FATIGUE_FLOOR_DUCTILE * ductility
 
     // Bind three points per shard once, at load. Two offsets are enough to
     // recover a full orientation from the deformed lattice.
@@ -120,6 +205,12 @@ export class ShellSim {
   reset(): void {
     this.shardState.fill(SHARD_INTACT)
     this.shell.bondOpen.fill(0)
+    // rebaseline() calls reset(), so clearing here is what guarantees the
+    // load-time settle cannot bake fatigue into a shell the player has not
+    // touched. settle() only steps the core and never calls sim.step(), so
+    // nothing accrues during it in any case; this is the belt.
+    this.bondDamage.fill(0)
+    this.bondPeak.fill(0)
     for (let i = 0; i < this.shell.shards.length; i++) this.parent[i] = i
     this.events.length = 0
     this.debris?.reset()
@@ -210,11 +301,17 @@ export class ShellSim {
     }
   }
 
-  /** Advance one frame. The core must already have been stepped. */
+  /** Advance one frame. The core must already have been stepped THIS frame. */
   step(dt: number): FractureEvent[] {
     this.events.length = 0
     this.sampleAll()
-    this.evaluateBonds()
+    // Fatigue accrues only while something is actually pressing. This is the
+    // primary guard and it is exact rather than a margin: with no contact the
+    // damage increment is not small, it is zero, so an idle or merely
+    // hand-held object cannot decay no matter how long it is left.
+    const pressed = this.core.activeContactCount > 0
+    if (!pressed) this.relaxBaseline(dt)
+    this.evaluateBonds(dt, pressed)
     this.updateComponents()
     if (this.debris?.ready) {
       this.debris.step(dt, (shardIndex, p, q) => {
@@ -247,8 +344,14 @@ export class ShellSim {
     return membrane + bend
   }
 
-  private evaluateBonds(): void {
+  /** A bond's working threshold: its Weibull draw, eroded by fatigue. */
+  private threshOf(b: number): number {
+    return this.shell.bondThresh[b]! * (1 - this.bondDamage[b]!)
+  }
+
+  private evaluateBonds(dt: number, pressed: boolean): void {
     const shell = this.shell
+    const rate = (dt * this.brittle) / (1 - this.fatigueFloor) / FATIGUE_TIME
     let seed = -1
     let worst = 0
     for (let b = 0; b < shell.bondA.length; b++) {
@@ -259,13 +362,61 @@ export class ShellSim {
       // intact one MUST still be breakable, or a crack could never spread past
       // the first plate it damaged.
       if (this.shardState[a] === SHARD_FALLING || this.shardState[c] === SHARD_FALLING) continue
-      const excess = this.strainOf(b) - shell.bondThresh[b]!
+
+      const strain = this.strainOf(b)
+      // NOMINAL ratio — deliberately not fed back through the accumulated
+      // damage. The Kachanov form strain/(thresh*(1-D)) accelerates, and
+      // measured it drags the whole population over the line together: sixteen
+      // presses took 19 bonds to 21, every one of them in a single press. Linear
+      // in the undamaged threshold keeps the survivors on a ladder.
+      const load = strain / shell.bondThresh[b]!
+      if (pressed && load > this.fatigueFloor) {
+        this.bondDamage[b] = Math.min(
+          MAX_DAMAGE,
+          this.bondDamage[b]! + rate * (load - this.fatigueFloor),
+        )
+      }
+      if (load > this.bondPeak[b]!) this.bondPeak[b] = load
+
+      const excess = strain - this.threshOf(b)
       if (excess > worst) {
         worst = excess
         seed = b
       }
     }
     if (seed >= 0) this.fractureFrom(seed)
+  }
+
+  /**
+   * Let the rest baseline follow the object's actual resting shape.
+   *
+   * Only while untouched, and never for a bond that has already opened:
+   * `updateComponents` measures a crack's width as |delta| - bondRest against
+   * GAP_TO_FALL, so relaxing an open bond's rest length would chase the gap
+   * closed and no plate would ever fall.
+   */
+  private relaxBaseline(dt: number): void {
+    const shell = this.shell
+    const k = Math.min(1, dt / TAU_RELAX)
+    for (let b = 0; b < shell.bondA.length; b++) {
+      if (shell.bondOpen[b]) continue
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      if (this.shardState[a] === SHARD_FALLING || this.shardState[c] === SHARD_FALLING) continue
+
+      const dx = this.defPos[a * 3]! - this.defPos[c * 3]!
+      const dy = this.defPos[a * 3 + 1]! - this.defPos[c * 3 + 1]!
+      const dz = this.defPos[a * 3 + 2]! - this.defPos[c * 3 + 2]!
+      const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      if (len > 1e-9) shell.bondRest[b] = shell.bondRest[b]! + (len - shell.bondRest[b]!) * k
+
+      const dot =
+        this.defNrm[a * 3]! * this.defNrm[c * 3]! +
+        this.defNrm[a * 3 + 1]! * this.defNrm[c * 3 + 1]! +
+        this.defNrm[a * 3 + 2]! * this.defNrm[c * 3 + 2]!
+      const theta = Math.acos(Math.max(-1, Math.min(1, dot)))
+      shell.bondRestTheta[b] = shell.bondRestTheta[b]! + (theta - shell.bondRestTheta[b]!) * k
+    }
   }
 
   /** Flood the crack outward, to completion, within this frame. */
@@ -284,7 +435,8 @@ export class ShellSim {
         1 - TIP_RELIEF * Math.min(1, (this.openFraction(a) + this.openFraction(c)) * 0.5)
 
       const strain = this.strainOf(b)
-      if (strain <= shell.bondThresh[b]! * relief) continue
+      const thresh = this.threshOf(b)
+      if (strain <= thresh * relief) continue
 
       shell.bondOpen[b] = 1
       opened++
@@ -295,7 +447,13 @@ export class ShellSim {
           this.defPos[a * 3 + 1]!,
           this.defPos[a * 3 + 2]!,
         ),
-        energy: Math.min(1, (strain / shell.bondThresh[b]! - 1) * 0.8 + 0.3),
+        // Clamped BELOW as well as above. `relief` reaches 0.45, so a bond can
+        // open at well under its threshold and the old expression went negative
+        // — measured minima of 0.161 against a comment claiming a 0.3 floor.
+        // The clamp also buys the audio split for free: a fatigue crack fails at
+        // roughly its own eroded threshold and lands near the floor as a quiet
+        // tick, while an overload crack keeps its energy and snaps.
+        energy: Math.max(0.05, Math.min(1, (strain / thresh - 1) * 0.8 + 0.3)),
         areaMm2: shell.shards[a]!.areaMm2,
       })
 
@@ -443,10 +601,28 @@ export class ShellSim {
     return this.shell.openCount
   }
 
+  /**
+   * Plates that are no longer pristine — CRACKED *plus* FALLING.
+   *
+   * Read the name carefully: this is not "how many fell off". The HUD and the
+   * debug helpers printed it under the label `fallen` for a long time, which
+   * inflated every number anyone quoted about this system: one 6 mm press gives
+   * 19 open bonds, 15 plates CRACKED-but-still-attached and 1 actually FALLING,
+   * and reported 16. Use `fallenCount` if you mean the pieces that left.
+   */
   get detachedCount(): number {
     let n = 0
     for (let i = 0; i < this.shardState.length; i++) {
       if (this.shardState[i] !== SHARD_INTACT) n++
+    }
+    return n
+  }
+
+  /** Plates that have actually come away from the core. */
+  get fallenCount(): number {
+    let n = 0
+    for (let i = 0; i < this.shardState.length; i++) {
+      if (this.shardState[i] === SHARD_FALLING) n++
     }
     return n
   }

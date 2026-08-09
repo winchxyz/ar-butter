@@ -1,6 +1,6 @@
 import { Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { BUTTER_SQUISHY, HARD_WAX } from '../materials/presets'
+import { BUTTER_SQUISHY, HARD_WAX, SOFT_WAX } from '../materials/presets'
 import { CoreLattice, DEFAULT_CORE, PHYSICS_DT } from './core'
 import { Shell } from './shell'
 import { SHARD_CRACKED, SHARD_FALLING, SHARD_INTACT, ShellSim } from './shellSim'
@@ -73,6 +73,196 @@ function count(sim: ShellSim, state: number): number {
   for (let i = 0; i < sim.shardState.length; i++) if (sim.shardState[i] === state) n++
   return n
 }
+
+describe('ShellSim fatigue — working at one spot', () => {
+  function buildFalling(coating = HARD_WAX) {
+    const shell = new Shell({
+      shape: DEFAULT_STICK,
+      coating,
+      shardCount: 150,
+      random: seeded(4242),
+    })
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
+    const sim = new ShellSim(shell, DEFAULT_STICK, coating, core)
+    sim.settle()
+    return { shell, core, sim }
+  }
+
+  /**
+   * A press at the shipping timestep. Deliberately NOT the `press` helper above,
+   * which steps at DT = 1/60 while `settle()` rebaselines at PHYSICS_DT — that
+   * mismatch means the older tests exercise a differently-shaped body than the
+   * game runs. Migrating them is its own change; new tests do not inherit it.
+   */
+  function poke(
+    core: CoreLattice,
+    sim: ShellSim,
+    u: number,
+    v: number,
+    depthMm: number,
+    seconds = 1.0,
+  ): void {
+    const p = surfacePoint(u, v, DEFAULT_STICK, new Vector3())
+    const n = surfaceNormal(u, v, DEFAULT_STICK, new Vector3())
+    const held = core.centroid(new Vector3())
+    p.add(held)
+    core.addGrip(99, held.x, held.y, held.z, 0.03, 20)
+    const steps = Math.round(seconds / PHYSICS_DT)
+    for (let i = 0; i < steps; i++) {
+      const depth = (depthMm / 1000) * Math.min(1, i / 20)
+      core.step(PHYSICS_DT, [
+        {
+          x: p.x + n.x * (0.011 - depth),
+          y: p.y + n.y * (0.011 - depth),
+          z: p.z + n.z * (0.011 - depth),
+          radius: 0.011,
+          strength: 1,
+        },
+      ])
+      sim.step(PHYSICS_DT)
+    }
+    core.releaseGrip(99)
+    for (let i = 0; i < Math.round(0.5 / PHYSICS_DT); i++) {
+      core.step(PHYSICS_DT, [])
+      sim.step(PHYSICS_DT)
+    }
+  }
+
+  function idle(core: CoreLattice, sim: ShellSim, seconds: number): void {
+    for (let i = 0; i < Math.round(seconds / PHYSICS_DT); i++) {
+      core.step(PHYSICS_DT, [])
+      sim.step(PHYSICS_DT)
+    }
+  }
+
+  function maxDamage(sim: ShellSim): number {
+    let m = 0
+    for (let i = 0; i < sim.bondDamage.length; i++) {
+      if (sim.bondDamage[i]! > m) m = sim.bondDamage[i]!
+    }
+    return m
+  }
+
+  /** Grip the body, lift it, carry it, set it down, let go. */
+  function handle(core: CoreLattice, sim: ShellSim): void {
+    const c = core.centroid(new Vector3())
+    core.addGrip(0, c.x, c.y, c.z, 0.03, 60)
+    const leg = (dx: number, dy: number, secs: number) => {
+      const n = Math.round(secs / PHYSICS_DT)
+      for (let i = 0; i < n; i++) {
+        core.moveGrip(0, c.x + dx * ((i + 1) / n), c.y + dy * ((i + 1) / n), c.z)
+        core.step(PHYSICS_DT, [])
+        sim.step(PHYSICS_DT)
+      }
+    }
+    leg(0, 0.02, 3)
+    leg(0.012, 0.02, 1.5)
+    leg(0.012, 0, 3)
+    core.releaseGrip(0)
+  }
+
+  it('keeps opening bonds when you keep working the same spot', () => {
+    // THE gate. Before fatigue existed the sequence was 19,19,19,19,19,19,...
+    // exactly — an identical press reproduces an identical strain field, every
+    // bond under the peak had already gone, and nothing recorded that the
+    // survivors were ever loaded. The natural gesture gave literally no
+    // progress and the player had to learn to hop around instead.
+    const { core, sim } = buildFalling()
+    const open: number[] = []
+    for (let i = 0; i < 12; i++) {
+      poke(core, sim, 0.5, 0.02, 6)
+      open.push(sim.openBondCount)
+    }
+
+    expect(open[11]! - open[0]!).toBeGreaterThanOrEqual(5)
+    let rises = 0
+    for (let i = 1; i < open.length; i++) if (open[i]! > open[i - 1]!) rises++
+    expect(rises).toBeGreaterThanOrEqual(4)
+  })
+
+  it('never lets damage decrease', () => {
+    const { core, sim } = buildFalling()
+    let prev = Float32Array.from(sim.bondDamage)
+    for (let i = 0; i < 6; i++) {
+      poke(core, sim, 0.5, 0.02, 6)
+      for (let b = 0; b < sim.bondDamage.length; b++) {
+        expect(sim.bondDamage[b]!).toBeGreaterThanOrEqual(prev[b]!)
+      }
+      prev = Float32Array.from(sim.bondDamage)
+    }
+  })
+
+  it('accrues exactly nothing while nothing is pressing', () => {
+    // Exact, not a margin: the accrual is gated on the core reporting an active
+    // contact, so an untouched object cannot decay however long it is left.
+    const { core, sim } = buildFalling()
+    idle(core, sim, 15)
+    expect(maxDamage(sim)).toBe(0)
+    expect(sim.openBondCount).toBe(0)
+
+    const c = core.centroid(new Vector3())
+    core.addGrip(0, c.x, c.y, c.z, 0.03, 20)
+    idle(core, sim, 30)
+    core.releaseGrip(0)
+    expect(maxDamage(sim)).toBe(0)
+    expect(sim.openBondCount).toBe(0)
+  })
+
+  it('does not rot after the object is picked up and set down again', () => {
+    // The failure that killed the first two designs. `rebaseline()` captures
+    // zero strain ONCE, at load, in one pose; carrying the object leaves that
+    // baseline stale for its new resting pose. Measured before the relaxation
+    // was added: a residual of 0.204 of threshold on the hottest closed bond,
+    // stable to four decimals over 30 s and never decaying, with three bonds
+    // above the fatigue floor — a slow leak that cracks the shell unattended.
+    const { core, sim } = buildFalling()
+    handle(core, sim)
+    const openAfterHandling = sim.openBondCount
+
+    idle(core, sim, 30)
+    expect(maxDamage(sim)).toBe(0)
+    expect(sim.openBondCount).toBe(openAfterHandling)
+  })
+
+  it('relaxes a stale resting pose out of the baseline', () => {
+    // Pins the second guard independently of the first, so that deleting either
+    // one still fails a test. Measured: 0.489 at release, 0.005 five seconds
+    // later, against a hard-wax fatigue floor of 0.18.
+    const { shell, core, sim } = buildFalling()
+    const strainOf = (b: number) =>
+      (sim as unknown as { strainOf(b: number): number }).strainOf(b)
+
+    handle(core, sim)
+    idle(core, sim, 5)
+
+    let worst = 0
+    for (let b = 0; b < shell.bondA.length; b++) {
+      if (shell.bondOpen[b]) continue
+      const r = strainOf(b) / shell.bondThresh[b]!
+      if (r > worst) worst = r
+    }
+    expect(worst).toBeLessThan(0.15)
+  })
+
+  it('leaves a ductile coating alone', () => {
+    // Soft wax is authored to smear rather than crack (ductility 0.80), so the
+    // floor rises to 0.63 and almost nothing ever accrues. Twenty presses must
+    // not turn it into a brittle shell by the back door.
+    const { core, sim } = buildFalling(SOFT_WAX)
+    for (let i = 0; i < 20; i++) poke(core, sim, 0.5, 0.02, 6)
+    expect(sim.openBondCount).toBeLessThanOrEqual(4)
+    expect(maxDamage(sim)).toBeLessThan(0.1)
+  })
+
+  it('counts plates that actually left separately from cracked ones', () => {
+    // `detachedCount` is CRACKED + FALLING and was printed as "fallen", which
+    // inflated every figure anyone quoted about this system.
+    const { core, sim } = buildFalling()
+    poke(core, sim, 0.5, 0.02, 6)
+    expect(sim.detachedCount).toBe(sim.crackedCount + sim.fallenCount)
+    expect(sim.fallenCount).toBeLessThan(sim.crackedCount)
+  })
+})
 
 describe('ShellSim under gravity', () => {
   function buildFalling() {

@@ -321,7 +321,7 @@ function frame(now: number): void {
   hudEl.textContent =
     `${fps.toFixed(0)} fps · sim ${simMs.toFixed(2)} ms · ${inputLabel}\n` +
     `${shell.shards.length} plates · ${sim.openBondCount} cracks · ` +
-    `${sim.crackedCount} cracked-attached · ${sim.detachedCount} fallen · ` +
+    `${sim.crackedCount} cracked-attached · ${sim.fallenCount} fallen · ` +
     `squash ${(core.deformationRms * 1000).toFixed(2)} mm · ` +
     `${coating.label}${muted ? ' · muted' : ''}`
 
@@ -504,7 +504,8 @@ if (import.meta.env.DEV) {
         }
         return {
           cracks: sim.openBondCount,
-          fallen: sim.detachedCount,
+          fallen: sim.fallenCount,
+          cracked: sim.crackedCount,
           // deformationRms, not maxDisplacement: the latter measures against
           // absolute rest coordinates, so with gravity on it reads a constant
           // ~55 mm of drop-to-tray translation and tells you nothing about squash.
@@ -519,7 +520,8 @@ if (import.meta.env.DEV) {
         }
         return {
           cracks: sim.openBondCount,
-          fallen: sim.detachedCount,
+          fallen: sim.fallenCount,
+          cracked: sim.crackedCount,
           // deformationRms, not maxDisplacement: the latter measures against
           // absolute rest coordinates, so with gravity on it reads a constant
           // ~55 mm of drop-to-tray translation and tells you nothing about squash.

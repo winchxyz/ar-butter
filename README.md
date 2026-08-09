@@ -177,11 +177,12 @@ post-processing, per-material audio voices, and any way to capture a clip.
 
 **Known rough:**
 
-- **Working at one spot achieves nothing.** Pressing the same place at the same
-  depth five times opens exactly 19 of 444 bonds every time. Coverage does work —
-  a dense sweep of the whole surface takes it to 444/444 and all 150 plates
-  off — but a repeated press produces an identical strain field, so the natural
-  gesture of working a patch gives no progress.
+- **Detachment is per-plate cell isolation**, so the shell can only ever shed
+  single ~11 mm chips — never the large first-break plates or the peelable sheet
+  the reference shows. The union-find that would fix it is allocated and never
+  read.
+- **A firm pick-up shatters a third of the shell** — 145 of 444 bonds and 13
+  plates from one grab-lift-carry-set-down, before any fatigue is involved.
 - Detachment is per-plate cell isolation rather than by connected component, so
   it can only ever produce single small chips, never a peelable sheet.
 - Crack gaps measure 0.31 mm against the ~1 mm the design calls for.

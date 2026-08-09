@@ -36,52 +36,67 @@ listed because each one invalidated a measurement someone might otherwise trust.
   correction as velocity. A 40 mm drag walked all the way home on release. Now a
   hard inelastic wall; retention is 39.4 mm of 40.
 
-**Measured now:** 0.451 ms mean / 0.683 ms p95 per 120 Hz substep for
-`core.step + sim.step`; 0.167 ms to skin 5,883 core verts. 108 tests pass, 1
-skipped.
+- **A spot gave up everything on the first press.** Five presses at the same
+  place and depth opened 19 bonds, then 19, 19, 19, 19 — an identical press
+  reproduces an identical strain field, and nothing recorded that the survivors
+  had ever been loaded. Perfectly brittle elasticity with no memory. Bonds now
+  carry irreversible fatigue damage that erodes their threshold, gated below a
+  floor so the far field cannot rot. Ten presses at one spot now run
+  18 → 21 → 23 → 24 → 25 → 26 → 27 → 27 → 27 → 28 bonds and 1 → 4 fallen plates.
+  Two independent guards keep an untouched object inert, and each has its own
+  test: accrual is gated on an active contact (damage is exactly 0, not merely
+  small, while nothing presses), and the rest baseline relaxes toward the
+  object's actual resting pose when untouched, which defuses the stale field
+  left by carrying it — measured 0.489 at release, 0.005 five seconds later,
+  against a permanent 0.204 before.
+
+**Measured now:** 0.490 ms mean per 120 Hz substep for `core.step + sim.step`
+under load (0.451 ms before fatigue, so +9 %); 0.167 ms to skin 5,883 core verts.
+115 tests pass, 1 skipped.
 
 ---
 
-## 1. Working at one spot achieves nothing
+## 1. The crack network still cannot produce a big piece
 
-An earlier draft of this file claimed the shell "cannot be destroyed" and that
-96 % of it was unbreakable. **That was wrong, and it was wrong because a
-single-spot measurement was generalised without testing coverage.** A dense sweep
-of the whole surface — 108 presses on a 9×12 grid at 6 mm — opens **444 of 444
-bonds and drops all 150 plates**. The shell goes completely to bare. There is no
-ceiling.
-
-The real defect is narrower and is about *feel*, not reachability: **a spot gives
-up everything it will ever give on the first press.** Measured, pressing the same
-place at the same depth five times opens exactly 19 bonds, then 19, 19, 19, 19.
-The natural gesture — keep working the patch you started — produces no progress
-at all, so the player has to learn to hop around instead.
-
-The cause is that strain is a pure geometric function of the current core
-deformation, so an identical press reproduces an identical strain field. Every
-bond whose threshold was below the peak already went; the survivors are above it
-and nothing records that they were ever loaded. It is perfectly brittle
-elasticity with no memory, and real coatings do not behave that way — they
-fatigue under repeated and sustained sub-critical load.
-
-Any fix has to reckon with how sharply localised the load is. At the peak of a
-6 mm press, **385 of 444 bonds sit below 0.1× their own threshold**, and there is
-nothing at all between 0.6× and 1.0×; the hottest bond is at 11.8×. So a
-textbook subcritical-growth exponent (n ≈ 15–40 for glassy solids) would bite on
-almost nothing here. That sharp falloff is itself a modelling gap: rigid plates
-bonded only at their centres cannot spread a point load the way a real shell on
-an elastic foundation does.
-
-Two related defects, both separable from the above:
+Fatigue now exists, so working a patch progresses — see "Just fixed". What is
+still wrong is the *shape* of what comes off.
 
 - **Detachment is per-plate cell isolation**, which `RESEARCH-04 §4` explicitly
   forbids: it can only ever produce single ~11 mm chips, never the 5–12 large
-  first-break plates or the peelable sheet the reference shows. The union-find
-  that would fix this is still allocated in `shellSim.ts` and never read.
+  first-break plates or the peelable coherent sheet the reference shows. The
+  union-find that would fix this is still allocated in `shellSim.ts` and never
+  read, and `Shard.component` is set to the shard index and never updated. Two
+  dead data structures that a future reader will assume are live.
 - **Crack gaps are a third of the designed width.** `shell.ts`'s own note
   promises ~1 mm of parallax; the widest measured after a 6 mm press is 0.31 mm.
   At macro framing that is a hairline, which is the same complaint as a painted
   crack texture.
+- **Cracks radiate rather than run.** `fractureFrom` enqueues every bond incident
+  on both endpoint shards with no directional-continuation test, so the flood is
+  a strain-gated blob around the contact patch rather than a line. `branchP` and
+  `tortuosity` exist in every preset to shape this and are read by nothing.
+- **The loaded region is far too narrow**, and this is what caps how much any one
+  press can achieve. At the peak of a 6 mm press, **385 of 444 bonds sit below
+  0.1× their own threshold**, with nothing at all between 0.6× and 1.0× and the
+  hottest at 11.8×. Rigid plates bonded only at their centres have no bending
+  stiffness of their own and cannot spread a point load the way a real shell on
+  an elastic foundation does. Widening it adds rungs to the fatigue ladder — a
+  spot currently exhausts around press 12–14 because only ~10 bonds per site sit
+  in the band where fatigue can reach them. Do this before re-tuning
+  `FATIGUE_FLOOR`, because widening moves the histogram the floor is fitted to.
+
+## 1b. Handling the object shatters a third of the shell
+
+Separate from the above and probably wrong. Measured on a firm grab — grip the
+centroid at the shipping strength, lift 20 mm, carry 12 mm, set down — **145 of
+444 bonds open and 13 plates come off**, before any fatigue is involved. A gentle
+5 mm lift leaves a peak of 0.005 of threshold and opens nothing, so it scales
+with roughness, which is right in principle. But a third of the coating for one
+firm pick-up is not what the reference shows, and picking the object up is meant
+to be the primary manipulation verb.
+
+Worth checking whether the grip's 60× authority is deforming the lattice far more
+than a real hand would, before treating it as a shell-side problem.
 
 ## 2. The look pack
 
