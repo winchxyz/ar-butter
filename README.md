@@ -219,9 +219,9 @@ post-processing, per-material audio voices, and any way to capture a clip.
   single ~11 mm chips — never the large first-break plates or the peelable sheet
   the reference shows. The union-find that would fix it is allocated and never
   read.
-- **Fallen pieces never appear on the tray.** They leave bare butter behind, but
-  the plate itself is not drawn where it lands — suspect the retire-on-sleep
-  teleport, which rewrites a settled body's transform back to its break point.
+- **Fallen pieces are inert scenery.** They land and stay, but cannot be picked
+  at, nudged or re-broken, and the stick has no collider in the Rapier world, so
+  debris falls straight through the object it came off.
 - Detachment is per-plate cell isolation rather than by connected component, so
   it can only ever produce single small chips, never a peelable sheet.
 - Crack gaps measure 0.31 mm against the ~1 mm the design calls for.

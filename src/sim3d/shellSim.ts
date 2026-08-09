@@ -316,6 +316,17 @@ export class ShellSim {
     if (this.debris?.ready) {
       this.debris.step(dt, (shardIndex, p, q) => {
         _m.compose(p, q, _one).toArray(this.frames, shardIndex * 16)
+        // Remember where physics last had it. THE fix for pieces that landed on
+        // the tray and then vanished back onto the object: `detach` sets the
+        // rest transform to the BREAK POINT, `Debris.step` retires a body the
+        // moment it falls asleep, and `updateFrames` then rebuilds a retired
+        // shard's matrix from that stale rest transform. So every piece that
+        // successfully settled teleported back up to the stick and froze there,
+        // one frame after coming to rest. The tray was never empty because
+        // nothing reached it — it was empty because everything left again.
+        const s = this.shell.shards[shardIndex]!
+        s.restPosition.copy(p)
+        s.restQuaternion.copy(q)
       })
     }
     this.updateFrames()

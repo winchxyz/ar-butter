@@ -1,7 +1,8 @@
-import { Vector3 } from 'three'
+import { Quaternion, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import { BUTTER_SQUISHY, HARD_WAX, SOFT_WAX } from '../materials/presets'
 import { CoreLattice, DEFAULT_CORE, PHYSICS_DT } from './core'
+import type { Debris } from './debris'
 import { Shell } from './shell'
 import { SHARD_CRACKED, SHARD_FALLING, SHARD_INTACT, ShellSim } from './shellSim'
 import { DEFAULT_STICK, surfacePoint } from './stickGeometry'
@@ -310,6 +311,67 @@ describe('ShellSim fatigue — working at one spot', () => {
 
     expect(sim.openBondCount).toBeLessThan(150)
     expect(sim.fallenCount).toBeLessThan(15)
+  })
+
+  it('leaves a fallen plate where physics put it, not where it broke off', () => {
+    // The bug this pins, and it is a nasty one because it looked like debris
+    // never reached the tray at all: `detach` sets the shard's rest transform to
+    // the BREAK POINT, `Debris.step` retires a body the instant it falls asleep,
+    // and `updateFrames` then rebuilds a retired shard's matrix from that stale
+    // rest transform. So every piece that successfully landed teleported back up
+    // onto the stick one frame after coming to rest. The tray was not empty
+    // because nothing got there — it was empty because everything left again.
+    //
+    // Stubbed rather than run against Rapier: the defect is entirely in how
+    // ShellSim records what physics reports, and a stub can retire on cue.
+    const landedY = -0.031
+    let live = true
+    const stub = {
+      ready: true,
+      atCapacity: false,
+      isLive: () => live,
+      spawn: () => true,
+      reset: () => {},
+      step: (
+        _dt: number,
+        write: (shardIndex: number, p: Vector3, q: Quaternion) => void,
+      ) => {
+        if (!live) return
+        for (let i = 0; i < 150; i++) write(i, new Vector3(0.01, landedY, 0.02), new Quaternion())
+      },
+    }
+
+    const shell = new Shell({
+      shape: DEFAULT_STICK,
+      coating: HARD_WAX,
+      shardCount: 150,
+      random: seeded(4242),
+    })
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
+    const sim = new ShellSim(
+      shell,
+      DEFAULT_STICK,
+      HARD_WAX,
+      core,
+      stub as unknown as Debris,
+    )
+    sim.settle()
+
+    poke(core, sim, 0.5, 0.02, 8, 1.2)
+    idle(core, sim, 1)
+    const fallen: number[] = []
+    for (let i = 0; i < sim.shardState.length; i++) {
+      if (sim.shardState[i] === SHARD_FALLING) fallen.push(i)
+    }
+    expect(fallen.length).toBeGreaterThan(0)
+
+    // While the body is live, the plate is drawn where physics says.
+    for (const i of fallen) expect(sim.frames[i * 16 + 13]).toBeCloseTo(landedY, 6)
+
+    // Now it goes to sleep and is retired. It must NOT jump back up the object.
+    live = false
+    idle(core, sim, 1)
+    for (const i of fallen) expect(sim.frames[i * 16 + 13]).toBeCloseTo(landedY, 6)
   })
 
   it('counts plates that actually left separately from cracked ones', () => {

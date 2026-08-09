@@ -138,9 +138,6 @@ Measured against the research's gates, p5–p95 across the object went **10.1 �
   entirely by how the highlight *bends* over the runs and pools; modulating
   roughness alone keeps the highlight geometrically perfect, which still reads as
   a smooth manufactured surface.
-- **Fallen plates are not drawn where they land.** They leave bare butter behind
-  on the object, which reads well, but the piece itself never appears on the
-  tray. Suspect the retire-on-sleep teleport in §5.
 - **The plates read as soft quilting rather than flat wax facets** at the current
   shading. Geometry-level pour displacement (±0.35–0.5 mm on the 1.2 mm shell) is
   the research's answer, and it is the item that moves the silhouette.
@@ -238,12 +235,6 @@ makes hands worth using instead of a mouse:
 
 `RESEARCH-05 §6` lists these as required before tearing ships. One is a live bug:
 
-- **A body that sleeps is teleported back to where it broke off.** `Debris.step`
-  retires it and drops it from `bodies`; the next frame `updateFrames` sees
-  `isLive() === false` and rewrites the matrix from `shard.restPosition`, which
-  `detach()` set to the break point. Nothing ever writes the landed transform
-  back. Retire-on-sleep is the mechanism that is supposed to let the tray
-  accumulate indefinitely; as written every settled piece jumps back up.
 - Sleep tolerances are at Rapier's defaults, where the allowed linear error is
   larger than the 0.9 mm plate thickness — so bodies never sleep and one sinks
   through the tray.
