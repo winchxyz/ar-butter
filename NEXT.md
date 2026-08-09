@@ -240,11 +240,10 @@ makes hands worth using instead of a mouse:
   through the tray.
 - The force-retire removes an awake body wherever it happens to be, visibly
   stopping plates in mid-air.
-- **The stick has no collider in the Rapier world at all** — the ground is the
-  only one — so debris falls straight through the object it came off.
-- Fallen pieces are inert scenery forever: `retired` permanently blocks respawn
-  and both input paths raycast only the core. The README's own "known rough" note
-  wants plates that rock and click until the player picks at them.
+- Debris now has a kinematic **axis-aligned box** standing in for the stick so it
+  rests against the object rather than sinking through it. That is a coarse
+  stand-in for a deforming lofted superellipse, and it will read wrong once the
+  object is routinely picked up and turned.
 
 ## 6. Tearing (M5)
 

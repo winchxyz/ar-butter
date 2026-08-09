@@ -25,6 +25,22 @@ import { Quaternion, Vector3 } from 'three'
 /** Above this many awake bodies, new debris is retired immediately on landing. */
 const MAX_AWAKE = 32
 
+/**
+ * Ceiling on how fast a nudged plate may end up going, m/s, and on its spin.
+ *
+ * Not a polish detail — without it the feature is unusable. `nudge` applies an
+ * impulse per call and a contact resting inside a pile calls it every substep,
+ * so the energy compounds with nothing to stop it: measured, sweeping a finger
+ * through 15 pieces for 0.75 s sent every one of them 61 to 118 METRES away.
+ * Clamping the impulse instead would not fix it, because the problem is the
+ * accumulation over calls, not the size of any one of them. Clamp the state.
+ */
+const MAX_NUDGE_SPEED = 1.2
+const MAX_NUDGE_SPIN = 25
+
+/** Half-width of the area a piece may end up in before it counts as lost. */
+const PLAY_HALF = 0.2
+
 export interface DebrisSpawn {
   shardIndex: number
   hull: Float32Array
@@ -51,7 +67,13 @@ export class Debris {
   private readonly bodies = new Map<number, RigidBody>()
   /** Shards whose body has been retired; their matrix is frozen where it fell. */
   private readonly retired = new Set<number>()
+  /** Shards knocked clean out of the play area. Not drawn at all any more. */
+  private readonly lost = new Set<number>()
+  private trayY = 0
   private lastSpeed = new Map<number, number>()
+  /** Kinematic stand-in for the stick, so debris does not fall through it. */
+  private obstacle: RigidBody | null = null
+  private readonly obstacleHalf = new Vector3()
 
   readonly landings: DebrisLanding[] = []
 
@@ -82,6 +104,7 @@ export class Debris {
     // 5 mm above the drawn tray, so every landed shard floated over the plane it
     // was supposed to be lying on.
     const HALF = 0.005
+    this.trayY = trayY
     const ground = this.world.createRigidBody(
       rapier.RigidBodyDesc.fixed().setTranslation(0, trayY - HALF, 0),
     )
@@ -149,6 +172,24 @@ export class Debris {
       }
       this.lastSpeed.set(shardIndex, speed)
 
+      // Off the edge of the world. The ground is a finite slab with no walls —
+      // deliberately, since a bowl turns into a jammed pile — so anything swept
+      // past its rim free-falls forever. Measured before this: a piece knocked
+      // off the tray was 65 metres down four seconds later, still being drawn.
+      // Cull it rather than tracking a body that can never come back.
+      const gone =
+        t.y < this.trayY - 0.05 ||
+        Math.abs(t.x) > PLAY_HALF ||
+        Math.abs(t.z) > PLAY_HALF
+      if (gone) {
+        world.removeRigidBody(body)
+        this.bodies.delete(shardIndex)
+        this.lastSpeed.delete(shardIndex)
+        this.retired.add(shardIndex)
+        this.lost.add(shardIndex)
+        continue
+      }
+
       if (body.isSleeping() || this.bodies.size > MAX_AWAKE * 2) {
         world.removeRigidBody(body)
         this.bodies.delete(shardIndex)
@@ -163,6 +204,103 @@ export class Debris {
     return this.bodies.has(shardIndex)
   }
 
+  /** True once a piece has left the play area and should stop being drawn. */
+  isLost(shardIndex: number): boolean {
+    return this.lost.has(shardIndex)
+  }
+
+  /**
+   * Shove a body that is still awake. Returns false if it is not live, so the
+   * caller can fall back to `revive`.
+   */
+  nudge(shardIndex: number, direction: Vector3, strength: number): boolean {
+    const body = this.bodies.get(shardIndex)
+    if (!body) return false
+    body.wakeUp()
+    // An impulse, scaled by the body's own mass so a big slab and a chip react
+    // alike to the same flick — the alternative sends small pieces to orbit.
+    const m = body.mass()
+    body.applyImpulse(
+      { x: direction.x * strength * m, y: direction.y * strength * m, z: direction.z * strength * m },
+      true,
+    )
+    this.clampMotion(body)
+    return true
+  }
+
+  private clampMotion(body: RigidBody): void {
+    const v = body.linvel()
+    const speed = Math.hypot(v.x, v.y, v.z)
+    if (speed > MAX_NUDGE_SPEED) {
+      const k = MAX_NUDGE_SPEED / speed
+      body.setLinvel({ x: v.x * k, y: v.y * k, z: v.z * k }, true)
+    }
+    const w = body.angvel()
+    const spin = Math.hypot(w.x, w.y, w.z)
+    if (spin > MAX_NUDGE_SPIN) {
+      const k = MAX_NUDGE_SPIN / spin
+      body.setAngvel({ x: w.x * k, y: w.y * k, z: w.z * k }, true)
+    }
+  }
+
+  /**
+   * Put a retired plate back into the world so it can be knocked about again.
+   *
+   * Retirement DESTROYS the body — that is the whole reason a settled tray costs
+   * nothing — so waking one is a fresh spawn at wherever it came to rest, not a
+   * flag flip. Without this a piece is inert the moment it stops moving, which
+   * is most of the time, and "the tray accumulates" quietly means "the tray
+   * fills with scenery".
+   */
+  revive(
+    shardIndex: number,
+    hull: Float32Array,
+    position: Vector3,
+    quaternion: Quaternion,
+    velocity: Vector3,
+  ): boolean {
+    if (this.bodies.has(shardIndex)) return false
+    if (this.bodies.size >= MAX_AWAKE) return false
+    this.retired.delete(shardIndex)
+    return this.spawn({
+      shardIndex,
+      hull,
+      position,
+      quaternion,
+      velocity,
+      angular: new Vector3(
+        (velocity.z - velocity.y) * 20,
+        (velocity.x - velocity.z) * 20,
+        (velocity.y - velocity.x) * 20,
+      ),
+      areaMm2: 0,
+    })
+  }
+
+  /**
+   * Track the stick itself as a kinematic box, so debris rests against it and
+   * can be swept off it instead of falling straight through the object it came
+   * from. An axis-aligned box is a coarse stand-in for a deforming lofted
+   * superellipse, but the alternative on offer was no collider at all.
+   */
+  syncObstacle(centre: Vector3, half: Vector3): void {
+    const world = this.world
+    const rapier = this.rapier
+    if (!world || !rapier) return
+    if (!this.obstacle) {
+      this.obstacle = world.createRigidBody(
+        rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(centre.x, centre.y, centre.z),
+      )
+      world.createCollider(
+        rapier.ColliderDesc.cuboid(half.x, half.y, half.z).setFriction(0.8).setRestitution(0.05),
+        this.obstacle,
+      )
+      this.obstacleHalf.copy(half)
+      return
+    }
+    this.obstacle.setNextKinematicTranslation({ x: centre.x, y: centre.y, z: centre.z })
+  }
+
   get atCapacity(): boolean {
     return this.bodies.size >= MAX_AWAKE
   }
@@ -170,8 +308,11 @@ export class Debris {
   reset(): void {
     const world = this.world
     if (world) for (const body of this.bodies.values()) world.removeRigidBody(body)
+    if (world && this.obstacle) world.removeRigidBody(this.obstacle)
+    this.obstacle = null
     this.bodies.clear()
     this.retired.clear()
+    this.lost.clear()
     this.lastSpeed.clear()
     this.landings.length = 0
   }

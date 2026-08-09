@@ -32,6 +32,13 @@ npm run dev        # http://127.0.0.1:5173
 | `R` | fresh stick |
 | `M` | mute |
 | `F` | toggle hands / mouse (only once the camera has started) |
+| `S` | cycle how much of the shell clings: coating default → 0% → 50% → 85% → 100% |
+
+Dragging a contact across cracked wax **picks it off**, and dragging through
+pieces already on the tray shoves them around. A still contact is a press; only
+a moving one picks. At 100% cling nothing ever drops on its own — the shell
+crazes all over and stays put, and picking is the only way to take it apart,
+which is what the reference footage mostly shows.
 
 There is no turntable. Idle spin was removed — a scripted rotation was the most
 obviously fake thing in the build, and gravity in lattice space under a rotating
@@ -219,9 +226,13 @@ post-processing, per-material audio voices, and any way to capture a clip.
   single ~11 mm chips — never the large first-break plates or the peelable sheet
   the reference shows. The union-find that would fix it is allocated and never
   read.
-- **Fallen pieces are inert scenery.** They land and stay, but cannot be picked
-  at, nudged or re-broken, and the stick has no collider in the Rapier world, so
-  debris falls straight through the object it came off.
+- **Debris collides with the stick as an axis-aligned box**, which is a coarse
+  stand-in for a deforming lofted superellipse and will read wrong once the
+  object is routinely picked up and turned.
+- **A piece swept off the tray is culled, not caught.** The ground is a finite
+  slab with no walls, so anything pushed past its rim used to free-fall forever —
+  measured 65 m down after four seconds, still being drawn. It now vanishes at
+  the edge, which is honest but not satisfying.
 - Detachment is per-plate cell isolation rather than by connected component, so
   it can only ever produce single small chips, never a peelable sheet.
 - Crack gaps measure 0.31 mm against the ~1 mm the design calls for.

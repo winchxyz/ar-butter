@@ -125,6 +125,17 @@ export const SHARD_FALLING = 2
 /** Gap at which a cracked plate finally lets go, metres. */
 const GAP_TO_FALL = 0.0015
 
+/**
+ * How hard a fingertip has to be moving to knock a plate loose, m/s.
+ *
+ * Below this a contact resting on the shell is just a press; above it, it is a
+ * pick. Set so that deliberately dragging a finger across the surface picks,
+ * and holding still while the object settles under it does not.
+ */
+const PICK_SPEED = 0.05
+/** How hard a pick throws what it dislodges. */
+const PICK_IMPULSE = 0.35
+
 export interface FractureEvent {
   position: Vector3
   energy: number
@@ -157,6 +168,20 @@ export class ShellSim {
   /** Highest nominal load ratio each bond has ever seen. */
   readonly bondPeak: Float32Array
 
+  /**
+   * Per-plate: does this one cling to the butter instead of dropping off?
+   *
+   * A clinging plate still cracks and still parts from its neighbours — the
+   * crack network is identical — it simply never lets go on its own. It comes
+   * away only when the player picks at it. This is what the reference footage
+   * actually shows most of the time: a shell that crazes all over and sits
+   * there, held on by whatever the wax stuck to, until someone works a piece
+   * off with a fingernail.
+   */
+  private readonly cling: Uint8Array
+  /** 0 = every plate drops freely, 1 = none drop unless picked at. */
+  private stickiness: number
+
   /** 1 - ductility. Soft wax at 0.80 fatigues five times slower than hard wax. */
   private readonly brittle: number
   /** Load ratio below which fatigue is exactly zero, not merely slow. */
@@ -183,6 +208,14 @@ export class ShellSim {
     const ductility = Math.max(0, Math.min(1, coating.ductility))
     this.brittle = 1 - ductility
     this.fatigueFloor = FATIGUE_FLOOR + FATIGUE_FLOOR_DUCTILE * ductility
+
+    // `adhesion` is documented in every preset as "bond strength to the core,
+    // decides when a cracked plate lets go" and until now was read by nothing at
+    // all. It is the natural default for stickiness, and it differentiates the
+    // coatings for free: sugar glass at 0.15 showers off, soft wax at 0.85
+    // stays on almost entirely.
+    this.cling = new Uint8Array(n)
+    this.stickiness = Math.max(0, Math.min(1, coating.adhesion))
 
     // Bind three points per shard once, at load. Two offsets are enough to
     // recover a full orientation from the deformed lattice.
@@ -211,6 +244,7 @@ export class ShellSim {
     // nothing accrues during it in any case; this is the belt.
     this.bondDamage.fill(0)
     this.bondPeak.fill(0)
+    this.rollCling()
     for (let i = 0; i < this.shell.shards.length; i++) this.parent[i] = i
     this.events.length = 0
     this.debris?.reset()
@@ -314,6 +348,11 @@ export class ShellSim {
     this.evaluateBonds(dt, pressed)
     this.updateComponents()
     if (this.debris?.ready) {
+      // Keep the stick's stand-in collider under the object so debris can rest
+      // against it rather than sinking through.
+      this.core.centroid(_v)
+      _v2.set(this.core.halfExtent(0), this.core.halfExtent(1), this.core.halfExtent(2))
+      this.debris.syncObstacle(_v, _v2)
       this.debris.step(dt, (shardIndex, p, q) => {
         _m.compose(p, q, _one).toArray(this.frames, shardIndex * 16)
         // Remember where physics last had it. THE fix for pieces that landed on
@@ -529,8 +568,97 @@ export class ShellSim {
 
       // Fully unbonded plates are held only by adhesion; once the core stops
       // supporting them they go. Still-bonded plates need a real gap first.
+      // A clinging plate skips both: it has parted from its neighbours and the
+      // crack is fully visible, it just will not drop until it is picked at.
+      if (this.cling[i]) continue
       if (widest > GAP_TO_FALL || !stillBonded) this.detach(i)
     }
+  }
+
+  /** Re-roll which plates cling. Called from reset(), so a fresh stick differs. */
+  private rollCling(): void {
+    const s = this.stickiness
+    for (let i = 0; i < this.cling.length; i++) {
+      // Deterministic in the shard index rather than Math.random(), so a given
+      // stick breaks the same way twice and a bug report can be reproduced.
+      // (`Shell` already accepts an injectable RNG for its layout; this keeps
+      // the same property for the cling pattern without another seed to thread.)
+      const h = Math.sin(i * 12.9898 + 78.233) * 43758.5453
+      this.cling[i] = h - Math.floor(h) < s ? 1 : 0
+    }
+  }
+
+  /**
+   * How strongly plates cling: 0 drops everything, 1 drops nothing unaided.
+   *
+   * Re-rolls immediately, and can promote a plate that has already cracked, so
+   * switching modes mid-play takes effect on the shell you are looking at rather
+   * than only on the next one.
+   */
+  setStickiness(value: number): void {
+    this.stickiness = Math.max(0, Math.min(1, value))
+    this.rollCling()
+  }
+
+  get stickinessValue(): number {
+    return this.stickiness
+  }
+
+  /**
+   * Pick at the shell and knock the loose pieces about.
+   *
+   * Two jobs, because to a player they are one gesture — running a finger over
+   * the wreckage. A CRACKED plate under a moving contact is flicked off, which
+   * is the "pick at it with a fingernail" the reference is full of and the only
+   * way a clinging plate ever comes away. A plate already lying on the tray is
+   * woken and shoved, so debris stops being scenery.
+   *
+   * `velocity` is the contact's own, in m/s; below PICK_SPEED nothing happens,
+   * so resting a fingertip on the shell is still a press and not a demolition.
+   */
+  disturb(point: Vector3, radius: number, velocity: Vector3): number {
+    const speed = velocity.length()
+    if (speed < PICK_SPEED) return 0
+    let touched = 0
+    const r2 = radius * radius
+
+    for (let i = 0; i < this.shell.shards.length; i++) {
+      const state = this.shardState[i]
+      if (state === SHARD_INTACT) continue
+
+      // A cracked plate is sampled against the core; a fallen one against wherever
+      // physics last left it.
+      const i3 = i * 3
+      const px = state === SHARD_FALLING ? this.shell.shards[i]!.restPosition.x : this.defPos[i3]!
+      const py = state === SHARD_FALLING ? this.shell.shards[i]!.restPosition.y : this.defPos[i3 + 1]!
+      const pz = state === SHARD_FALLING ? this.shell.shards[i]!.restPosition.z : this.defPos[i3 + 2]!
+      const dx = px - point.x
+      const dy = py - point.y
+      const dz = pz - point.z
+      if (dx * dx + dy * dy + dz * dz > r2) continue
+
+      if (state === SHARD_CRACKED) {
+        // Picked off. Clear cling first or detach() would be undone next frame.
+        this.cling[i] = 0
+        this.detach(i, velocity)
+        touched++
+      } else if (this.debris?.ready) {
+        if (this.debris.nudge(i, velocity, PICK_IMPULSE)) touched++
+        else if (
+          !this.debris.isLive(i) &&
+          this.debris.revive(
+            i,
+            this.shell.shards[i]!.geometry.getAttribute('position').array as Float32Array,
+            this.shell.shards[i]!.restPosition,
+            this.shell.shards[i]!.restQuaternion,
+            _v.copy(velocity).multiplyScalar(PICK_IMPULSE),
+          )
+        ) {
+          touched++
+        }
+      }
+    }
+    return touched
   }
 
   /** Plates that are cracked but still attached — the visible crack network. */
@@ -542,7 +670,7 @@ export class ShellSim {
     return n
   }
 
-  private detach(i: number): void {
+  private detach(i: number, thrown?: Vector3): void {
     this.shardState[i] = SHARD_FALLING
     const shard = this.shell.shards[i]!
     const i3 = i * 3
@@ -567,7 +695,12 @@ export class ShellSim {
         hull: shard.geometry.getAttribute('position').array as Float32Array,
         position: _p.clone(),
         quaternion: _q.clone(),
-        velocity: _n.clone().multiplyScalar(pop),
+        // A plate that let go on its own just pops off along its normal; one
+        // that was picked off carries the finger's motion, so flicking at the
+        // shell sends the piece where you flicked it.
+        velocity: thrown
+          ? _n.clone().multiplyScalar(pop).addScaledVector(thrown, PICK_IMPULSE)
+          : _n.clone().multiplyScalar(pop),
         angular: new Vector3(
           (Math.random() - 0.5) * 8,
           (Math.random() - 0.5) * 8,
@@ -587,6 +720,12 @@ export class ShellSim {
   private updateFrames(): void {
     for (let i = 0; i < this.shell.shards.length; i++) {
       if (this.shardState[i] === SHARD_FALLING) {
+        if (this.debris?.isLost(i)) {
+          // Swept off the tray. A zero matrix collapses the instance to a point
+          // rather than leaving it to be drawn wherever it fell to.
+          this.frames.fill(0, i * 16, i * 16 + 16)
+          continue
+        }
         if (!this.debris?.isLive(i)) {
           const s = this.shell.shards[i]!
           _m.compose(s.restPosition, s.restQuaternion, _one).toArray(this.frames, i * 16)
@@ -646,3 +785,5 @@ const _t2 = new Vector3()
 const _q = new Quaternion()
 const _m = new Matrix4()
 const _one = new Vector3(1, 1, 1)
+const _v = new Vector3()
+const _v2 = new Vector3()

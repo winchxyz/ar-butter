@@ -127,6 +127,13 @@ window.addEventListener('keydown', (e) => {
     audio.setMuted(muted)
   } else if (key === 'f' && tracker) {
     mode = mode === 'camera' ? 'mouse' : 'camera'
+  } else if (key === 's') {
+    // Cycle how much of the shell clings instead of dropping. The coating's own
+    // `adhesion` is the default; this overrides it so the same stick can be
+    // played either way without a rebuild.
+    stickIndex = (stickIndex + 1) % STICKINESS.length
+    const s = STICKINESS[stickIndex]!
+    sim.setStickiness(s < 0 ? coating.adhesion : s)
   } else if (key >= '1' && key <= '5') {
     const next = COATINGS[Number(key) - 1]
     if (next) rebuild(next)
@@ -134,6 +141,14 @@ window.addEventListener('keydown', (e) => {
 })
 
 // --- loop ------------------------------------------------------------------
+
+/**
+ * Cling presets cycled by `S`: everything drops, most drops, half stays, the
+ * shell only comes off when you pick at it. -1 means "whatever the coating's
+ * own adhesion says", which is the default and differs per material.
+ */
+const STICKINESS = [-1, 0, 0.5, 0.85, 1] as const
+let stickIndex = 0
 
 let last = performance.now()
 /** Unspent real time owed to the fixed-step physics. */
@@ -251,6 +266,51 @@ function currentContacts(): SphereContact[] {
 
 const _dir = new Vector3()
 
+/**
+ * Run every contact past the loose wax, so the same gesture that presses the
+ * shell also picks at cracked plates and shoves fallen ones about.
+ *
+ * The contact's own velocity is what distinguishes a press from a pick, so it is
+ * tracked here rather than inside the sim: `currentContacts` rebuilds the array
+ * every substep and the spheres carry no identity between frames, so nearest-
+ * neighbour matching against last frame's positions is the honest way to get a
+ * velocity out of them. Good enough — a fingertip does not teleport between two
+ * spheres 8 ms apart.
+ */
+const _lastContacts: Array<{ x: number; y: number; z: number }> = []
+const _cp = new Vector3()
+const _cv = new Vector3()
+
+function disturbDebris(contacts: readonly SphereContact[], dt: number): void {
+  if (dt <= 0) return
+  for (const c of contacts) {
+    if (c.strength <= 0) continue
+    let best = -1
+    let bestD = Infinity
+    for (let i = 0; i < _lastContacts.length; i++) {
+      const p = _lastContacts[i]!
+      const d = (p.x - c.x) ** 2 + (p.y - c.y) ** 2 + (p.z - c.z) ** 2
+      if (d < bestD) {
+        bestD = d
+        best = i
+      }
+    }
+    // Only if it plausibly IS the same fingertip: 30 mm between frames is
+    // already an implausible hand speed, and beyond that this is a new contact
+    // whose velocity we do not know.
+    if (best >= 0 && bestD < 0.03 * 0.03) {
+      const p = _lastContacts[best]!
+      _cv.set(c.x - p.x, c.y - p.y, c.z - p.z).multiplyScalar(1 / dt)
+      _cp.set(c.x, c.y, c.z)
+      // A little wider than the sphere: picking at a plate means brushing past
+      // its edge, not centring on it.
+      sim.disturb(_cp, c.radius * 1.6, _cv)
+    }
+  }
+  _lastContacts.length = 0
+  for (const c of contacts) _lastContacts.push({ x: c.x, y: c.y, z: c.z })
+}
+
 function frame(now: number): void {
   const dtMs = now - last
   last = now
@@ -276,7 +336,9 @@ function frame(now: number): void {
   const events: FractureEvent[] = []
   let steps = 0
   while (accumulator >= PHYSICS_DT && steps < MAX_CATCHUP_STEPS) {
-    core.step(PHYSICS_DT, currentContacts())
+    const contacts = currentContacts()
+    core.step(PHYSICS_DT, contacts)
+    disturbDebris(contacts, PHYSICS_DT)
     for (const e of sim.step(PHYSICS_DT)) events.push(e)
     accumulator -= PHYSICS_DT
     steps++
@@ -322,6 +384,7 @@ function frame(now: number): void {
     `${fps.toFixed(0)} fps · sim ${simMs.toFixed(2)} ms · ${inputLabel}\n` +
     `${shell.shards.length} plates · ${sim.openBondCount} cracks · ` +
     `${sim.crackedCount} cracked-attached · ${sim.fallenCount} fallen · ` +
+    `cling ${(sim.stickinessValue * 100).toFixed(0)}% · ` +
     `squash ${(core.deformationRms * 1000).toFixed(2)} mm · ` +
     `${coating.label}${muted ? ' · muted' : ''}`
 

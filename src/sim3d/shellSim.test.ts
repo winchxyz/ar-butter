@@ -332,6 +332,10 @@ describe('ShellSim fatigue — working at one spot', () => {
       isLive: () => live,
       spawn: () => true,
       reset: () => {},
+      syncObstacle: () => {},
+      nudge: () => live,
+      revive: () => false,
+      isLost: () => false,
       step: (
         _dt: number,
         write: (shardIndex: number, p: Vector3, q: Quaternion) => void,
@@ -372,6 +376,59 @@ describe('ShellSim fatigue — working at one spot', () => {
     live = false
     idle(core, sim, 1)
     for (const i of fallen) expect(sim.frames[i * 16 + 13]).toBeCloseTo(landedY, 6)
+  })
+
+  it('holds the whole shell on when it is fully sticky, and still cracks', () => {
+    // The reference footage is mostly a shell that has crazed all over and is
+    // still sitting there. Cling must change ONLY whether a plate drops, never
+    // whether it cracks — otherwise "sticky" would quietly mean "unbreakable".
+    const { core, sim } = buildFalling()
+    sim.setStickiness(1)
+    for (let i = 0; i < 4; i++) poke(core, sim, 0.5, 0.02, 7)
+    idle(core, sim, 3)
+
+    expect(sim.fallenCount).toBe(0)
+    expect(sim.openBondCount).toBeGreaterThan(10)
+    expect(sim.crackedCount).toBeGreaterThan(5)
+  })
+
+  it('drops plates freely when nothing clings', () => {
+    const { core, sim } = buildFalling()
+    sim.setStickiness(0)
+    for (let i = 0; i < 4; i++) poke(core, sim, 0.5, 0.02, 7)
+    idle(core, sim, 3)
+    expect(sim.fallenCount).toBeGreaterThan(0)
+  })
+
+  it('lets a moving contact pick a clinging plate off', () => {
+    // The only way a fully-clinging shell ever comes apart, and the gesture the
+    // reference shows: work a fingernail under an edge until it lifts.
+    const { core, sim } = buildFalling()
+    sim.setStickiness(1)
+    for (let i = 0; i < 3; i++) poke(core, sim, 0.5, 0.02, 7)
+    idle(core, sim, 2)
+    expect(sim.fallenCount).toBe(0)
+
+    // Drag across the cracked patch. A press alone must not do this, so the
+    // velocity is what makes it a pick.
+    const p = surfacePoint(0.5, 0.02, DEFAULT_STICK, new Vector3())
+    p.add(core.centroid(new Vector3()))
+    const picked = sim.disturb(p, 0.02, new Vector3(0.4, 0, 0))
+    expect(picked).toBeGreaterThan(0)
+    expect(sim.fallenCount).toBeGreaterThan(0)
+  })
+
+  it('ignores a contact that is barely moving', () => {
+    // Resting a fingertip on cracked wax is a press, not a demolition.
+    const { core, sim } = buildFalling()
+    sim.setStickiness(1)
+    for (let i = 0; i < 3; i++) poke(core, sim, 0.5, 0.02, 7)
+    idle(core, sim, 2)
+
+    const p = surfacePoint(0.5, 0.02, DEFAULT_STICK, new Vector3())
+    p.add(core.centroid(new Vector3()))
+    expect(sim.disturb(p, 0.02, new Vector3(0.01, 0, 0))).toBe(0)
+    expect(sim.fallenCount).toBe(0)
   })
 
   it('counts plates that actually left separately from cracked ones', () => {
