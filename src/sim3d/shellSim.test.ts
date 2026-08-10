@@ -1,7 +1,7 @@
 import { Quaternion, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { BUTTER_SQUISHY, HARD_WAX, SOFT_WAX } from '../materials/presets'
-import { CoreLattice, DEFAULT_CORE, PHYSICS_DT } from './core'
+import { BUTTER_PLASTIC, BUTTER_SQUISHY, HARD_WAX, SOFT_WAX } from '../materials/presets'
+import { CoreLattice, DEFAULT_CORE, FLOATING_CORE, PHYSICS_DT } from './core'
 import type { Debris } from './debris'
 import { Shell } from './shell'
 import { SHARD_CRACKED, SHARD_FALLING, SHARD_INTACT, ShellSim } from './shellSim'
@@ -243,6 +243,52 @@ describe('ShellSim fatigue — working at one spot', () => {
       if (r > worst) worst = r
     }
     expect(worst).toBeLessThan(0.15)
+  })
+
+  it('cannot lose the whole coating in a blink', () => {
+    // Pacing, and it is not cosmetic. Traced on the SHIPPED configuration —
+    // plastic butter, floating — under a sustained fingertip: open bonds went
+    // from single digits at 0.20 s to about 430 of 444 by 0.50 s. The entire
+    // coating gone in three tenths of a second, with the object barely moved.
+    // There is no crackle to hear in that, only a disappearance, and it was
+    // most of the "it all breaks immediately" report.
+    //
+    // The cascade is structural rather than a tuning slip: TIP_RELIEF weakens
+    // every bond beside an open one, and opening a bond relieves nothing,
+    // because the plates are driven by the core underneath and the core keeps
+    // pushing. Positive feedback with no brake. MAX_OPEN_PER_STEP is the brake.
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+    const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150 })
+    const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+    sim.settle()
+    for (let f = 0; f < 240; f++) {
+      core.step(PHYSICS_DT, [])
+      sim.step(PHYSICS_DT)
+    }
+    sim.rebaseline()
+
+    const c = core.centroid(new Vector3())
+    const contact = [
+      {
+        x: c.x,
+        y: c.y + DEFAULT_STICK.halfHeight + 0.011 - 0.002,
+        z: c.z,
+        radius: 0.011,
+        strength: 1,
+      },
+    ]
+    let atHalfSecond = 0
+    for (let f = 0; f < Math.round(2 / PHYSICS_DT); f++) {
+      core.step(PHYSICS_DT, contact)
+      sim.step(PHYSICS_DT)
+      if (f === Math.round(0.5 / PHYSICS_DT)) atHalfSecond = sim.openBondCount
+    }
+    // Half a second of pressing may craze a good part of it, but not
+    // essentially all of it: measured 138 of 444 here, against 430 before.
+    expect(atHalfSecond).toBeLessThan(260)
+    // And it must still be fully destructible if you keep going, or the budget
+    // has quietly turned into armour.
+    expect(sim.openBondCount).toBeGreaterThan(300)
   })
 
   it('leaves a ductile coating alone', () => {
@@ -660,4 +706,5 @@ describe('ShellSim crack states — the M4 gate', () => {
     // One event per bond that opened, not one per frame per damaged region.
     expect(events).toBe(sim.openBondCount)
   })
+
 })

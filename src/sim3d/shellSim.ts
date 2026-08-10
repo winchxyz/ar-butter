@@ -37,6 +37,24 @@ import type { Shell } from './shell'
 import { surfacePoint, type StickShape } from './stickGeometry'
 
 const MAX_OPEN_PER_EVENT = 24
+/**
+ * Bonds that may open in ONE physics step, across every event.
+ *
+ * MAX_OPEN_PER_EVENT alone is not a pace: one seed fires per step, so 24 per
+ * event is 2880 a second, and the shell has 444 bonds. Traced under a sustained
+ * fingertip, the count went from single digits at 0.20 s to about 430 by 0.50 s
+ * — the entire coating gone in three tenths of a second, with the object barely
+ * moved. That is not a crack, it is a disappearance, and it is most of "оно
+ * сразу ломается все".
+ *
+ * The cascade is structural rather than a tuning slip: TIP_RELIEF weakens every
+ * bond beside an open one, and opening a bond relieves nothing, because the
+ * plates are driven by the core underneath and the core keeps pushing. Positive
+ * feedback with no brake. A budget is the brake, and it buys the thing the toy
+ * is actually for: at 3 per step the same 430 bonds take about 1.2 s, long
+ * enough to hear each one.
+ */
+const MAX_OPEN_PER_STEP = 3
 /** Stress concentration at a crack tip: a bond beside a crack fails earlier. */
 const TIP_RELIEF = 0.55
 
@@ -357,6 +375,7 @@ export class ShellSim {
     // core.step and before sim.step — so clearing on entry silently discarded
     // every pick sound before anyone could hear it. The contract is "everything
     // that has happened since the last step", and the drain is at the end.
+    this.openBudget = MAX_OPEN_PER_STEP
     this.sampleAll()
     // Fatigue accrues only while something is actually pressing. This is the
     // primary guard and it is exact rather than a margin: with no contact the
@@ -487,6 +506,9 @@ export class ShellSim {
     if (seed >= 0) this.fractureFrom(seed)
   }
 
+  /** Bonds still allowed to open this step. Refilled by step(). */
+  private openBudget = MAX_OPEN_PER_STEP
+
   /**
    * Let the rest baseline follow the object's actual resting shape.
    *
@@ -525,7 +547,7 @@ export class ShellSim {
     const queue: number[] = [seed]
     let opened = 0
 
-    while (queue.length && opened < MAX_OPEN_PER_EVENT) {
+    while (queue.length && opened < MAX_OPEN_PER_EVENT && this.openBudget > 0) {
       const b = queue.shift()!
       if (shell.bondOpen[b]) continue
 
@@ -540,6 +562,7 @@ export class ShellSim {
 
       shell.bondOpen[b] = 1
       opened++
+      this.openBudget--
 
       this.events.push({
         position: new Vector3(
