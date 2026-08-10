@@ -688,6 +688,11 @@ function frame(now: number): void {
     core.motion,
     // Half-width of the play area, so an event at the far end pans fully.
     0.09,
+    // The anticipation tell: how close the worst intact bond is to going, and
+    // how many are working. Cracks then land on top of a rising tension rather
+    // than out of silence.
+    sim.peakLoad,
+    sim.strainedCount,
   )
 
   // No turntable spin. The idle drift was the most obviously scripted thing in

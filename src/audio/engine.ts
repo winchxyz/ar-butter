@@ -63,6 +63,26 @@ const TUNING = {
 
   /** How much simulated motion counts as "full" squelch. */
   motionFullScale: 0.85,
+  /** Load below which the coating is merely held, and must be silent. */
+  creakKnee: 0.45,
+  /**
+   * Load at which the creak is as loud and bright as it gets.
+   *
+   * Three, not one, and the difference is the whole tell. A bond at load 1 is at
+   * its threshold, so it is tempting to call that full scale — but peak load is
+   * the WORST bond in the shell, and in a real caliper squeeze it runs far past
+   * that while bonds break in bursts. Measured through the shipped mapper as the
+   * gap closes: 4.81, then 3.02, then 1.46. Against a full scale of 1 the entire
+   * squeeze pinned at maximum and the tell was a switch rather than a rise.
+   */
+  creakFullLoad: 3,
+  /**
+   * Strained bonds at which the creak is as broad as it gets. Measured on the
+   * same squeeze: 98, 76, 46. Twenty-four saturated before a hand had closed.
+   */
+  creakFullBonds: 80,
+  /** Creak level at full load. Quiet: it is a bed, not an event. */
+  creakGain: 0.055,
   squelchGain: 0.30,
   bedGain: 0.22,
 
@@ -169,6 +189,9 @@ export class AsmrAudio {
   private crackleFilter: BiquadFilterNode | null = null
   private squelchBedGain: GainNode | null = null
   private squelchFilter: BiquadFilterNode | null = null
+  private strainBedGain: GainNode | null = null
+  private strainFilter: BiquadFilterNode | null = null
+  private strainLevel = 0
 
   private bedLevel = 0
   private squelchLevel = 0
@@ -397,6 +420,31 @@ export class AsmrAudio {
     this.haas(ctx, squelchGain, master)
     this.squelchBedGain = squelchGain
     this.squelchFilter = squelchFilter
+
+    // Strain bed: the coating creaking under load, before anything breaks.
+    //
+    // This is the anticipation tell, and it is a MEASUREMENT rather than a
+    // prediction, which is why it exists at all — an earlier attempt to forecast
+    // a crack 750-1500 ms ahead failed on the simple ground that Weibull-
+    // scattered fracture is not knowable that far out. The shell already reports
+    // how loaded its worst intact bond is, every step, and wax under load really
+    // does creak before it snaps. Sonifying the state costs nothing and lands
+    // every crack on top of a rising tension instead of out of silence.
+    //
+    // Narrow and high, unlike the squelch: creak is a resonant, almost tonal
+    // sound, and the Q is what stops it reading as hiss.
+    const strainSrc = this.makeLoopSource(ctx)
+    const strainFilter = ctx.createBiquadFilter()
+    strainFilter.type = 'bandpass'
+    strainFilter.frequency.value = 900
+    strainFilter.Q.value = 9
+    const strainGain = ctx.createGain()
+    strainGain.gain.value = 0
+    strainSrc.connect(strainFilter)
+    strainFilter.connect(strainGain)
+    this.haas(ctx, strainGain, master)
+    this.strainBedGain = strainGain
+    this.strainFilter = strainFilter
   }
 
   /**
@@ -404,7 +452,13 @@ export class AsmrAudio {
    * @param motion  ButterSim.motion — mean particle speed
    * @param aspect  world half-width, used to pan events across the stereo field
    */
-  update(events: readonly FractureEvent[], motion: number, aspect: number): void {
+  update(
+    events: readonly FractureEvent[],
+    motion: number,
+    aspect: number,
+    load = 0,
+    strained = 0,
+  ): void {
     const ctx = this.ctx
     const master = this.master
     if (!ctx || !master || ctx.state !== 'running') return
@@ -424,7 +478,31 @@ export class AsmrAudio {
     }
 
     const overflow = Math.max(0, events.length - voiced)
-    this.updateBeds(ctx, overflow, motion)
+    this.updateBeds(ctx, overflow, motion, load, strained)
+  }
+
+  /**
+   * Load to creak level and pitch, as a pure function so it can be measured
+   * without an audio graph.
+   *
+   * The knee matters more than the shape. Below it the shell is merely being
+   * held and must be silent, or the toy hisses whenever a hand is anywhere near
+   * it; above it every extra bit of load is audible, because that band is the
+   * whole tell. Measured on a real squeeze, an untouched shell sits at exactly
+   * 0.00 and a working one at 0.82-1.03, so the knee goes at 0.45 — clear of
+   * rest, well below anything that is actually straining.
+   */
+  static creak(load: number, strained: number): { gain: number; hz: number } {
+    const t = clamp01(
+      (load - TUNING.creakKnee) / (TUNING.creakFullLoad - TUNING.creakKnee),
+    )
+    // Squared, so the creak stays discreet through the middle of a squeeze and
+    // only asserts itself near the break.
+    const breadth = clamp01(strained / TUNING.creakFullBonds)
+    return {
+      gain: t * t * (0.45 + 0.55 * breadth) * TUNING.creakGain,
+      hz: 620 + t * 900,
+    }
   }
 
   private playFracture(
@@ -526,7 +604,13 @@ export class AsmrAudio {
     }
   }
 
-  private updateBeds(ctx: AudioContext, overflow: number, motion: number): void {
+  private updateBeds(
+    ctx: AudioContext,
+    overflow: number,
+    motion: number,
+    load = 0,
+    strained = 0,
+  ): void {
     const now = ctx.currentTime
 
     const bedTarget = clamp01(overflow / 10) * TUNING.bedGain
@@ -542,6 +626,14 @@ export class AsmrAudio {
     this.squelchLevel = squelchTarget
     this.squelchBedGain?.gain.setTargetAtTime(squelchTarget, now, squelchTau)
     this.squelchFilter?.frequency.setTargetAtTime(180 + m * 520, now, 0.05)
+
+    const creak = AsmrAudio.creak(load, strained)
+    // Rises with the squeeze and falls away slowly, like the material relaxing:
+    // the same asymmetry the crackle bed uses, for the same reason.
+    const creakTau = creak.gain > this.strainLevel ? TUNING.bedAttack : TUNING.bedRelease
+    this.strainLevel = creak.gain
+    this.strainBedGain?.gain.setTargetAtTime(creak.gain, now, creakTau)
+    this.strainFilter?.frequency.setTargetAtTime(creak.hz, now, 0.08)
   }
 
   /**

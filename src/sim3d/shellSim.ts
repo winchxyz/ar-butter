@@ -36,6 +36,8 @@ import type { Debris } from './debris'
 import type { Shell } from './shell'
 import { surfacePoint, type StickShape } from './stickGeometry'
 
+/** Load above which a bond counts as audibly working. */
+const STRAINED_AT = 0.5
 const MAX_OPEN_PER_EVENT = 24
 /**
  * Bonds that may open in ONE physics step, across every event.
@@ -473,6 +475,8 @@ export class ShellSim {
     const rate = (dt * this.brittle) / (1 - this.fatigueFloor) / FATIGUE_TIME
     let seed = -1
     let worst = 0
+    let peak = 0
+    let strained = 0
     for (let b = 0; b < shell.bondA.length; b++) {
       if (shell.bondOpen[b]) continue
       const a = shell.bondA[b]!
@@ -496,6 +500,8 @@ export class ShellSim {
         )
       }
       if (load > this.bondPeak[b]!) this.bondPeak[b] = load
+      if (load > peak) peak = load
+      if (load > STRAINED_AT) strained++
 
       const excess = strain - this.threshOf(b)
       if (excess > worst) {
@@ -503,7 +509,33 @@ export class ShellSim {
         seed = b
       }
     }
+    this._peakLoad = peak
+    this._strainedCount = strained
     if (seed >= 0) this.fractureFrom(seed)
+  }
+
+  private _peakLoad = 0
+  private _strainedCount = 0
+
+  /**
+   * How close the most-loaded intact bond is to going, as a fraction of its
+   * threshold. 1 means it is about to break.
+   *
+   * This is the anticipation tell, and it is a measurement rather than a
+   * prediction — which is why it works where prediction did not. An earlier
+   * attempt tried to forecast a crack 750-1500 ms ahead and could not: the
+   * events are Weibull-scattered and genuinely not knowable that far out. But
+   * the SHELL ALREADY KNOWS how loaded it is, every step, and wax under load
+   * really does creak before it snaps. Sonifying the state costs nothing and
+   * lands the cracks on top of a rising tension instead of out of silence.
+   */
+  get peakLoad(): number {
+    return this._peakLoad
+  }
+
+  /** How many intact bonds are carrying real load. Sets how broad the creak is. */
+  get strainedCount(): number {
+    return this._strainedCount
   }
 
   /** Bonds still allowed to open this step. Refilled by step(). */

@@ -245,6 +245,54 @@ describe('ShellSim fatigue — working at one spot', () => {
     expect(worst).toBeLessThan(0.15)
   })
 
+  it('reports how loaded it is, so the sound can lead the crack', () => {
+    // The anticipation tell. Forecasting a crack 750-1500 ms ahead was tried and
+    // does not work — Weibull-scattered fracture is not knowable that far out —
+    // but the shell already KNOWS how loaded it is, and wax under load creaks
+    // before it snaps. Sonifying that state is a measurement, not a prophecy.
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+    const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150 })
+    const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+    sim.settle()
+    for (let f = 0; f < 240; f++) {
+      core.step(PHYSICS_DT, [])
+      sim.step(PHYSICS_DT)
+    }
+    sim.rebaseline()
+
+    // Untouched and settled it must be INAUDIBLE, which is a lower bar than
+    // exactly zero and the honest one: measured, a settled shell carries
+    // 8.3e-6 of residual load, five orders below the creak's 0.45 knee. What
+    // must never happen is a toy that hisses while nobody is touching it.
+    expect(sim.peakLoad).toBeLessThan(0.01)
+    expect(sim.strainedCount).toBe(0)
+
+    const c = core.centroid(new Vector3())
+    const h = DEFAULT_STICK.halfHeight
+    const R = 0.011
+    const squeeze = [
+      { x: c.x, y: c.y + h + R - 0.008, z: c.z, radius: R, strength: 1, balanced: true },
+      { x: c.x, y: c.y - h - R + 0.008, z: c.z, radius: R, strength: 1, balanced: true },
+    ]
+    for (let f = 0; f < Math.round(1 / PHYSICS_DT); f++) {
+      core.step(PHYSICS_DT, squeeze)
+      sim.step(PHYSICS_DT)
+    }
+    // Working: measured 0.82-1.03 with 9-25 bonds carrying load.
+    const workingLoad = sim.peakLoad
+    const workingBonds = sim.strainedCount
+    expect(workingLoad).toBeGreaterThan(0.6)
+    expect(workingBonds).toBeGreaterThan(4)
+
+    // And it has to fall away once the hand comes off, or the creak never stops.
+    for (let f = 0; f < Math.round(1 / PHYSICS_DT); f++) {
+      core.step(PHYSICS_DT, [])
+      sim.step(PHYSICS_DT)
+    }
+    expect(sim.peakLoad).toBeLessThan(workingLoad)
+    expect(sim.strainedCount).toBeLessThan(workingBonds)
+  })
+
   it('cannot lose the whole coating in a blink', () => {
     // Pacing, and it is not cosmetic. Traced on the SHIPPED configuration —
     // plastic butter, floating — under a sustained fingertip: open bonds went
