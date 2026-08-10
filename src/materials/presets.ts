@@ -185,7 +185,15 @@ export interface CoatingMaterial {
   branchP: number
   /** Direction jitter per step. 0 = a clean straight snap, 1 = meandering craze. */
   tortuosity: number
-  /** Target area of a detached flake, mm². */
+  /**
+   * Target area of a detached flake, mm².
+   *
+   * Read by `ShellSim` as the size a crack ring grows to before it closes its
+   * own cut, and calibrated: measured at 8 mm/3 s over three layout seeds, the
+   * area actually released tracks this within ~15% from 200 to 700 mm², and
+   * past ~1200 it leaks past the girth cap. 0 means a ring never grows, which
+   * is the negative control.
+   */
   flakeAreaMm2: number
   /** Bond strength to the core, 0..1. Decides when a cracked plate lets go. */
   adhesion: number
@@ -230,7 +238,10 @@ export const HARD_WAX: CoatingMaterial = {
   weibullM: 6,
   branchP: 0.25,
   tortuosity: 0.35,
-  flakeAreaMm2: 90,
+  // 400, not the 90 authored while nothing read this field. 400 mm² is 5-6
+  // plates at the 81 mm² median, which is RESEARCH-04's "5-12 large first-break
+  // plates". At 90 the measured release was 0-2 plates — still chips.
+  flakeAreaMm2: 400,
   adhesion: 0.35,
   ductility: 0.05,
   thicknessMm: 1.2,

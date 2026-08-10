@@ -4,9 +4,9 @@
  * The causal chain, which is the entire point of the rewrite:
  *
  *   contact -> CORE LATTICE deforms -> rigid plates riding it move apart and
- *   tilt -> bond strain crosses a Weibull threshold -> the crack floods the bond
- *   graph in one frame -> union-find finds a component cut free -> it becomes a
- *   rigid body and falls
+ *   tilt -> bond strain crosses a Weibull threshold -> a RING grows to the size
+ *   the coating asks for and cuts its own boundary -> union-find finds the
+ *   component cut free -> it becomes a rigid body and falls
  *
  * Nothing here is a texture. A "crack" is two plates that are no longer bonded
  * and have physically moved apart; what shows between them is the core.
@@ -38,45 +38,59 @@ import { surfacePoint, type StickShape } from './stickGeometry'
 
 /** Load above which a bond counts as audibly working. */
 const STRAINED_AT = 0.5
-const MAX_OPEN_PER_EVENT = 24
 /**
- * Bonds that may open in ONE physics step, across every event.
+ * Bonds that may open in ONE physics step, across every ring.
  *
- * MAX_OPEN_PER_EVENT alone is not a pace: one seed fires per step, so 24 per
- * event is 2880 a second, and the shell has 444 bonds. Traced under a sustained
- * fingertip, the count went from single digits at 0.20 s to about 430 by 0.50 s
- * — the entire coating gone in three tenths of a second, with the object barely
- * moved. That is not a crack, it is a disappearance, and it is most of "оно
- * сразу ломается все".
+ * Traced under a sustained fingertip before this existed, the count went from
+ * single digits at 0.20 s to about 430 by 0.50 s — the entire coating gone in
+ * three tenths of a second, with the object barely moved. That is not a crack,
+ * it is a disappearance, and it is most of "оно сразу ломается все".
  *
- * The cascade is structural rather than a tuning slip: TIP_RELIEF weakens every
- * bond beside an open one, and opening a bond relieves nothing, because the
- * plates are driven by the core underneath and the core keeps pushing. Positive
- * feedback with no brake. A budget is the brake, and it buys the thing the toy
- * is actually for: at 3 per step the same 430 bonds take about 1.2 s, long
- * enough to hear each one.
+ * The cascade was structural rather than a tuning slip, and a budget is the
+ * brake. It buys the thing the toy is actually for: at 3 per step the same 430
+ * bonds take about 1.2 s, long enough to hear each one. Re-verified unchanged
+ * under the ring router — it is what paces a sheet's boundary being cut.
  */
 const MAX_OPEN_PER_STEP = 3
-/** Waiting crack tips carried between steps. */
-const MAX_FRONT = 64
 /**
- * Steps a crack may sit unable to advance before a new one may start elsewhere.
- * Twelve is a tenth of a second — long enough for a running crack to cross the
- * unloaded ground between two plates as a squeeze tightens, short enough that
- * working a fresh spot still answers.
+ * Steps a ring may sit unable to cut before a new one may start elsewhere.
+ * Twelve is a tenth of a second — long enough for a stalled cut to resume as a
+ * squeeze tightens, short enough that working a fresh spot still answers.
+ * Re-verified unchanged under the ring router.
  */
 const FRONT_PATIENCE = 12
 /**
- * Tips a single opened bond may add to the front.
+ * Rings cutting at once: one per contact of a two-fingered squeeze.
  *
- * The front used to be one tip wide while a median of FIVE candidates at that
- * junction were already past their own threshold. A one-tip front traces a
- * path; it cannot come back on itself, and a crack that never closes on itself
- * can never free a sheet.
+ * A running ring keeps right of way — a second only starts once every live one
+ * has arrested — so this is headroom rather than a parallelism budget.
  */
-const MAX_TIPS_PER_OPEN = 4
-/** Stress concentration at a crack tip: a bond beside a crack fails earlier. */
-const TIP_RELIEF = 0.55
+const MAX_RINGS = 2
+/**
+ * Hard ceiling on a ring's plate count, and NOT the runaway brake. Measured at
+ * 12 mm/5 s, seeds 4242/7, with growth otherwise uncapped:
+ *
+ *   girthCap 1.0,  maxPlates 64  ->  62 / 44 plates   <- the whole coat
+ *   girthCap 1.0,  maxPlates 16  ->  30 / 29          <- maxPlates alone does NOT brake it
+ *   girthCap 0.25, maxPlates 16  ->   6 /  2
+ *   girthCap 0.25, maxPlates 64  ->   6 /  2
+ *
+ * GIRTH_CAP is the brake. This is only a bound on the work per step.
+ */
+const MAX_RING_PLATES = 16
+/**
+ * How far around the stick one ring may reach, in turns.
+ *
+ * The stick is a tube, and on a tube a CIRCUMFERENTIAL cut separates while a
+ * longitudinal one does not: a ring that wraps the girth slices the coat into a
+ * band and frees an entire end. That is the runaway, and it is a topological
+ * fact rather than a tuning accident, so the cap is on girth specifically and
+ * not on size (see the sweep on MAX_RING_PLATES above).
+ *
+ * 0.20 tightens 12 mm to 6,8,4,7 at the cost of 6 mm falling to 6,2,2,5 — that
+ * is the lever if 20 plates ever proves too much in the hand.
+ */
+const GIRTH_CAP = 0.30
 
 /**
  * Fatigue: how a bond remembers having been loaded.
@@ -205,13 +219,84 @@ interface ShardBinding {
   alongV: LatticeBinding
 }
 
+/**
+ * A crack that carries the piece it is cutting.
+ *
+ * The whole of the sheet fix is in this shape. A crack used to be a TIP with a
+ * heading, and a tip traces a path: it can arrest anywhere, and a curve that
+ * arrests can never close on itself, so what the router painted was a mesh —
+ * measured, 84 open bonds forming 117 junctions and 40 independent cycles, not
+ * one of which enclosed a region. It perforated plates individually instead of
+ * drawing a line around a group of them.
+ *
+ * Track the REGION instead and the closure comes for free: the front is the
+ * entire boundary of a connected plate set, which is a closed curve by
+ * construction. There is no chirality to supply and no tail to find. The plate
+ * graph was never the constraint — hand-opening exactly the 14 boundary bonds
+ * of a real 6-plate blob detaches all six, and the boundary-to-internal ratio
+ * improves as the piece grows.
+ */
+interface Ring {
+  /** Plates the ring is cutting free. */
+  inside: number[]
+  /** Membership test for `inside`, which is scanned per bond per step. */
+  mark: Set<number>
+  areaMm2: number
+  /** Bonds with EXACTLY ONE endpoint inside — the closed curve itself. */
+  boundary: number[]
+  /** Steps since this ring last opened anything. */
+  idle: number
+  /** v of the plate the ring nucleated on; the girth extent is measured from it. */
+  anchorV: number
+  /** Extent in v reached either side of the anchor, in turns. */
+  vMin: number
+  vMax: number
+}
+
+/**
+ * The share of a part-cut ring's boundary load still carried by its survivors.
+ *
+ * This is the invention, and it is a statics identity rather than a knob: cut
+ * `open` of a ring's `total` boundary bonds and the ones still closed carry the
+ * load the whole ring used to carry, so each of them is effectively `1/share`
+ * times as loaded as the nominal field says. Testing against `thresh * share`
+ * is that, rearranged.
+ *
+ * It is what carries a cut across the quarter-of-threshold ground the old tip
+ * died on, and it needs no gain and no floor — hence the pure unit test that
+ * pins it at 1, 0.5 and 0.05.
+ */
+export function share(open: number, total: number): number {
+  return total > 0 ? 1 - open / total : 0
+}
+
+/** Signed circumferential offset in turns, folded to [-0.5, 0.5). */
+function wrapTurns(dv: number): number {
+  return dv - Math.round(dv)
+}
+
 export class ShellSim {
   readonly frames: Float32Array
   readonly shardState: Uint8Array
-  /** How far off straight a crack may run, 0 = perfectly straight. */
-  private readonly tortuosity: number
-  /** Chance per opened bond that the crack splits in two. */
-  private readonly branchP: number
+  /**
+   * Area a ring grows toward before it starts closing its own cut, mm².
+   *
+   * `flakeAreaMm2` has been authored in every coating since the material system
+   * landed and was read by NOTHING until this. It is a real, calibrated,
+   * monotone knob — measured at 8 mm/3 s over seeds 4242/7/99, plates released
+   * and area released:
+   *
+   *   target 100  ->  0 /  4 /  2      0 /  266 /  206 mm²
+   *   target 200  ->  3 /  7 /  3    271 /  427 /  226
+   *   target 400  ->  6 /  8 /  6    444 /  472 /  461   <- tracks within ~15%
+   *   target 700  -> 10 / 13 / 10    715 /  791 /  827   <- still tracks
+   *   target 1200 -> 17 / 38 / 15   1279 / 3171 / 1220   <- leaks past the girth cap
+   *
+   * The other presets differentiate for free: CHOCOLATE 500 throws slabs,
+   * SUGAR_GLASS 12 and NAIL_POLISH 14 give sub-plate chips, SOFT_WAX 0 never
+   * grows a ring at all, which is what that negative control is for.
+   */
+  private readonly flakeTargetMm2: number
   private readonly parent: Int32Array
   private readonly bindings: ShardBinding[] = []
 
@@ -248,6 +333,20 @@ export class ShellSim {
   /** Load ratio below which fatigue is exactly zero, not merely slow. */
   private readonly fatigueFloor: number
 
+  /**
+   * Plates that are FALLING, or cut free of the main coat but still clinging.
+   *
+   * Recomputed at the top of every step, before seed selection, and it is what
+   * stops a severed-but-clinging piece owning the sim forever: its interior
+   * bonds stay closed and hot and would otherwise win seed selection on every
+   * step for the rest of the session.
+   */
+  private readonly freed: Uint8Array
+  /** Component sizes, reused by markFreed so a step allocates nothing. */
+  private readonly compSize: Int32Array
+  /** Live cuts. Each carries the piece it is freeing. */
+  private rings: Ring[] = []
+
   readonly events: FractureEvent[] = []
   /** Reused every frame; one entry per live piece of the core. */
   private readonly boxPool: Array<{ centre: Vector3; half: Vector3 }> = []
@@ -268,10 +367,11 @@ export class ShellSim {
     this.defNrm = new Float32Array(n * 3)
     this.bondDamage = new Float32Array(shell.bondA.length)
     this.bondPeak = new Float32Array(shell.bondA.length)
+    this.freed = new Uint8Array(n)
+    this.compSize = new Int32Array(n)
 
     const ductility = Math.max(0, Math.min(1, coating.ductility))
-    this.tortuosity = coating.tortuosity
-    this.branchP = coating.branchP
+    this.flakeTargetMm2 = Math.max(0, coating.flakeAreaMm2)
     this.brittle = 1 - ductility
     this.fatigueFloor = FATIGUE_FLOOR + FATIGUE_FLOOR_DUCTILE * ductility
 
@@ -311,8 +411,8 @@ export class ShellSim {
     this.bondDamage.fill(0)
     this.bondPeak.fill(0)
     this.rollCling()
-    this.front = []
-    this.frontIdle = 0
+    this.rings = []
+    this.freed.fill(0)
     for (let i = 0; i < this.shell.shards.length; i++) this.parent[i] = i
     this.events.length = 0
     this.debris?.reset()
@@ -516,6 +616,8 @@ export class ShellSim {
   private evaluateBonds(dt: number, pressed: boolean): void {
     const shell = this.shell
     const rate = (dt * this.brittle) / (1 - this.fatigueFloor) / FATIGUE_TIME
+    // BEFORE seed selection: which plates are already cut free. See `freed`.
+    this.markFreed()
     let seed = -1
     let worst = 0
     let peak = 0
@@ -546,6 +648,24 @@ export class ShellSim {
       if (load > peak) peak = load
       if (load > STRAINED_AT) strained++
 
+      // ZOMBIE FALL-THROUGH, and it is not optional.
+      //
+      // The seed is the SINGLE HOTTEST closed bond. Once a piece has been
+      // severed but has not fallen — which is the common case, since release
+      // needs a 1.5 mm gap and a fingertip poke rarely opens one — its interior
+      // bonds stay closed and stay hot, and they win seed selection on every
+      // step from then on. Refusing to nucleate on them just stalls the sim;
+      // skipping them HERE lets selection fall through to the next best.
+      //
+      // Measured, refuse-and-abort against fall-through on the 12-poke rig:
+      //   abort:        open [80,99,99,99,99,99,99,99,99,99,99,99]  final 126
+      //   fall-through: open [80,99,99,100,...,100,102,102]         final 174
+      // The gate below it is a >150 floor, so the difference is pass or fail.
+      //
+      // Note the placement: after fatigue, before selection. A zombie's bonds
+      // are still carrying load and must still remember it.
+      if (this.freed[a] && this.freed[c]) continue
+
       const excess = strain - this.threshOf(b)
       if (excess > worst) {
         worst = excess
@@ -555,40 +675,292 @@ export class ShellSim {
     this._peakLoad = peak
     this._strainedCount = strained
 
-    // CONTINUE a crack that is already running before starting another one.
+    // GROW, then CUT, then decide whether anywhere else may start.
     //
-    // The front used to die with the queue at the end of the step, so every
-    // step began a fresh crack at whatever bond was hottest — and a crack that
-    // never travels more than one step's budget can never encircle anything.
-    // That is what kept pieces down to two plates however straight the running
-    // was made: freeing a region needs a line that closes on itself, and the
-    // stick's circumference is about 22 plates around.
-    // A running crack gets right of way, but not for ever.
-    //
-    // The two demands pull against each other and both are real. Let a stalled
-    // front be replaced immediately and cracks start everywhere at once, which
-    // is what capped pieces at two plates. Never replace it and working a fresh
-    // spot does nothing at all, because one front that has wandered somewhere
-    // unloaded holds the whole shell hostage. So a front that has opened
-    // nothing for FRONT_PATIENCE steps has genuinely arrested, and only then
-    // does a new crack nucleate elsewhere.
-    const advanced = this.front.length ? this.runCrack() : 0
-    if (advanced > 0) this.frontIdle = 0
-    else this.frontIdle++
-    if (
-      seed >= 0 &&
-      !shell.bondOpen[seed] &&
-      (this.front.length === 0 || this.frontIdle >= FRONT_PATIENCE)
-    ) {
-      this.fractureFrom(seed)
-      this.frontIdle = 0
+    // The order is the design. Growing first dilutes `share` — annexing a plate
+    // adds boundary bonds faster than the cut opens them — so a young ring
+    // holds its bar near the full threshold and only collapses it once the
+    // piece has reached the size the coating asks for. Cutting first would
+    // sever the seed plate on its own, and a ring cannot annex across a bond it
+    // has already opened, so it would sterilise its own ground.
+    for (const r of this.rings) {
+      this.growRing(r)
+      r.idle = this.runRing(r) > 0 ? 0 : r.idle + 1
+    }
+
+    // A ring is DONE when nothing on its boundary can still be cut, and
+    // ARRESTED when it has opened nothing for FRONT_PATIENCE steps. A running
+    // ring keeps right of way; an arrested one steps aside for a fresh spot.
+    this.rings = this.rings.filter((r) => this.canCut(r))
+    const arrested = this.rings.every((r) => r.idle >= FRONT_PATIENCE)
+    if (arrested && this.rings.length >= MAX_RINGS) {
+      // Nothing is running and there is no room. Retire the stalest, or working
+      // a fresh spot would never answer again.
+      let stalest = 0
+      for (let i = 1; i < this.rings.length; i++) {
+        if (this.rings[i]!.idle > this.rings[stalest]!.idle) stalest = i
+      }
+      this.rings.splice(stalest, 1)
+    }
+    if (seed >= 0 && !shell.bondOpen[seed] && arrested && this.rings.length < MAX_RINGS) {
+      this.nucleate(seed)
     }
   }
 
-  /** Steps since the front last opened anything. */
-  private frontIdle = 0
-  /** The live crack front, carried between steps. */
-  private front: Array<{ b: number; dx: number; dy: number; dz: number }> = []
+  /**
+   * Mark every plate that is no longer part of the main coat.
+   *
+   * Union-find over the CLOSED bonds; the largest component is what is still on
+   * the butter and everything else has been cut free, whether or not it has
+   * physically let go yet.
+   */
+  private markFreed(): void {
+    const shell = this.shell
+    const n = shell.shards.length
+    for (let i = 0; i < n; i++) this.parent[i] = i
+    for (let b = 0; b < shell.bondA.length; b++) {
+      if (shell.bondOpen[b]) continue
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      if (this.shardState[a] === SHARD_FALLING || this.shardState[c] === SHARD_FALLING) continue
+      this.union(a, c)
+    }
+    const size = this.compSize
+    size.fill(0)
+    for (let i = 0; i < n; i++) {
+      if (this.shardState[i] === SHARD_FALLING) continue
+      size[this.findRoot(i)]!++
+    }
+    let mainRoot = -1
+    let mainSize = -1
+    for (let i = 0; i < n; i++) {
+      if (size[i]! > mainSize) {
+        mainSize = size[i]!
+        mainRoot = i
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      this.freed[i] =
+        this.shardState[i] === SHARD_FALLING || this.findRoot(i) !== mainRoot ? 1 : 0
+    }
+  }
+
+  /** Mean load over a plate's closed bonds — how hot the ground under it is. */
+  private plateLoad(i: number): number {
+    const shell = this.shell
+    let sum = 0
+    let n = 0
+    for (const b of shell.bondsOf(i)) {
+      if (shell.bondOpen[b]) continue
+      sum += this.strainOf(b) / shell.bondThresh[b]!
+      n++
+    }
+    return n > 0 ? sum / n : 0
+  }
+
+  /**
+   * Start a one-plate ring at the hotter end of the hottest bond.
+   *
+   * One plate is a legitimate closed curve — every bond of a single plate has
+   * exactly one endpoint inside it — so the invariant holds from the first
+   * step and `growRing` only ever has to preserve it.
+   */
+  private nucleate(seed: number): void {
+    const shell = this.shell
+    const a = shell.bondA[seed]!
+    const c = shell.bondB[seed]!
+    let pick: number
+    if (this.freed[a] && this.freed[c]) return
+    else if (this.freed[a]) pick = c
+    else if (this.freed[c]) pick = a
+    else pick = this.plateLoad(a) >= this.plateLoad(c) ? a : c
+    if (this.shardState[pick] === SHARD_FALLING) return
+
+    const shard = shell.shards[pick]!
+    this.rings.push({
+      inside: [pick],
+      mark: new Set([pick]),
+      areaMm2: shard.areaMm2,
+      boundary: Array.from(shell.bondsOf(pick)),
+      idle: 0,
+      anchorV: shard.v,
+      vMin: 0,
+      vMax: 0,
+    })
+  }
+
+  /**
+   * Annex at most one plate, toward the area the coating asks for.
+   *
+   * One per step is deliberate: at 120 Hz a five-plate piece assembles in 42 ms,
+   * which is well inside one frame of what the player sees, while leaving the
+   * cut a step-by-step pace to answer the load with.
+   */
+  private growRing(r: Ring): void {
+    if (r.areaMm2 >= this.flakeTargetMm2 || r.inside.length >= MAX_RING_PLATES) return
+    const shell = this.shell
+    let best = -1
+    let bestScore = -Infinity
+    let bestDv = 0
+    const considered = new Set<number>()
+
+    for (const b of r.boundary) {
+      const q = r.mark.has(shell.bondA[b]!) ? shell.bondB[b]! : shell.bondA[b]!
+      if (r.mark.has(q) || considered.has(q)) continue
+      considered.add(q)
+      if (this.freed[q] || this.shardState[q] === SHARD_FALLING) continue
+
+      // THE CUT IS A CURVE, NOT A MESH — and this line is what makes that true
+      // by construction rather than by hoping. Annexing a plate that is already
+      // cut off from the piece would leave an open bond INSIDE the ring, which
+      // is exactly the perforation the old router produced: on HEAD, 43 of its
+      // 84 open bonds sat inside the damage rather than around it.
+      let cutFromPiece = false
+      let inLoad = 0
+      let outLoad = 0
+      let degree = 0
+      for (const nb of shell.bondsOf(q)) {
+        degree++
+        const other = shell.bondA[nb] === q ? shell.bondB[nb]! : shell.bondA[nb]!
+        if (r.mark.has(other)) {
+          if (shell.bondOpen[nb]) {
+            cutFromPiece = true
+            break
+          }
+          inLoad += this.strainOf(nb) / shell.bondThresh[nb]!
+        } else {
+          outLoad += this.strainOf(nb) / shell.bondThresh[nb]!
+        }
+      }
+      if (cutFromPiece || degree === 0) continue
+
+      // Girth cap. See GIRTH_CAP: on a tube this is the difference between a
+      // flake and losing an entire end of the coat.
+      const dv = wrapTurns(shell.shards[q]!.v - r.anchorV)
+      if (Math.max(r.vMax, dv) - Math.min(r.vMin, dv) > GIRTH_CAP) continue
+
+      // Load pulling the plate AWAY from the piece, minus load holding it in.
+      // A plate whose outward bonds are the loaded ones is one the material is
+      // already trying to part from its surroundings.
+      const score = (outLoad - inLoad) / degree
+      if (score > bestScore) {
+        bestScore = score
+        best = q
+        bestDv = dv
+      }
+    }
+    if (best < 0) return
+
+    r.inside.push(best)
+    r.mark.add(best)
+    r.areaMm2 += shell.shards[best]!.areaMm2
+    r.vMin = Math.min(r.vMin, bestDv)
+    r.vMax = Math.max(r.vMax, bestDv)
+
+    // Rebuild the curve. A bond of the annexed plate that led outside cannot
+    // already be on the boundary — it had neither endpoint inside — so this
+    // cannot double-count.
+    const next: number[] = []
+    for (const b of r.boundary) {
+      if (r.mark.has(shell.bondA[b]!) && r.mark.has(shell.bondB[b]!)) continue
+      next.push(b)
+    }
+    for (const b of shell.bondsOf(best)) {
+      if (r.mark.has(shell.bondA[b]!) && r.mark.has(shell.bondB[b]!)) continue
+      next.push(b)
+    }
+    r.boundary = next
+  }
+
+  /**
+   * Cut the ring's own boundary, against the ligament share.
+   *
+   * Every closed boundary bond over `thresh * share` opens, biggest excess
+   * first, until the step's budget runs out. This is the mechanism that
+   * replaces TIP_RELIEF (0.55 on any bond beside an open one, undirected and
+   * therefore just as happy to eat a sheet from the inside): the relief is now
+   * local to a ring's own boundary and is derived, not chosen.
+   */
+  private runRing(r: Ring): number {
+    const shell = this.shell
+    let open = 0
+    for (const b of r.boundary) if (shell.bondOpen[b]) open++
+    const bar = share(open, r.boundary.length)
+
+    const ready: Array<{ b: number; excess: number }> = []
+    for (const b of r.boundary) {
+      if (shell.bondOpen[b]) continue
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      if (this.shardState[a] === SHARD_FALLING || this.shardState[c] === SHARD_FALLING) continue
+      const excess = this.strainOf(b) - this.threshOf(b) * bar
+      if (excess > 0) ready.push({ b, excess })
+    }
+    if (!ready.length) return 0
+    ready.sort((p, q) => q.excess - p.excess)
+
+    let opened = 0
+    for (const cand of ready) {
+      if (this.openBudget <= 0) break
+      this.openBond(cand.b)
+      opened++
+    }
+    return opened
+  }
+
+  /** Is there anything left on this ring's boundary that could still be cut? */
+  private canCut(r: Ring): boolean {
+    const shell = this.shell
+    for (const b of r.boundary) {
+      if (shell.bondOpen[b]) continue
+      if (this.shardState[shell.bondA[b]!] === SHARD_FALLING) continue
+      if (this.shardState[shell.bondB[b]!] === SHARD_FALLING) continue
+      return true
+    }
+    return false
+  }
+
+  /** Open one bond and make the noise for it. */
+  private openBond(b: number): void {
+    const shell = this.shell
+    const a = shell.bondA[b]!
+    shell.bondOpen[b] = 1
+    this.openBudget--
+
+    const strain = this.strainOf(b)
+    const thresh = this.threshOf(b)
+    this.events.push({
+      position: new Vector3(
+        this.defPos[a * 3]!,
+        this.defPos[a * 3 + 1]!,
+        this.defPos[a * 3 + 2]!,
+      ),
+      // Clamped BELOW as well as above. The ligament share lets a bond open at
+      // well under its nominal threshold, and the old expression went negative
+      // — measured minima of 0.161 against a comment claiming a 0.3 floor. The
+      // clamp also buys the audio split for free: a bond that goes because its
+      // neighbours went lands near the floor as a quiet tick, while one that is
+      // genuinely overloaded keeps its energy and snaps.
+      energy: Math.max(0.05, Math.min(1, (strain / thresh - 1) * 0.8 + 0.3)),
+      areaMm2: shell.shards[a]!.areaMm2,
+      kind: 'crack',
+    })
+  }
+
+  /** DEV: the live cuts, for the ring-invariant gates. */
+  get liveRings(): ReadonlyArray<{
+    inside: readonly number[]
+    boundary: readonly number[]
+    areaMm2: number
+    girthTurns: number
+  }> {
+    return this.rings.map((r) => ({
+      inside: r.inside,
+      boundary: r.boundary,
+      areaMm2: r.areaMm2,
+      girthTurns: r.vMax - r.vMin,
+    }))
+  }
 
   private _peakLoad = 0
   private _strainedCount = 0
@@ -647,196 +1019,6 @@ export class ShellSim {
       const theta = Math.acos(Math.max(-1, Math.min(1, dot)))
       shell.bondRestTheta[b] = shell.bondRestTheta[b]! + (theta - shell.bondRestTheta[b]!) * k
     }
-  }
-
-  /** The midpoint between a bond's two plates, in the deformed shell. */
-  private bondMid(b: number, out: Vector3): Vector3 {
-    const a = this.shell.bondA[b]!
-    const c = this.shell.bondB[b]!
-    return out.set(
-      (this.defPos[a * 3]! + this.defPos[c * 3]!) * 0.5,
-      (this.defPos[a * 3 + 1]! + this.defPos[c * 3 + 1]!) * 0.5,
-      (this.defPos[a * 3 + 2]! + this.defPos[c * 3 + 2]!) * 0.5,
-    )
-  }
-
-  /**
-   * Run the crack, to completion, within this frame.
-   *
-   * It used to FLOOD: every bond touching either endpoint plate went into the
-   * queue, so what spread was a strain-gated blob around the contact patch
-   * rather than a line. That is what capped the toy's whole output at single
-   * chips — a blob leaves every plate inside it mutually unbonded, so each one
-   * departs alone, and measured, the largest piece a full squeeze produced was
-   * 2 plates. A sheet needs a crack that RUNS: a line that closes on itself
-   * cuts a region free while the bonds inside it stay shut.
-   *
-   * So the front carries a direction, from one bond midpoint to the next, and
-   * continuations are scored against it. `tortuosity` sets how far the crack may
-   * wander from straight and `branchP` how often it splits — both have been in
-   * every coating preset since the material system landed, and neither has ever
-   * been read by anything.
-   */
-  private fractureFrom(seed: number): void {
-    // APPEND, never replace. Nucleating used to throw the whole front away:
-    // measured, 18 of 21 nucleations in 240 steps wiped a LIVE front and
-    // discarded 35 waiting tips, some still advancing. A new crack somewhere
-    // else is not a reason to forget the one already running.
-    this.front.push({ b: seed, dx: 0, dy: 0, dz: 0 })
-    this.runCrack()
-  }
-
-
-  private runCrack(): number {
-    const shell = this.shell
-    const queue = this.front
-    // Tips that are not loaded enough to advance RIGHT NOW. A crack arrests and
-    // waits; it does not cease to exist. Dropping them was why a front died the
-    // moment it reached a bond below threshold — one unloaded neighbour and the
-    // whole crack was forgotten, however much the squeeze went on tightening.
-    const stalled: typeof queue = []
-    let opened = 0
-
-    while (queue.length && opened < MAX_OPEN_PER_EVENT && this.openBudget > 0) {
-      const head = queue.shift()!
-      const b = head.b
-      if (shell.bondOpen[b]) continue
-
-      const a = shell.bondA[b]!
-      const c = shell.bondB[b]!
-
-      // UNDIRECTED relief, and the obvious improvement on it was measured and
-      // is wrong. A crack tip concentrates stress ahead of itself, so relieving
-      // the flanks equally does dissolve a sheet from the inside — freeing a
-      // six-plate piece means opening about 18 boundary bonds while keeping 10
-      // internal ones shut, and every one of those touches a boundary plate.
-      // But scaling the relief by how well a candidate continues the heading
-      // made everything worse, not better: at zero flank relief the open count
-      // fell from 147 to 62 and the largest piece from 3 plates to 1, and at a
-      // 0.55 blend it was still 80 and 2. The relief is doing most of the work
-      // keeping a crack alive across ground that is only marginally loaded, and
-      // that turns out to matter more than the sheets it eats. Whatever fixes
-      // piece size, it is not this.
-      const relief =
-        1 - TIP_RELIEF * Math.min(1, (this.openFraction(a) + this.openFraction(c)) * 0.5)
-
-      const strain = this.strainOf(b)
-      const thresh = this.threshOf(b)
-      if (strain <= thresh * relief) {
-        stalled.push(head)
-        continue
-      }
-
-      shell.bondOpen[b] = 1
-      opened++
-      this.openBudget--
-
-      this.events.push({
-        position: new Vector3(
-          this.defPos[a * 3]!,
-          this.defPos[a * 3 + 1]!,
-          this.defPos[a * 3 + 2]!,
-        ),
-        // Clamped BELOW as well as above. `relief` reaches 0.45, so a bond can
-        // open at well under its threshold and the old expression went negative
-        // — measured minima of 0.161 against a comment claiming a 0.3 floor.
-        // The clamp also buys the audio split for free: a fatigue crack fails at
-        // roughly its own eroded threshold and lands near the floor as a quiet
-        // tick, while an overload crack keeps its energy and snaps.
-        energy: Math.max(0.05, Math.min(1, (strain / thresh - 1) * 0.8 + 0.3)),
-        areaMm2: shell.shards[a]!.areaMm2,
-        kind: 'crack',
-      })
-
-      // Continue through bonds sharing an endpoint, never through one already
-      // open — the 90-degree T-junction rule — and never far off the heading
-      // the crack already had.
-      this.bondMid(b, _mid)
-      const hasDir = head.dx !== 0 || head.dy !== 0 || head.dz !== 0
-      const candidates: Array<{ b: number; score: number; dx: number; dy: number; dz: number }> = []
-      for (const shard of [a, c]) {
-        for (const nb of shell.bondsOf(shard)) {
-          if (shell.bondOpen[nb] || nb === b) continue
-          // CONTIGUOUS ONLY. Two bonds of the same plate meet at a Voronoi
-          // vertex if and only if their far plates are themselves neighbours —
-          // a Delaunay triangle. Without the test, 61% of what this called a
-          // "continuation" was an edge somewhere else on the plate's perimeter,
-          // and opening those is cell isolation dressed up as propagation: it
-          // eats a plate from all sides instead of drawing a line past it.
-          const other = shell.bondA[nb] === shard ? shell.bondB[nb]! : shell.bondA[nb]!
-          const far = shell.bondA[b] === shard ? shell.bondB[b]! : shell.bondA[b]!
-          let contiguous = false
-          for (const e of shell.bondsOf(other)) {
-            const x = shell.bondA[e] === other ? shell.bondB[e]! : shell.bondA[e]!
-            if (x === far) { contiguous = true; break }
-          }
-          if (!contiguous) continue
-
-          this.bondMid(nb, _mid2)
-          const dx = _mid2.x - _mid.x
-          const dy = _mid2.y - _mid.y
-          const dz = _mid2.z - _mid.z
-          const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
-          if (len < 1e-9) continue
-          const ux = dx / len
-          const uy = dy / len
-          const uz = dz / len
-          // Heading AND load. Ranking on direction alone steered the crack into
-          // unloaded ground 43% of the time, where it arrested at a median of a
-          // quarter of threshold and waited for a load that never came, while
-          // 136 closed bonds elsewhere sat over theirs. A real crack goes where
-          // the material is already giving.
-          const aim = hasDir ? ux * head.dx + uy * head.dy + uz * head.dz : 1
-          const drive = Math.min(2, this.strainOf(nb) / Math.max(1e-9, this.threshOf(nb)))
-          const score = aim * 0.5 + drive * 0.5
-          candidates.push({ b: nb, score, dx: ux, dy: uy, dz: uz })
-        }
-      }
-      if (!candidates.length) continue
-      candidates.sort((p, q) => q.score - p.score)
-
-      // EVERY viable candidate, not one.
-      //
-      // The front used to be a single tip — one continuation per opened bond
-      // plus an occasional branch — while a median of five candidates at that
-      // junction were already past their own threshold. A one-tip front traces
-      // a path and can never come back on itself, and measured, what the crack
-      // produced was a MESH: 84 open bonds, 117 junctions, 40 independent
-      // cycles, and not one of them enclosing a region.
-      const minAim = 1 - 2 * this.tortuosity
-      let pushed = 0
-      for (const cand of candidates) {
-        if (pushed >= MAX_TIPS_PER_OPEN) break
-        const aimOk =
-          !hasDir || cand.dx * head.dx + cand.dy * head.dy + cand.dz * head.dz >= minAim
-        if (!aimOk) continue
-        queue.push(cand)
-        pushed++
-      }
-      // A branch may leave the heading entirely — that is what a branch is.
-      const h = Math.sin(b * 45.164 + 12.97) * 43758.5453
-      if (pushed < MAX_TIPS_PER_OPEN && h - Math.floor(h) < this.branchP) {
-        const alt = candidates.find((x) => !queue.includes(x))
-        if (alt) queue.push(alt)
-      }
-    }
-
-    // Carry the waiting tips into the next step, newest first so an advancing
-    // crack keeps priority over one that has been stuck a while. Capped: an
-    // unbounded front on a shell that is being worked all over is a slow leak.
-    for (const tip of stalled) {
-      if (queue.length >= MAX_FRONT) break
-      queue.push(tip)
-    }
-    return opened
-  }
-
-  private openFraction(shard: number): number {
-    const bonds = this.shell.bondsOf(shard)
-    if (!bonds.length) return 0
-    let open = 0
-    for (const b of bonds) open += this.shell.bondOpen[b]!
-    return open / bonds.length
   }
 
   /**
@@ -1197,8 +1379,6 @@ export class ShellSim {
   }
 }
 
-const _mid = new Vector3()
-const _mid2 = new Vector3()
 const _p = new Vector3()
 const _n = new Vector3()
 const _t = new Vector3()
