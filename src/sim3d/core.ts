@@ -157,6 +157,14 @@ interface Grip {
   tz: number
   /** Maximum force, expressed as a multiple of the body's weight. */
   forceScale: number
+  /**
+   * How far the grip target may travel before the material it holds would be
+   * pushed through a playfield wall, per axis. Frozen at commit alongside the
+   * offsets.
+   */
+  reachXMin: number
+  reachXMax: number
+  reachYMax: number
 }
 
 /**
@@ -1862,6 +1870,29 @@ export class CoreLattice {
       offsets[k * 3 + 2] = this.pos[i * 3 + 2]! - z
     }
 
+    // Where this grip may take the material without driving it into a wall.
+    // The walls are a hard inelastic backstop, so a target that asks for the
+    // impossible does not simply stall: the grip keeps pulling, the held nodes
+    // are crushed against the boundary, and the coating cracks off from being
+    // ground against something invisible. Measured on a 50 mm lift — the object
+    // tracked the hand perfectly to 30 mm with ZERO bonds open, then hit
+    // boundYTop (50 mm, against an 18.5 mm half-height, so 31.5 mm of travel)
+    // and opened 108 bonds in the remaining 20 mm the hand asked for and could
+    // never get.
+    // Measured over the WHOLE body, not just the nodes in the hand. What meets
+    // the ceiling is the top face of the stick, which sits about 8 mm above the
+    // highest node any grip actually holds; limiting by the grip's own offsets
+    // leaves exactly that much room to crush.
+    let offMaxY = -Infinity
+    let offMaxX = -Infinity
+    let offMinX = Infinity
+    for (let i = 0; i < this.count; i++) {
+      const ox = this.pos[i * 3]! - x
+      const oy = this.pos[i * 3 + 1]! - y
+      if (oy > offMaxY) offMaxY = oy
+      if (ox > offMaxX) offMaxX = ox
+      if (ox < offMinX) offMinX = ox
+    }
     this.grips.set(id, {
       nodes,
       offsets,
@@ -1872,6 +1903,9 @@ export class CoreLattice {
       ty: y,
       tz: z,
       forceScale,
+      reachYMax: this.config.boundYTop - offMaxY,
+      reachXMax: this.config.boundX - offMaxX,
+      reachXMin: -this.config.boundX - offMinX,
     })
     return true
   }
@@ -1891,6 +1925,14 @@ export class CoreLattice {
   private advanceGrips(h: number): void {
     const maxStep = GRIP_MAX_SPEED * h
     for (const g of this.grips.values()) {
+      // A hand cannot ask the object to be somewhere it is not allowed to be.
+      // Clamping the REQUEST rather than the target means the grip simply stops
+      // pulling at the wall instead of grinding the material into it, and it
+      // resumes the moment the hand comes back inside.
+      if (g.ry > g.reachYMax) g.ry = g.reachYMax
+      if (g.rx > g.reachXMax) g.rx = g.reachXMax
+      else if (g.rx < g.reachXMin) g.rx = g.reachXMin
+
       const dx = g.rx - g.tx
       const dy = g.ry - g.ty
       const dz = g.rz - g.tz

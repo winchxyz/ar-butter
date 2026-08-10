@@ -1,7 +1,9 @@
 ﻿import { Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { BUTTER_SQUISHY, KINETIC_SAND, REAL_BUTTER } from '../materials/presets'
+import { BUTTER_SQUISHY, HARD_WAX, KINETIC_SAND, REAL_BUTTER } from '../materials/presets'
 import { CoreLattice, DEFAULT_CORE, type SphereContact } from './core'
+import { Shell } from './shell'
+import { ShellSim } from './shellSim'
 import { DEFAULT_STICK, trayYFor } from './stickGeometry'
 
 const DT = 1 / 60
@@ -340,6 +342,46 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     expect(lowest).toBeLessThan(DEFAULT_CORE.trayY + 0.002)
   })
 
+  it('will not grind the object into a wall on the hand’s behalf', () => {
+    // Lifting used to shed the coating, and the cause was not the material and
+    // not the grip force. Traced: the object tracked a 50 mm lift PERFECTLY to
+    // 30 mm with zero bonds open, then met boundYTop — 50 mm, against an 18.5 mm
+    // half-height, so 31.5 mm of travel — and the hand kept asking for the
+    // remaining 20 mm it could never have. The held nodes were crushed against
+    // an invisible ceiling and 108 bonds opened. Force was never the limit: the
+    // same 17.2 mm came out at grip forces of 14, 40 and 120.
+    const core = makeCore()
+    const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150 })
+    const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+    sim.settle()
+    for (let f = 0; f < 240; f++) {
+      core.step(DT, [])
+      sim.step(DT)
+    }
+    sim.rebaseline()
+
+    const start = core.centroid(new Vector3())
+    expect(core.addGrip(1, start.x, start.y, start.z, 0.03, 14)).toBe(true)
+    const n = Math.round(1.5 / DT)
+    for (let f = 0; f < n; f++) {
+      // Ask for far more height than the playfield has.
+      core.moveGrip(1, start.x, start.y + 0.05 * ((f + 1) / n), start.z)
+      core.beginFrame()
+      core.step(DT, [])
+      sim.step(DT)
+    }
+    const held = core.centroid(new Vector3())
+
+    // It rises as far as the playfield allows and stops there.
+    const top = held.y + DEFAULT_STICK.halfHeight
+    expect(top).toBeLessThanOrEqual(DEFAULT_CORE.boundYTop + 1e-4)
+    expect(held.y - start.y).toBeGreaterThan(0.028)
+
+    // And carrying it there costs the coating essentially nothing: measured 1
+    // bond of 444, against 108 before.
+    expect(sim.openBondCount).toBeLessThan(10)
+  })
+
   it('does not bounce off the frame wall', () => {
     // The wall used to relax 5% of the penetration per substep WITHOUT carrying
     // `prev`, so every correction was re-read as velocity. That made it a
@@ -364,8 +406,16 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     const pressed = core.centroid(new Vector3())
     core.releaseGrip(0)
 
-    // It must actually be touching the wall, or this proves nothing.
-    expect(pressed.x + DEFAULT_STICK.length / 2).toBeGreaterThan(DEFAULT_CORE.boundX)
+    // It must actually be AT the wall, or this proves nothing. Touching, not
+    // overlapping: a grip can no longer ask for a position that would drive the
+    // body through a boundary — it used to grind the held material into the wall
+    // and craze the coating off it, measured at 108 open bonds on a lift that
+    // asked for 20 mm more than the playfield had. So the stick now stops with
+    // its end on the boundary rather than a couple of millimetres inside it, and
+    // the rebound question this gate asks is unchanged.
+    const reach = pressed.x + DEFAULT_STICK.length / 2
+    expect(reach).toBeGreaterThan(DEFAULT_CORE.boundX - 0.001)
+    expect(reach).toBeLessThanOrEqual(DEFAULT_CORE.boundX + 1e-6)
 
     for (let i = 0; i < 240; i++) core.step(DT, [])
     const after = core.centroid(new Vector3())
