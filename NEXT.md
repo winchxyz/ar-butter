@@ -278,19 +278,31 @@ Still true regardless of room:
 - **Two-hand twist is computed every frame and voided.**
   `OrientationAccumulator` has four passing tests and zero production callers.
 
-## 5. Debris hardening
+## 5. Debris hardening — the live bug was not live
 
-`RESEARCH-05 §6` lists these as required before tearing ships. One is a live bug:
+`RESEARCH-05 §6` predicts that Rapier's default tolerances, being sized for
+metre-scale bodies, leave an allowed linear error larger than a 0.9 mm plate is
+thick — so bodies never sleep and one sinks through the tray.
 
-- Sleep tolerances are at Rapier's defaults, where the allowed linear error is
-  larger than the 0.9 mm plate thickness — so bodies never sleep and one sinks
-  through the tray.
-- The force-retire removes an awake body wherever it happens to be, visibly
-  stopping plates in mid-air.
-- Debris now has a kinematic **axis-aligned box** standing in for the stick so it
-  rests against the object rather than sinking through it. That is a coarse
-  stand-in for a deforming lofted superellipse, and it will read wrong once the
-  object is routinely picked up and turned.
+The first half is true and is fixed: `integrationParameters.lengthUnit` is now
+0.01 rather than 1, which takes the allowed error from 5 mm to 0.05 mm.
+
+The second half does not reproduce, and the numbers are worth keeping so nobody
+chases it again. A single plate dropped on the tray sleeps at 0.62 s with the
+default unit and 0.85 s with the corrected one, resting 0.33 mm above it either
+way. A 24-plate pile settles with all 24 asleep and none below the tray at both
+settings. What the fix actually buys is contact accuracy: deepest penetration
+0.048 mm → 0.021 mm.
+
+Still open from that list:
+
+- The force-retire removing an awake body wherever it happens to be. Reading the
+  code, `makeRoom` already skips anything above `trayY + ALOFT`, so it only ever
+  retires bodies that have landed — this may be stale too, but it has not been
+  measured under a genuine overflow.
+- Debris stands the object in as a kinematic **axis-aligned box**, which is a
+  coarse stand-in for a deforming lofted superellipse and will read wrong now
+  that the object is routinely picked up and turned.
 
 ## 6. Tearing (M5) — DONE, and here is what it actually cost
 

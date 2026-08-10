@@ -131,6 +131,23 @@ export class Debris {
       ground,
     )
     this.groundBody = ground
+
+    // TELL RAPIER HOW BIG THINGS ARE HERE.
+    //
+    // Its tolerances are normalised against `lengthUnit`, which defaults to 1 —
+    // one metre, the scale of a crate or a person. Everything in this world is a
+    // wax plate about 11 mm across and 0.9 mm thick, so the default allowed
+    // linear error of 0.005 works out LARGER THAN A PLATE IS THICK. A centimetre
+    // is the right unit here and takes it to 0.05 mm, well under the thickness
+    // rather than well over it.
+    //
+    // RESEARCH-05 section 6 predicts that bodies then never sleep and one sinks
+    // through the tray, and MEASURED, that does not happen: a single plate
+    // dropped on the tray sleeps at 0.62 s either way, and a 24-plate pile has
+    // all 24 asleep and none through the floor at both settings. What the fix
+    // actually buys is contact accuracy — deepest penetration into the tray goes
+    // from 0.048 mm to 0.021 mm. Worth having, and worth not overclaiming.
+    this.world.integrationParameters.lengthUnit = 0.01
   }
 
   /**
