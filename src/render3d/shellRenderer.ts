@@ -33,10 +33,12 @@ export class ShellRenderer {
   readonly material: MeshPhysicalMaterial
   /**
    * How hard the pour bends the highlight. A uniform rather than a literal so
-   * its cost to the tonal range can be MEASURED — `__butter.look()` gates the
-   * range at 90 levels and a relief that eats into that is not worth having.
+   * it can be SWEPT against `__butter.look()`, which gates the tonal range at
+   * 90 levels: measured, 0.006 gives 73.8, 0.02 gives 84.2 and 0.05 gives 98.1.
+   * Bending the highlight is not decoration here — it is most of what puts
+   * shading variation on a near-white glossy surface at all.
    */
-  readonly pourRelief = { value: 0.006 }
+  readonly pourRelief = { value: 0.05 }
   /**
    * Peak-to-peak swell the pour adds to the coat, metres.
    *
@@ -138,7 +140,7 @@ export class ShellRenderer {
            // push it through the plate beside it.
            {
              vec2 pv = aStickUv * vec2( 9.0, 5.0 );
-             float dripV = noisePourV( pv * vec2( 4.5, 1.0 ), 5.0 );
+             float dripV = noisePourV( pv * vec2( 1.8, 0.4 ), 2.0 );
              float poolV = noisePourV( pv * 0.6 + 11.3, 3.0 );
              float thick = 0.65 * poolV + 0.35 * dripV;
              transformed += normal * ( ( thick - 0.5 ) * uPourSwell
@@ -195,15 +197,27 @@ export class ShellRenderer {
            // sampled at FEWER cycles — and the drip term used to take 9 cycles
            // in x against 22.5 in y, stretching every run along the stick into
            // horizontal bands lying across gravity, reading as machining marks.
-           // The comment sitting here claimed they followed gravity. Swapped:
-           // 40.5 cycles along the stick against 5 around it, so runs are long
-           // and narrow the way a drip is.
+           // The comment sitting here claimed they followed gravity.
+           //
+           // Now 16 cycles along the stick against 2 around it: runs are long
+           // and narrow the way a drip is, at a ~7 mm pitch. Simply swapping the
+           // old ratio gave 40.5 against 5, which is a 2.8 mm pitch — combined
+           // with the vertex swell that rendered as corduroy, a wall of vertical
+           // fibres rather than poured wax. Direction was right, scale was not.
            vec2 puv = vStickUv * vec2( 9.0, 5.0 );
-           float drip = noisePour( puv * vec2( 4.5, 1.0 ), 5.0 );
+           float drip = noisePour( puv * vec2( 1.8, 0.4 ), 2.0 );
            float pool = noisePour( puv * 0.6 + 11.3, 3.0 );
            float grain = noisePour( puv * 26.0, 130.0 );
 
            float thickness = 0.55 * pool + 0.30 * drip + 0.15 * grain;
+           // The SMOOTH part only, for the normal below. The grain term runs at 234
+           // cycles along the stick — a 0.5 mm pitch — and a derivative-based
+           // bump amplifies exactly that: gradient goes as amplitude over
+           // wavelength, so the finest term dominates however small it is.
+           // Feeding the full thickness in rendered the coat as a wall of
+           // vertical fibres. Fine grain is micro-roughness and belongs in the
+           // roughness channel, where it already is.
+           float relief = 0.65 * pool + 0.35 * drip;
            diffuseColor.rgb *= 0.90 + 0.16 * thickness;
            // Thicker wax is glossier; thin spots and high points go duller.
            roughnessFactor = clamp(
@@ -237,8 +251,8 @@ export class ShellRenderer {
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
            {
-             float hx = dFdx( thickness );
-             float hy = dFdy( thickness );
+             float hx = dFdx( relief );
+             float hy = dFdy( relief );
              vec3 dpx = dFdx( -vViewPosition );
              vec3 dpy = dFdy( -vViewPosition );
              vec3 r1 = cross( dpy, normal );
