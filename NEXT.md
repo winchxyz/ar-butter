@@ -178,68 +178,48 @@ What is left:
   `crackleLambda` block is dead data. Chocolate should be one tonal SNAP and
   sugar glass a shatter — that is most of the reason to have five presets.
 
-## 4. Hand verbs — the caliper works; touching is still expensive
+## 4. Hand verbs, and the augmented room
 
-The camera path is fully wired end to end and the signature gesture exists: open
-your fingers around the stick and close them, and the wax cracks progressively
-— measured through the shipped mapper, 0 -> 63 -> 189 -> 313 bonds and
-0 -> 5 -> 39 -> 61 plates as the gap closes from 38.5 mm to 28.8 mm. Idle poses
-are inert. `__butter.handProbe(tips, seconds)` drives the whole path from the
-console without a camera.
+The butter now lives in the player's own room by default: the webcam image fills
+the frame, the stick is composited over it, and an open palm held for 0.55 s
+calls it into your hand. All four verbs are reachable and measured through the
+shipped path — hover 0 bonds across five idle poses, squeeze 0 -> 158 -> 209
+bonds and 23 plates as the gap closes, lift 31.6 mm at 0 bonds, tear two pieces.
 
-Three defects were fixed to get there, and the first two were much worse than
-the report suggested:
+Alignment needs no calibration and gets none: landmarks arrive in normalised
+image coordinates, the video fills the viewport, and contacts are placed by
+raycasting the object's plane through those same coordinates. The lens sets SIZE
+only, and that IS an assumption — hands 0.5 m out in a 60-degree view, so a
+577 mm frame in which a stick covers a fifth of the width.
 
-- **A hand anywhere in frame crushed the butter, every frame.** `widthAlong`
-  returned the object's GLOBAL extent along the caliper axis, so a caliper laid
-  near the stick's long axis compared a ~25 mm finger gap against 115 mm and
-  clamped to full penetration. Nothing checked the fingers were near the object,
-  because the infinite line through two fingertips passes close to it from
-  almost anywhere. Measured: hand far left, above, below, or off right each gave
-  four contacts at the full 12 mm cap. The single inert pose — fingers spread
-  vertically across the 37 mm thickness — was the one the tests used.
-- **A pinch threw the object instead of squeezing it.** A symmetric two-finger
-  pinch drifted the centre of mass 33 mm in two seconds; per-stage centroid
-  tracing put 12.6 of the 13.8 mm in `integrate`, so the body had been given
-  170 mm/s of real velocity. The contact carried `prev` with the whole
-  correction, which injects no velocity but also never REMOVES the momentum the
-  material arrives with. Contacts now absorb the inward normal component the way
-  the ground does, carry Coulomb friction, and opposed pairs declare themselves
-  `balanced` so the group cannot translate the body. Drift 33.3 -> 3.5 mm.
-- **The coating vanished in three tenths of a second.** Sustained fingertip,
-  shipped configuration: single-digit open bonds at 0.20 s, ~430 of 444 by
-  0.50 s, object barely moved. Structural, not mistuned — TIP_RELIEF weakens
-  every bond beside an open one and opening a bond relieves nothing, because
-  the plates are driven by the core and the core keeps pushing.
-  `MAX_OPEN_PER_STEP` is the brake.
+What the room broke that the studio had been hiding, all now fixed and each
+found by measuring rather than by looking: `solveGround` kept a floor under an
+object with no tray (a body summoned 30 mm low was shoved to +13 mm); the debris
+world kept a 1 x 1 m slab at tray height, so wax would have settled in mid-air
+(probe body: rests at -29.5 mm in the studio, falls past -122 m in the room);
+the lighting rig stayed studio-lit over somebody's kitchen, and did not restore
+itself on the way back out; and the summoning pose left the caliper armed, so a
+hand relaxing after the gesture crushed the butter on arrival.
 
-What is still true and still costs the player:
+Still open, and only a camera can close them:
 
-- **Lifting is fixed too, and it was never the material.** Traced frame by
-  frame, the object tracked a 50 mm lift PERFECTLY to 30 mm with zero bonds
-  open, then stopped dead — 31.5 mm is exactly `boundYTop` (50 mm) minus the
-  stick's half-height (18.5 mm). It had reached the ceiling of the playfield and
-  the hand kept pulling for 20 mm it could never have, grinding the held nodes
-  into an invisible wall. Grips now freeze their reach at commit, from the whole
-  BODY's extent, and `advanceGrips` clamps the request. Lift: 31.6 mm reached,
-  1 bond of 444. Everything previously blamed on the material — that it was not
-  force-limited (17.2 mm identical at forces 14, 40 and 120), that 20x the yield
-  stress or 60 grip nodes barely helped — was the wall all along.
-- **What "a press destroys everything" actually was, for the record.**
-  `solveShapeMatch` bailed out for every plastic material, which deleted the
-  lattice's only global restoring force and left the constraint set linearly
-  unstable: one node displaced 0.2 mm at zero velocity, nothing touching, ran to
-  1266 mm/s in 0.7 s. Fixed by keeping the attractor and letting its GOAL flow
-  (Mueller 2005 s4.5). A 1 mm press went from 430 open bonds and 97 fallen
-  plates to 3 and 0. Everything measured before that fix about presses, drift
-  and shell loss was measuring the instability.
-- **Depth is still refused entirely**, by design, and the caliper is honest about
-  working in the screen plane. The open question is whether a usable depth cue
-  exists — apparent hand span, MediaPipe world landmarks, a one-time
-  calibration — that would let a hand hover without engaging at all.
-- **Press smoothing is still frame-rate dependent.** `press += (target - press)
-  * 0.2` lives in `currentContacts()`, which runs once per SUBSTEP, so a tap
-  ramps 2-4x faster on a slow machine.
+- **Scale.** `AR_DISTANCE` and `AR_HORIZONTAL_FOV` in `render3d/scene.ts` are the
+  only knobs, and position must not be touched to fix size.
+- **The summon threshold.** `handOpenness` fires above 2.15 held 0.55 s; on
+  synthetic poses a flat palm is 2.4, relaxed 1.9, a fist 1.2, but the real
+  tracker's world landmarks may sit elsewhere.
+- **Whether hands travel far enough to tear.** The augmented frame is 577 mm
+  rather than 165 mm, which makes the 1.53x stretch far more reachable than it
+  was, but nobody has done it on a camera.
+- **Contact shadow.** There is none in the room, because there is nothing to
+  receive one. Correct for an object floating in front of you; worth revisiting
+  if it reads as pasted on.
+
+Still true regardless of room:
+
+- **Press smoothing is frame-rate dependent.** `press += (target - press) * 0.2`
+  lives in `currentContacts()`, which runs once per SUBSTEP, so a tap ramps
+  2-4x faster on a slow machine.
 - **Two-hand twist is computed every frame and voided.**
   `OrientationAccumulator` has four passing tests and zero production callers.
 
