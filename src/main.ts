@@ -81,6 +81,10 @@ function rebuild(next: CoatingMaterial): void {
   scene.dispose()
   scene = new ButterScene(canvas, shell, coating, shape)
   scene.turntable.rotation.x = spin
+  // The mapper outlives the object it was measuring. A caliper still latched
+  // onto the old stick would resume squeezing the new one without ever being
+  // opened around it.
+  handMapper.reset()
 }
 
 // --- input -----------------------------------------------------------------
@@ -691,6 +695,59 @@ if (import.meta.env.DEV) {
       release: () => {
         core.releaseGrip(101)
         core.releaseGrip(102)
+      },
+      /**
+       * Drive the REAL input path with a synthetic hand, from the console.
+       *
+       * The only honest way to check what a hand does to the butter without a
+       * camera: it goes through HandContactMapper, the core solver and the shell
+       * exactly as a tracked hand would. `tips` are stage-space [x, y] pairs for
+       * thumb, index, middle, ring, pinky.
+       */
+      handProbe: (tips: Array<[number, number]>, seconds = 3) => {
+        const fingertips = tips.map(([x, y], i) => ({
+          x,
+          y,
+          vx: 0,
+          vy: 0,
+          press: 0,
+          radius: 0.05,
+          handIndex: 0,
+          fingerIndex: i,
+        }))
+        const frame = {
+          hands: [
+            {
+              index: 0,
+              handedness: 'Right' as const,
+              points: new Float32Array(42),
+              world: new Float32Array(63),
+              fingertips,
+              pinch: 0,
+              grabbing: false,
+              press: 0,
+              confidence: 1,
+            },
+          ],
+          fingertips,
+          tracking: true,
+          source: 'camera' as const,
+        }
+        const before = { open: sim.openBondCount, fallen: sim.fallenCount }
+        let contacts = 0
+        for (let f = 0; f < Math.round(seconds / PHYSICS_DT); f++) {
+          const r = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect)
+          contacts = r.contacts.length
+          core.beginFrame()
+          core.step(PHYSICS_DT, r.contacts)
+          sim.step(PHYSICS_DT)
+        }
+        return {
+          contacts,
+          openedBonds: sim.openBondCount - before.open,
+          plateseFallen: sim.fallenCount - before.fallen,
+          deformationMm: +(core.deformationRms * 1000).toFixed(3),
+        }
       },
       setCoating: (id: string) => rebuild(COATINGS.find((c) => c.id === id) ?? HARD_WAX),
       /**

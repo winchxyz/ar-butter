@@ -22,7 +22,6 @@ import {
   Vector2,
   Vector3,
   type Camera,
-  type Mesh,
   type Object3D,
 } from 'three'
 import type { InputFrame } from '../core/types'
@@ -34,6 +33,14 @@ import { LM } from './landmarks'
 const FINGER_RADIUS = 0.011
 /** Indentation at full press. */
 const MAX_DEPTH = 0.006
+/** How far outside the object the chord rays start, metres. */
+const CAST_BACKOFF = 0.5
+/**
+ * Slack on the straddle test, metres. Tracking noise on a fingertip is a few
+ * millimetres; without slack the caliper would drop out of engagement whenever
+ * a finger jittered a hair inside the silhouette.
+ */
+const STRADDLE_TOL = 0.004
 /**
  * Opposed fingertip pairs, by index into `fingertips` (thumb, index, middle,
  * ring, pinky). Thumb against index is the pinch everyone reaches for first;
@@ -60,6 +67,8 @@ export class HandContactMapper {
   private readonly ndc = new Vector2()
   private readonly inverse = new Matrix4()
   private lastTwoHandQuat: Quaternion | null = null
+  /** Which (hand, finger pair) calipers are currently around the object. */
+  private readonly engaged = new Set<number>()
 
   /**
    * @param aspect stage aspect, so world-space hand x can be mapped back to NDC
@@ -86,6 +95,12 @@ export class HandContactMapper {
     }
 
     return { contacts, ...this.rotation(frame) }
+  }
+
+  /** Forget every latched caliper. Call when the object is replaced. */
+  reset(): void {
+    this.engaged.clear()
+    this.lastTwoHandQuat = null
   }
 
   /** Where each tracked fingertip lands on the object, for the on-object markers. */
@@ -121,29 +136,78 @@ export class HandContactMapper {
   ): void {
     const a = hand.fingertips[ia]
     const b = hand.fingertips[ib]
-    if (!a || !b) return
+    const latchKey = hand.index * 100 + ia * 10 + ib
+    if (!a || !b) {
+      this.engaged.delete(latchKey)
+      return
+    }
 
     // Both fingertips on the object's own depth plane, which is where the
     // markers are drawn too — so what the player sees IS what is measured.
     const pa = this.onPlane(a.x, a.y, camera, target, aspect, _pa)
     const pb = this.onPlane(b.x, b.y, camera, target, aspect, _pb)
-    if (!pa || !pb) return
+    if (!pa || !pb) {
+      this.engaged.delete(latchKey)
+      return
+    }
 
     this.cursors.push({ point: pa.clone(), over: true, squeeze: 0 })
     this.cursors.push({ point: pb.clone(), over: true, squeeze: 0 })
 
     _axis.copy(pb).sub(pa)
     const gap = _axis.length()
-    if (gap < 1e-5) return
+    if (gap < 1e-5) {
+      this.engaged.delete(latchKey)
+      return
+    }
     _axis.multiplyScalar(1 / gap)
 
-    // The object's own width along that axis, measured from the render proxy's
-    // world-space bounds rather than assumed, so it stays right as the body
-    // deforms and turns.
-    const width = this.widthAlong(target, _axis)
-    if (width <= 0) return
+    // The object's width along the axis WHERE THE FINGERS ARE, not its global
+    // extent. Measuring the global extent is what made every hand pose a crush:
+    // a caliper laid along the stick compared a 25 mm finger gap against the
+    // stick's 115 mm LENGTH and reported 90 mm of squeeze, and so did a hand
+    // sitting off at the edge of frame, because the infinite line through two
+    // fingertips passes near the object from almost anywhere. Measured before
+    // this fix: a hand far to the left, above, below, or off to the right all
+    // produced four contacts at the full 12 mm penetration cap, every frame.
+    const span = this.chordAlong(target, _axis, pa)
+    if (!span) {
+      this.engaged.delete(latchKey)
+      return
+    }
+    const chord = span.hi - span.lo
+    if (chord <= 0) {
+      this.engaged.delete(latchKey)
+      return
+    }
 
-    const compression = width - gap
+    const ta = pa.dot(_axis)
+    const tb = pb.dot(_axis)
+
+    // A caliper has to be OPENED AROUND the thing before it can close on it.
+    // Without that latch there is no way to tell "two fingers squeezing a 37 mm
+    // stick" from "two fingers resting 25 mm apart on top of it", and the second
+    // one is most of what a hand does while the player is just looking at the
+    // object. Engagement needs the fingers strictly outside both ends; release
+    // is the same test, so opening your hand lets go.
+    // Validity, checked every frame and not only at latch time: the SEGMENT
+    // between the two fingers has to overlap the object's span along the axis.
+    // Without it the latch is sticky in the wrong way — open your hand around
+    // the butter to engage, then raise it clear, and both fingers end up on the
+    // same side of the object while the infinite line still crosses it, so the
+    // caliper keeps squeezing something it is no longer holding. Measured: a
+    // hand held ABOVE the stick pressed 2 contacts in and shed 99 plates.
+    if (ta >= span.hi || tb <= span.lo) {
+      this.engaged.delete(latchKey)
+      return
+    }
+
+    if (ta <= span.lo + STRADDLE_TOL && tb >= span.hi - STRADDLE_TOL) {
+      this.engaged.add(latchKey)
+    }
+    if (!this.engaged.has(latchKey)) return
+
+    const compression = chord - gap
     if (compression <= 0) return
 
     const depth = Math.min(MAX_DEPTH * 2, compression * 0.5)
@@ -190,26 +254,44 @@ export class HandContactMapper {
     return this.raycaster.ray.intersectPlane(_plane, out)
   }
 
-  /** World-space extent of the target along a unit axis. */
-  private widthAlong(target: Object3D, axis: Vector3): number {
-    const geo = (target as Mesh).geometry
-    if (!geo) return 0
-    const pos = geo.getAttribute('position')
-    if (!pos) return 0
-    let lo = Infinity
-    let hi = -Infinity
-    // A fixed sample COUNT, not a fixed stride. A stride of 8 quietly took three
-    // vertices of one face on a 24-vertex box and reported a width of zero, so
-    // the caliper never fired. Roughly 200 samples of a smooth lofted solid land
-    // within a fraction of a millimetre of the true extent.
-    const stride = Math.max(1, Math.floor(pos.count / 200))
-    for (let i = 0; i < pos.count; i += stride) {
-      _v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(target.matrixWorld)
-      const d = _v.dot(axis)
-      if (d < lo) lo = d
-      if (d > hi) hi = d
-    }
-    return hi > lo ? hi - lo : 0
+  /**
+   * Where the object's silhouette starts and ends along the caliper line.
+   *
+   * Two rays fired inward from well outside, one from each side. That is exact
+   * for any mesh and, crucially, LOCAL: it answers "how wide is the object right
+   * here, on this line" rather than "how wide is the object overall".
+   *
+   * The global extent is what made every hand pose a crush. A caliper laid along
+   * the stick compared a 25 mm finger gap against the stick's 115 mm LENGTH and
+   * reported 90 mm of squeeze; so did a hand sitting at the edge of frame, since
+   * the infinite line through two fingertips passes near the object from almost
+   * anywhere. Measured before this fix: a hand far to the left, above, below or
+   * off to the right each produced four contacts at the full 12 mm penetration
+   * cap, every single frame.
+   *
+   * Sampling vertices inside a slab was the first attempt and it is quietly
+   * fragile — a coarse mesh may have no vertex near the line at all (a box has
+   * only its eight corners), and the chord silently vanishes.
+   */
+  private chordAlong(
+    target: Object3D,
+    axis: Vector3,
+    through: Vector3,
+  ): { lo: number; hi: number } | null {
+    const back = _rayFrom.copy(through).addScaledVector(axis, -CAST_BACKOFF)
+    this.raycaster.set(back, axis)
+    const near = this.raycaster.intersectObject(target, false)[0]
+    if (!near) return null
+
+    const front = _rayFrom.copy(through).addScaledVector(axis, CAST_BACKOFF)
+    _reverse.copy(axis).negate()
+    this.raycaster.set(front, _reverse)
+    const far = this.raycaster.intersectObject(target, false)[0]
+    if (!far) return null
+
+    const lo = near.point.dot(axis)
+    const hi = far.point.dot(axis)
+    return hi > lo ? { lo, hi } : null
   }
 
   /**
@@ -270,7 +352,8 @@ const _axis = new Vector3()
 const _hit = new Vector3()
 const _centre = new Vector3()
 const _n = new Vector3()
-const _v = new Vector3()
+const _rayFrom = new Vector3()
+const _reverse = new Vector3()
 const _plane = new Plane()
 const _q = new Quaternion()
 const _delta = new Quaternion()

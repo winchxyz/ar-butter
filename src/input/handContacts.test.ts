@@ -61,8 +61,39 @@ describe('HandContactMapper — the caliper', () => {
   it('squeezes once the fingers close past the object width', () => {
     const { target, camera } = makeScene()
     const mapper = new HandContactMapper()
+    // Opened around the object first. A caliper that has never been open around
+    // the thing is not squeezing it, it is resting on it — see the straddle
+    // latch in handContacts.ts, which exists because without it two fingers laid
+    // 25 mm apart along a 115 mm stick read as 90 mm of crush.
+    mapper.map(handWithGap(1.4), camera, target, ASPECT)
     const closed = mapper.map(handWithGap(0.05), camera, target, ASPECT)
     expect(closed.contacts.length).toBeGreaterThan(0)
+  })
+
+  it('does not squeeze if the fingers were never opened around it', () => {
+    // Two fingers that appear already inside the silhouette — a hand resting on
+    // the butter, or tracking picking up mid-pose — must do nothing at all.
+    const { target, camera } = makeScene()
+    const mapper = new HandContactMapper()
+    const r = mapper.map(handWithGap(0.05), camera, target, ASPECT)
+    expect(r.contacts).toHaveLength(0)
+  })
+
+  it('lets go when the hand leaves the object', () => {
+    // Taking the hand away has to release, or the latch is a trap: come back
+    // over the butter in any pose and it would resume crushing.
+    const { target, camera } = makeScene()
+    const mapper = new HandContactMapper()
+    mapper.map(handWithGap(1.4), camera, target, ASPECT)
+    expect(mapper.map(handWithGap(0.05), camera, target, ASPECT).contacts.length).toBeGreaterThan(0)
+
+    // Hand moves well off to the side, still pinched.
+    const away = handWithGap(0.05)
+    for (const t of away.fingertips) t.x += 1.4
+    mapper.map(away, camera, target, ASPECT)
+
+    // Back over the object, still pinched, never re-opened: inert.
+    expect(mapper.map(handWithGap(0.05), camera, target, ASPECT).contacts).toHaveLength(0)
   })
 
   it('squeezes harder the further the fingers close', () => {
@@ -70,6 +101,7 @@ describe('HandContactMapper — the caliper', () => {
     const mapper = new HandContactMapper()
 
     const depthAt = (gap: number): number => {
+      mapper.map(handWithGap(1.4), camera, target, ASPECT)
       mapper.map(handWithGap(gap), camera, target, ASPECT)
       let d = 0
       for (const c of mapper.cursors) if (c.squeeze > d) d = c.squeeze
@@ -84,6 +116,52 @@ describe('HandContactMapper — the caliper', () => {
     const hard = depthAt(0.45)
     expect(hard).toBeGreaterThan(light)
     expect(light).toBeGreaterThan(0)
+  })
+
+  it('is inert for every hand pose that is not a squeeze', () => {
+    // THE regression, and it was worse than the report suggested. `widthAlong`
+    // measured the object's GLOBAL extent along the caliper axis, so a caliper
+    // laid anywhere near the stick's long axis compared a ~25 mm finger gap
+    // against 115 mm and reported 90 mm of closure — and nothing checked that
+    // the fingers were near the object at all, because the infinite line through
+    // two fingertips passes close to it from almost anywhere in frame.
+    //
+    // Measured before the fix: a hand far to the left, above, below, or off to
+    // the right each produced FOUR contacts at the full 12 mm penetration cap,
+    // every frame. Hence "it all breaks immediately". The one pose that was
+    // inert — fingers spread vertically across the 37 mm thickness — is exactly
+    // the one the other tests here used.
+    const poses: Array<[string, Array<[number, number]>]> = [
+      ['relaxed pinch along the stick', [[-0.25, 0], [0.25, 0], [0.25, 0], [0.5, 0.5], [0.5, 0.6]]],
+      ['relaxed pinch, diagonal', [[-0.2, 0.2], [0.2, -0.2], [0.2, -0.2], [0.5, 0.5], [0.5, 0.6]]],
+      ['hand far to the left', [[-1.4, 0.1], [-1.2, -0.1], [-1.2, -0.1], [-1.0, 0.5], [-1.0, 0.6]]],
+      ['hand above', [[-0.1, 0.8], [0.1, 0.6], [0.1, 0.6], [0.3, 0.9], [0.3, 0.95]]],
+      ['hand below', [[-0.1, -0.8], [0.1, -0.6], [0.1, -0.6], [0.3, -0.9], [0.3, -0.95]]],
+      ['open palm off to the right', [[1.0, 0.3], [1.3, 0.1], [1.3, 0.1], [1.4, 0.5], [1.4, 0.6]]],
+    ]
+    for (const [label, tips] of poses) {
+      const { target, camera } = makeScene()
+      const mapper = new HandContactMapper()
+      const fingertips = tips.map(([x, y], i) => tip(x, y, i))
+      const hand: HandState = {
+        index: 0,
+        handedness: 'Right',
+        points: new Float32Array(42),
+        world: new Float32Array(63),
+        fingertips,
+        pinch: 0,
+        grabbing: false,
+        press: 0,
+        confidence: 1,
+      }
+      const r = mapper.map(
+        { hands: [hand], fingertips, tracking: true, source: 'camera' },
+        camera,
+        target,
+        ASPECT,
+      )
+      expect(r.contacts, label).toHaveLength(0)
+    }
   })
 
   it('reports a cursor for every tracked fingertip pair, squeezing or not', () => {

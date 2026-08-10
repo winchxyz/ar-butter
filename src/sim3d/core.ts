@@ -438,6 +438,8 @@ export class CoreLattice {
   motion = 0
 
   private _activeContacts = 0
+  /** Which substep of the current step solveContacts is on. */
+  private contactPass = 0
 
   /** How many contact spheres were pressing on the last `step()`. */
   get activeContactCount(): number {
@@ -1256,8 +1258,14 @@ export class CoreLattice {
     //
     // This makes step ordering load-bearing: core.step() must run before
     // sim.step() in the same frame. That holds at every call site today.
+    // Counted from what actually TOUCHED, not from what was submitted. Counting
+    // submitted spheres meant a fingertip a metre away read as pressing, and
+    // ShellSim gates on this: `pressed` suppresses relaxBaseline, so a stale
+    // zero-strain reference never caught up with the object's real resting shape
+    // and the accumulated difference opened bonds all over it. Measured with the
+    // old count: one far-away sphere gave activeContactCount = 1.
     this._activeContacts = 0
-    for (const c of contacts) if (c.strength > 0) this._activeContacts++
+    this.contactPass = 0
     this.nodeConstrained.fill(0)
 
     // Repartition ONCE, here, before the first integrate — never mid-step.
@@ -1853,6 +1861,7 @@ export class CoreLattice {
   private solveContacts(contacts: readonly SphereContact[]): void {
     for (const c of contacts) {
       if (c.strength <= 0) continue
+      let touching = false
       const r2 = c.radius * c.radius
       for (let i = 0; i < this.count; i++) {
         const i3 = i * 3
@@ -1867,6 +1876,7 @@ export class CoreLattice {
         const py = (dy / d) * push
         const pz = (dz / d) * push
         this.nodeConstrained[i] = 1
+        touching = true
         this.pos[i3] = this.pos[i3]! + px
         this.pos[i3 + 1] = this.pos[i3 + 1]! + py
         this.pos[i3 + 2] = this.pos[i3 + 2]! + pz
@@ -1879,7 +1889,10 @@ export class CoreLattice {
         this.prev[i3 + 1] = this.prev[i3 + 1]! + py
         this.prev[i3 + 2] = this.prev[i3 + 2]! + pz
       }
+      // Once per step, not once per substep: the count is a per-frame answer.
+      if (touching && this.contactPass === 0) this._activeContacts++
     }
+    this.contactPass++
   }
 
   /**
