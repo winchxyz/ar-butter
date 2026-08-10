@@ -164,6 +164,28 @@ describe('HandContactMapper — the caliper', () => {
     }
   })
 
+  it('does not spend a vertical latch on a pose along the stick', () => {
+    // A caliper is a direction, not a pair of fingers. Straddle the 37 mm
+    // thickness, earn the latch, then lay the same two fingers ALONG the stick:
+    // the chord there is its 115 mm LENGTH, so a 20 mm finger gap reads as 95 mm
+    // of compression and presses at the full cap. Measured end to end before
+    // this, that leaked 270 open bonds across a sweep of idle poses.
+    const { target, camera } = makeScene()
+    const mapper = new HandContactMapper()
+    mapper.map(handWithGap(1.4), camera, target, ASPECT)
+    expect(mapper.map(handWithGap(0.5), camera, target, ASPECT).contacts.length).toBeGreaterThan(0)
+
+    // Same fingers, turned 90 degrees: along the stick, 20 mm apart.
+    const along = handWithGap(0.05)
+    along.fingertips[0]!.x = -0.25
+    along.fingertips[0]!.y = 0
+    for (const i of [1, 2]) {
+      along.fingertips[i]!.x = 0.25
+      along.fingertips[i]!.y = 0
+    }
+    expect(mapper.map(along, camera, target, ASPECT).contacts).toHaveLength(0)
+  })
+
   it('reports a cursor for every tracked fingertip pair, squeezing or not', () => {
     // The markers are how the player sees where their fingers are ON the
     // object, so they must exist while hovering — not only once contact starts,

@@ -41,6 +41,8 @@ const CAST_BACKOFF = 0.5
  * a finger jittered a hair inside the silhouette.
  */
 const STRADDLE_TOL = 0.004
+/** cos(30 deg): how far a caliper may turn and still be the same caliper. */
+const AXIS_HOLD_COS = 0.87
 /**
  * Opposed fingertip pairs, by index into `fingertips` (thumb, index, middle,
  * ring, pinky). Thumb against index is the pinch everyone reaches for first;
@@ -67,8 +69,17 @@ export class HandContactMapper {
   private readonly ndc = new Vector2()
   private readonly inverse = new Matrix4()
   private lastTwoHandQuat: Quaternion | null = null
-  /** Which (hand, finger pair) calipers are currently around the object. */
-  private readonly engaged = new Set<number>()
+  /**
+   * Calipers currently around the object, and the AXIS each was opened on.
+   *
+   * The axis is half the identity of a caliper. Keyed on the finger pair alone,
+   * a latch earned by straddling the 37 mm thickness is spent on any later pose
+   * those same two fingers take — measured live: straddle vertically, close to a
+   * legitimate squeeze, then lay both fingers ALONG the stick 20 mm apart and it
+   * reads 20 mm of compression against the 115 mm chord and presses at the full
+   * cap. In an end-to-end sweep of idle poses that leaked 270 open bonds.
+   */
+  private readonly engaged = new Map<number, Vector3>()
 
   /**
    * @param aspect stage aspect, so world-space hand x can be mapped back to NDC
@@ -225,9 +236,19 @@ export class HandContactMapper {
     mark('over')
 
     if (ta <= span.lo + STRADDLE_TOL && tb >= span.hi - STRADDLE_TOL) {
-      this.engaged.add(latchKey)
+      const held = this.engaged.get(latchKey)
+      if (held) held.copy(_axis)
+      else this.engaged.set(latchKey, _axis.clone())
     }
-    if (!this.engaged.has(latchKey)) return
+    const openedOn = this.engaged.get(latchKey)
+    if (!openedOn) return
+    // Turn the caliper away from the direction it was opened on and it is no
+    // longer that caliper. 30 degrees is loose enough for a hand rolling as it
+    // squeezes and tight enough to exclude the perpendicular.
+    if (openedOn.dot(_axis) < AXIS_HOLD_COS) {
+      this.engaged.delete(latchKey)
+      return
+    }
     mark('ready')
 
     const compression = chord - gap
