@@ -534,3 +534,10 @@ silence reads as a broken toy rather than as a reprimand.
   the tray geometry and its material, then constructs a fresh `WebGLRenderer`
   over a canvas that already owns a WebGL2 context. `rebuild()` runs on every `R`
   and every coating switch, which is the main way the toy is exercised.
+- **The release metric now has one implementation and a measured baseline.**
+  `src/sim3d/releaseProbe.ts` is the only place "largest coherent single-step
+  release" is computed, and `docs/RING-PLAN.md` §1a carries its sixteen-cell
+  table on three trees plus the 1/120-vs-1/60 column. The headline: RING-PLAN's
+  §1 table reproduces exactly at `bd6965a` and does not describe HEAD, because
+  `b370880` reverted the ring but not `d4f74fc`'s front widening. Quote the
+  table, never a single seed — at 8 mm the four seeds read 5, 9, 20, 6.

@@ -227,3 +227,76 @@ No other gate moves. Fatigue monotonicity, idle accrual, pick-up, grip teleport,
 - **Coarsening the shell is not an option.** N=60 still gives 1–2 plate pieces and breaks two `shell.test.ts` geometry assertions (local-Z p50 < 3.5, max < 8).
 
 **One piece of housekeeping, unrelated:** `src/sim3d/__headSim.ts` is still tracked at HEAD — a 1138-line verbatim duplicate of `shellSim.ts` that a previous session created as a scratch snapshot. Nothing imports it. `git rm` it in the same commit; it is excluded from the vitest glob, so it is invisible dead weight that will silently rot out of sync with the file you are about to rewrite.
+---
+
+# §1a. The real baseline, measured three ways
+
+Everything above this line is the sixteen-agent design pass, kept verbatim.
+Everything below was measured afterwards by `src/sim3d/releaseProbe.ts`, which
+is now the only implementation of this metric in the repository.
+
+**Does the §1 table reproduce? Yes — exactly, at `bd6965a`, and not at HEAD.**
+Every cell of §1 reproduces to the digit at the commit it names. It does not
+describe HEAD, because `d4f74fc` ("reapply crack front widening") landed after
+it: `b370880` reverted the *ring*, not the *front widening*. That is expected,
+not a breakage.
+
+## The instrument
+
+`settle()` → 240 idle steps → `rebaseline()` → opposed caliper contacts ramped
+over 20 steps, 150 plates, `BUTTER_PLASTIC + FLOATING_CORE + HARD_WAX`, stepped
+at `PHYSICS_DT`. Four layout seeds by four depths, always. `release` is the
+largest group of plates turning `SHARD_FALLING` on ONE step and adjacent in the
+bond graph; `surviving` is the old metric — largest non-main component still
+attached — kept only so the two can be seen to differ.
+
+## Three trees, seed 4242
+
+| cell | `bd6965a` (plan's) | `85492bb` (pre-ring HEAD) | ring + compound + arris |
+|---|---|---|---|
+| 4mm/2s | 1 / 108 mm² / 43 open | 1 / 108 / 75 | 0 / 0 / 101 |
+| 6mm/2s | 1 / 79 / 57 | 2 / 79 / 129 | 5 / 433 / 149 |
+| 8mm/2s | 1 / 108 / 80 | 2 / 207 / 155 | 5 / 433 / 153 |
+| 12mm/4s | 3 / 262 / 203 | 3 / 255 / 246 | 6 / 445 / 158 |
+
+`release` across all four seeds:
+
+```
+              4mm         6mm          8mm          12mm/4s
+bd6965a     1,2,1,2     1,2,3,1      1,2,1,1       3,22,25,2
+85492bb     1,1,1,1     2,1,2,2      2,2,2,2       3,2,19,3
+ring        0,1,2,1     5,5,6,1      5,9,20,6      6,21,16,7
+```
+
+Two things fall out of the middle row that matter to anyone reading §1. The
+front widening roughly doubles the open-bond count at every depth and lifts
+release from 1 to 2 — it is not nothing — and it does not change the shape of
+the problem, which is chips. And `bd6965a` already had a runaway at 12 mm on
+two seeds (22 and 25 plates) that §1 does not mention, because §1 quotes seed
+4242 only. **Any single-seed number here is noise.** That is not a slogan: at
+8 mm on the ring tree the four seeds read 5, 9, 20, 6.
+
+## The timestep column
+
+The resting shape of this solver is a function of the timestep, so this is not
+a free choice. Seed 4242, 8 mm, 2 s, same wall-clock duration:
+
+| tree | 1/120 (shipping) | 1/60 (older tests) |
+|---|---|---|
+| `bd6965a` | 1 plate / 108 mm² / 80 open | 0 / 0 / 39 |
+| `85492bb` | 2 / 207 / 155 | 2 / 207 / 142 |
+| ring | 5 / 433 / 153 | 6 / 468 / 128 |
+
+At `bd6965a` the difference is the whole result: at 1/60 that cell releases
+**nothing at all**. So none of the divergence from §1 is attributable to the
+timestep — §1 was taken at the shipping step and reproduces there — but any
+test in this repo still running at 1/60 (`shellSim.test.ts`'s `press` helper,
+and everything built on it) is exercising a measurably different body.
+
+## What the gates on this are
+
+`src/sim3d/releaseProbe.test.ts` gates the INSTRUMENT, not the shell: that
+`release` and `surviving` actually diverge, that every counted group is
+connected in the bond graph, that a cell is deterministic across two runs, and
+that `baseline()` is sixteen cells. Those four are the failure modes this
+measurement has actually suffered in this project.
