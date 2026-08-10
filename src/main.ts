@@ -30,8 +30,21 @@ import { surfaceNormal } from './sim3d/chart'
 import { DEFAULT_STICK, surfacePoint, trayYFor } from './sim3d/stickGeometry'
 
 /** Shards per coating, from the reference plate size for each material. */
+/*
+ * Plate counts, and hard wax's is set by what comes OFF rather than by what the
+ * network looks like standing still.
+ *
+ * Swept against the largest piece a squeeze frees, at 150 / 90 / 60 / 40 plates:
+ * the size in PLATES is stubbornly 2 at every one of them, while the area goes
+ * 224 -> 404 -> 381 -> 518 mm2. So the crack machinery frees pairs regardless of
+ * scale — that invariant is the real signature of what still needs fixing — but
+ * how big a piece READS is set here, by how big a plate is.
+ *
+ * 90 nearly doubles the area of a first break, to 404 mm2 against a median plate
+ * of 135, without going so coarse that the crack network stops being a network.
+ */
 const SHARD_COUNT: Record<string, number> = {
-  hardwax: 150,
+  hardwax: 90,
   chocolate: 90,
   sugarglass: 320,
   nailpolish: 260,
