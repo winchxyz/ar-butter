@@ -87,12 +87,36 @@ the whole task; an empty task list is not a stopping condition either.
 
 ### Known broken or unfinished, in the order I would take them
 
-1. **Sheets still do not come off whole.** The crack encloses regions of up to 24
-   plates — measured — and they leave a plate or three at a time. Adhesion
-   holding in proportion rather than absolutely bought 1 → 3 plates; the rest is
-   probably that `detach` is called per plate in the loop, so a qualifying
-   component only leaves as a group if every plate qualifies on the same step.
-   This is the biggest single gap between the toy and the reference footage.
+1. **Sheets still do not come off whole — and this one is fully designed, so
+   dispatch it first.** The plan is `docs/RING-PLAN.md`, produced by a
+   sixteen-agent pass and kept verbatim. Do not re-derive it.
+
+   The diagnosis: the crack opens a MESH, not a curve. 84 open bonds forming
+   117 junctions and 40 independent cycles, none of which encloses a region — it
+   eats plates from the inside rather than drawing a line around them. The plate
+   graph was never the constraint; hand-opening exactly the 14 boundary bonds of
+   a real 6-plate blob detaches all six, and the boundary-to-internal ratio
+   *improves* with size.
+
+   The design: track the region, not the curve. A ring carries the piece it is
+   cutting, so its front is a closed curve by construction; it grows toward
+   `flakeAreaMm2` (authored in every coating and read by nothing) and cuts its
+   own boundary with `share = 1 − open/total`, a statics identity rather than a
+   knob.
+
+   A compressed version was built and reverted. It measured **3–4 plates at
+   447–495 mm² across four layout seeds**, with light presses still chipping —
+   the right band — but skipped the plan's girth cap, zombie-seed fall-through
+   and compound release body, and reconciling the gates became trading one red
+   for another. The tree is at the last green state on purpose.
+
+   **Two measurement rules from that pass matter more than the design itself.**
+   The metric is *largest coherent single-step release* — plates leaving on the
+   same step AND adjacent in the bond graph — not "largest surviving non-main
+   component"; on one tree those read 1–3 and 1, and every previous session
+   measured the wrong one, twice by me. And piece size is strongly
+   seed-dependent (6, 20, 6, 7 at one setting), so **any single-seed number is
+   noise**. A "23 plates" figure I quoted was exactly that.
 2. **Nobody has used it on a real camera except the owner**, and every session so
    far has found something no test could. Scale, the summon threshold and
    `GRAIN_GAIN` in particular are calibrated against reasoning, not against a
@@ -130,12 +154,16 @@ measurement task and it should end with a number, not a fix.
 
 ## Traps that have already cost time
 
-- **Background agents write into this working tree.** One put a `process.env`
-  read into `shell.ts` and the whole app stopped loading in the browser; another
-  left directories of failing sweeps that read as a broken build. The test glob
-  and tsconfig now exclude `__*` and `_*` under `src/`, and `peellab/` and
-  `protolab/` are gitignored. If the app suddenly will not load, check
-  `git status` before anything else.
+- **Background agents write into this working tree, and one of them reverted
+  mine.** A finished change was measured, and by the time it was committed the
+  file was back at its previous state — `git status` clean, the edit simply
+  gone. Commit as soon as a change measures, not after the write-up. Separately,
+  one agent put a `process.env` read into `shell.ts` and the whole app stopped
+  loading in the browser; another left directories of failing sweeps that read
+  as a broken build. The test glob and tsconfig now exclude `__*` and `_*` under
+  `src/`, and `peellab/` and `protolab/` are gitignored. If the app suddenly will
+  not load, or an edit you are sure you made is absent, check `git status`
+  before anything else.
 - **`setCoating` rebuilds core, shell and sim.** Any probe holding references
   from before the call is measuring a ghost. This has produced published wrong
   numbers once already.
