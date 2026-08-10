@@ -63,6 +63,10 @@ const TUNING = {
 
   /** How much simulated motion counts as "full" squelch. */
   motionFullScale: 0.85,
+  /** Bottom of the pleasant-touch band, m/s. Below this a hand is barely moving. */
+  pleasantLow: 0.01,
+  /** Top of it. Above this the response dulls off. */
+  pleasantHigh: 0.1,
   /** Load below which the coating is merely held, and must be silent. */
   creakKnee: 0.45,
   /**
@@ -511,6 +515,27 @@ export class AsmrAudio {
    * 0.00 and a working one at 0.82-1.03, so the knee goes at 0.45 — clear of
    * rest, well below anything that is actually straining.
    */
+  /**
+   * How much of the sound a hand at this speed earns, 0-1.
+   *
+   * Pleasant-touch afferents fire hardest at 1-10 cm/s, and that is not a
+   * metaphor — it is the band the whole genre lives in. Slow hands should get
+   * the richest, most detailed response and fast flailing a dull one, which is
+   * good for the mood and doubles as an anti-spam mechanic: you cannot shake
+   * the toy into making a satisfying noise.
+   *
+   * Rises to 1 across the pleasant band and falls away above it, rather than
+   * simply increasing with speed the way the squelch bed alone did.
+   */
+  static touchQuality(speed: number): number {
+    if (speed <= 0) return 0
+    if (speed < TUNING.pleasantLow) return speed / TUNING.pleasantLow
+    if (speed <= TUNING.pleasantHigh) return 1
+    // Halves for every doubling past the band, so a flail is quiet but never
+    // silent — silence would read as a bug rather than as a reprimand.
+    return Math.max(0.15, TUNING.pleasantHigh / speed)
+  }
+
   static creak(load: number, strained: number): { gain: number; hz: number } {
     const t = clamp01(
       (load - TUNING.creakKnee) / (TUNING.creakFullLoad - TUNING.creakKnee),
@@ -640,7 +665,11 @@ export class AsmrAudio {
     this.crackleBedGain?.gain.setTargetAtTime(bedTarget, now, bedTau)
 
     const m = clamp01(motion / TUNING.motionFullScale)
-    const squelchTarget = m * m * TUNING.squelchGain
+    // Weighted by how PLEASANT the speed is, not just how fast it is. The bed
+    // used to grow with m^2 all the way up, so the loudest the toy ever got was
+    // somebody shaking it.
+    const quality = AsmrAudio.touchQuality(motion)
+    const squelchTarget = m * m * quality * TUNING.squelchGain
     const squelchTau = squelchTarget > this.squelchLevel ? TUNING.bedAttack : TUNING.bedRelease
     this.squelchLevel = squelchTarget
     this.squelchBedGain?.gain.setTargetAtTime(squelchTarget, now, squelchTau)

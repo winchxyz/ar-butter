@@ -359,24 +359,25 @@ the plane the grab commits to, to reach 1.53x — the grab deliberately refuses
 MediaPipe's z, so the pull is across the screen plane only. That wants a session
 with a real camera, not another measurement in the console.
 
-## 7. Nothing produces the artifact the product exists to produce
+## 7. Capture — done
 
-The premise is a viral-clip format, and there is no capture, no recording, no
-screenshot and no share in any shipping path. `__butter.capture`/`save` is
-DEV-only and POSTs to a Vite middleware that does not exist in a build. Because
-the audio is synthesised, a screen recorder loses it unless the user knows to
-enable tab audio — and audio is where most of the payload lives.
+`V` records the room and the object as one mp4 with the sound in it. The audio is
+tapped after the limiter, so a clip carries the same glue and ceiling as the live
+mix; the picture is composited rather than taken straight off the canvas,
+because in the augmented mode that canvas is transparent and its stream alone is
+a butter-shaped hole. mp4 first where the browser allows it, since a webm lands
+in a message thread as a file half of phones will not play inline. A silent
+recording — the audio context has not been started by a gesture yet — says so in
+the indicator rather than being discovered afterwards.
 
-`MediaRecorder` over `canvas.captureStream()` plus a `MediaStreamDestination` tap
-on the audio master is about a day, and it is the difference between a demo and a
-distribution format.
+## 8. Reward slow hands — done
 
-## 8. Reward slow hands
-
-Pleasant-touch response peaks at 1–10 cm/s. Richest sound and finest crack detail
-should live in the slow band, with fast flailing giving a dull, muddy response.
-Good for the mood, and it doubles as an anti-spam mechanic. Note this needs
-`core.motion` plumbed to the audio engine first (§3).
+`AsmrAudio.touchQuality` rises across 1–10 cm/s, the band pleasant-touch
+afferents fire hardest in, and falls away above it, halving per doubling to a
+floor of 0.15. The squelch bed used to grow with speed all the way up, so the
+loudest the toy ever got was somebody shaking it; now that is the quietest thing
+you can do with it that is not standing still. The floor is deliberate — full
+silence reads as a broken toy rather than as a reprimand.
 
 ---
 

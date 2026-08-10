@@ -53,3 +53,33 @@ describe('AsmrAudio.creak — the anticipation tell', () => {
     }
   })
 })
+
+describe('AsmrAudio.touchQuality — the slow-hands reward', () => {
+  it('peaks across the pleasant-touch band', () => {
+    // 1-10 cm/s is where pleasant-touch afferents fire hardest, and it is the
+    // band this whole genre lives in. Everything inside it should get the full
+    // response.
+    expect(AsmrAudio.touchQuality(0.01)).toBeCloseTo(1, 5)
+    expect(AsmrAudio.touchQuality(0.05)).toBeCloseTo(1, 5)
+    expect(AsmrAudio.touchQuality(0.1)).toBeCloseTo(1, 5)
+  })
+
+  it('gives a barely-moving hand almost nothing', () => {
+    expect(AsmrAudio.touchQuality(0)).toBe(0)
+    expect(AsmrAudio.touchQuality(0.002)).toBeLessThan(0.25)
+  })
+
+  it('dulls off when you flail', () => {
+    // Doubles as an anti-spam mechanic: you cannot shake the toy into making a
+    // satisfying noise, which the old response — growing with speed all the way
+    // up — actively rewarded.
+    const good = AsmrAudio.touchQuality(0.06)
+    expect(AsmrAudio.touchQuality(0.3)).toBeLessThan(good * 0.5)
+    expect(AsmrAudio.touchQuality(1.0)).toBeLessThan(good * 0.2)
+  })
+
+  it('never goes fully silent, however hard you shake it', () => {
+    // Silence would read as a broken toy rather than as a reprimand.
+    expect(AsmrAudio.touchQuality(50)).toBeGreaterThan(0.1)
+  })
+})
