@@ -100,6 +100,19 @@
         text-align: center;
       }
 
+      /* Deliberately loud. A recording running without the player knowing is
+         the one state this must never be in. */
+      #record-hint {
+        position: absolute;
+        z-index: 3;
+        right: 1.1rem;
+        top: 1.1rem;
+        font: 600 13px/1.4 ui-monospace, Menlo, monospace;
+        color: #ff6b5a;
+        text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+        pointer-events: none;
+      }
+
       #hud {
         z-index: 3;
         position: absolute;
@@ -180,6 +193,7 @@
         <div id="camera-hint">looking for a hand…</div>
       </div>
       <div id="hud"></div>
+      <div id="record-hint"></div>
     </div>
 
     <div id="curtain">

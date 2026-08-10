@@ -182,6 +182,24 @@ const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
 export class AsmrAudio {
   private ctx: AudioContext | null = null
   private master: GainNode | null = null
+  /** End of the chain, after the limiter. What a recording should hear. */
+  private tail: AudioNode | null = null
+
+  /**
+   * A stream of exactly what the speakers are getting.
+   *
+   * The whole premise is a clip somebody shares, and the sound is SYNTHESISED —
+   * a screen recorder captures none of it unless the user knows to turn on tab
+   * audio, which nobody does. Tapping after the limiter means the recording has
+   * the same glue and the same ceiling as the live mix rather than a raw sum
+   * that clips the moment two plates go at once.
+   */
+  captureStream(): MediaStream | null {
+    if (!this.ctx || !this.tail) return null
+    const dest = this.ctx.createMediaStreamDestination()
+    this.tail.connect(dest)
+    return dest.stream
+  }
   private noise: AudioBuffer | null = null
   private activeVoices = 0
 
@@ -265,6 +283,7 @@ export class AsmrAudio {
     comp.connect(limiter)
     limiter.connect(ctx.destination)
     this.master = master
+    this.tail = limiter
 
     this.noise = this.makeNoiseBuffer(ctx, 2)
     this.buildBeds(ctx, master)

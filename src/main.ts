@@ -16,6 +16,7 @@ import { CoreLattice, FLOATING_CORE, PHYSICS_DT, type SphereContact } from './si
 import { Debris } from './sim3d/debris'
 import { Shell } from './sim3d/shell'
 import { ShellSim, type FractureEvent } from './sim3d/shellSim'
+import { Recorder } from './capture/recorder'
 import { Camera, CameraError } from './input/camera'
 import { HandContactMapper } from './input/handContacts'
 import { handOpenness } from './input/handPose'
@@ -167,6 +168,8 @@ window.addEventListener('keydown', (e) => {
     mode = mode === 'camera' ? 'mouse' : 'camera'
   } else if (key === 'a' && mode === 'camera') {
     setAugmented(!augmented)
+  } else if (key === 'v') {
+    void toggleRecording()
   } else if (key === 's') {
     // Cycle how much of the shell clings instead of dropping. The coating's own
     // `adhesion` is the default; this overrides it so the same stick can be
@@ -569,6 +572,54 @@ function recallCheck(now: number): boolean {
 const _recallCentre = new Vector3()
 let recallFor = 0
 
+/**
+ * Record the thing, with its sound, as one file.
+ *
+ * The premise is a clip somebody sends to somebody else and there was no capture
+ * in any shipping path at all — the only one that existed POSTed to a Vite dev
+ * middleware that does not exist in a build. A screen recorder is not a
+ * substitute, because the audio is synthesised and it captures none of it unless
+ * the user knows to turn on tab audio.
+ */
+const recorder = new Recorder()
+
+async function toggleRecording(): Promise<void> {
+  if (recorder.recording) {
+    const blob = await recorder.stop()
+    if (!blob) {
+      recordHint.textContent = 'nothing recorded'
+      return
+    }
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `ar-butter.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`
+    a.click()
+    // Revoked on the next tick rather than immediately: Safari has not started
+    // reading the blob when click() returns.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    recordHint.textContent = ''
+    return
+  }
+  const track = audio.captureStream()
+  const ok = recorder.start({
+    canvas,
+    video: mode === 'camera' && camera ? camera.video : null,
+    mirrored: mode === 'camera',
+    audio: track,
+  })
+  // A silent clip is worth saying out loud. The audio context only runs after a
+  // user gesture, so starting a recording before anything has been touched
+  // records the picture and none of the sound — which is most of the point.
+  recordHint.textContent = !ok
+    ? 'recording unavailable in this browser'
+    : track
+      ? '● REC'
+      : '● REC (no sound — press M or touch it first)'
+}
+
+const recordHint = document.getElementById('record-hint') as HTMLElement
+
 function setSceneVisible(on: boolean): void {
   scene.core.visible = on
   scene.shell.batch.visible = on
@@ -828,6 +879,11 @@ function frame(now: number): void {
     scene.setCursors(pts, cols, scales)
   } else {
     scene.setCursors([], [], [])
+  }
+
+  if (recorder.recording && recordHint.textContent?.startsWith('● REC')) {
+    const silent = recordHint.textContent.includes('no sound')
+    recordHint.textContent = `● REC ${recorder.elapsed.toFixed(0)}s${silent ? ' (no sound)' : ''}`
   }
 
   const inputLabel =

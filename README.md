@@ -33,6 +33,7 @@ npm run dev        # http://127.0.0.1:5173
 | `M` | mute |
 | `F` | toggle hands / mouse (only once the camera has started) |
 | `A` | augmented room / studio (hands mode only) |
+| `V` | start / stop recording — saves an mp4 with the sound in it |
 | `S` | cycle how much of the shell clings: coating default → 0% → 50% → 85% → 100% |
 
 ### With your hands
