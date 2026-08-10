@@ -31,6 +31,12 @@ export class ShellRenderer {
   private readonly instanceOf: Int32Array
   /** Public so the scene can patch a grain term into it for the room. */
   readonly material: MeshPhysicalMaterial
+  /**
+   * How hard the pour bends the highlight. A uniform rather than a literal so
+   * its cost to the tonal range can be MEASURED — `__butter.look()` gates the
+   * range at 90 levels and a relief that eats into that is not worth having.
+   */
+  readonly pourRelief = { value: 0.006 }
 
   constructor(shell: Shell, coating: CoatingMaterial) {
     const a = coating.appearance
@@ -71,6 +77,7 @@ export class ShellRenderer {
       // is paler than its surface; wax's is near-white.
       shader.uniforms.uWallColor = { value: srgb(wallColorFor(coating)) }
       shader.uniforms.uWallRough = { value: 0.85 }
+      shader.uniforms.uPourRelief = this.pourRelief
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -93,6 +100,7 @@ export class ShellRenderer {
           '#include <common>',
           `#include <common>
            uniform vec3 uWallColor;
+           uniform float uPourRelief;
            uniform float uWallRough;
            varying float vFace;
            varying vec2 vStickUv;
@@ -102,12 +110,21 @@ export class ShellRenderer {
              p += dot( p, p + 34.12 );
              return fract( p.x * p.y );
            }
-           float noisePour( vec2 p ) {
+           // PERIODIC in y, because y is the way round the stick and the seam
+           // where the parameterisation wraps lands on the front centreline —
+           // pointing straight at the camera, which stickGeometry.ts already
+           // warns is the worst place in the object for one. Wrapping the
+           // lattice makes the noise meet itself there instead of jumping.
+           float noisePour( vec2 p, float periodY ) {
              vec2 i = floor( p ), f = fract( p );
              vec2 w = f * f * ( 3.0 - 2.0 * f );
+             vec2 i0 = vec2( i.x, mod( i.y, periodY ) );
+             vec2 i1 = vec2( i.x + 1.0, mod( i.y, periodY ) );
+             vec2 i2 = vec2( i.x, mod( i.y + 1.0, periodY ) );
+             vec2 i3 = vec2( i.x + 1.0, mod( i.y + 1.0, periodY ) );
              return mix(
-               mix( hashPour( i ), hashPour( i + vec2( 1.0, 0.0 ) ), w.x ),
-               mix( hashPour( i + vec2( 0.0, 1.0 ) ), hashPour( i + vec2( 1.0, 1.0 ) ), w.x ),
+               mix( hashPour( i0 ), hashPour( i1 ), w.x ),
+               mix( hashPour( i2 ), hashPour( i3 ), w.x ),
                w.y );
            }`,
         )
@@ -118,13 +135,22 @@ export class ShellRenderer {
 
            // Pour texture, evaluated in STICK space so it stays continuous
            // across plate boundaries. Hand-dipped wax is never uniform: it runs
-           // and pools, so thickness and gloss vary in soft bands that mostly
-           // follow gravity. A perfectly even coat is the giveaway that a
-           // surface was generated rather than dipped.
+           // and pools, so thickness and gloss vary in soft bands that follow
+           // gravity. A perfectly even coat is the giveaway that a surface was
+           // generated rather than dipped.
+           //
+           // x runs ALONG the 115 mm stick, y goes the ~100 mm way around it, so
+           // gravity is y. A feature elongates along whichever axis it is
+           // sampled at FEWER cycles — and the drip term used to take 9 cycles
+           // in x against 22.5 in y, stretching every run along the stick into
+           // horizontal bands lying across gravity, reading as machining marks.
+           // The comment sitting here claimed they followed gravity. Swapped:
+           // 40.5 cycles along the stick against 5 around it, so runs are long
+           // and narrow the way a drip is.
            vec2 puv = vStickUv * vec2( 9.0, 5.0 );
-           float drip = noisePour( puv * vec2( 1.0, 4.5 ) );
-           float pool = noisePour( puv * 0.6 + 11.3 );
-           float grain = noisePour( puv * 26.0 );
+           float drip = noisePour( puv * vec2( 4.5, 1.0 ), 5.0 );
+           float pool = noisePour( puv * 0.6 + 11.3, 3.0 );
+           float grain = noisePour( puv * 26.0, 130.0 );
 
            float thickness = 0.55 * pool + 0.30 * drip + 0.15 * grain;
            diffuseColor.rgb *= 0.90 + 0.16 * thickness;
@@ -142,6 +168,35 @@ export class ShellRenderer {
            // coat's transparency and every break becomes invisible — which is
            // exactly what happened the moment the coat was made see-through.
            diffuseColor.a = mix( diffuseColor.a, 1.0, isWall );`,
+        )
+        // The pour has to BEND THE HIGHLIGHT, not just tint it.
+        //
+        // Until now it wrote diffuse colour and roughness only, which leaves the
+        // highlight geometrically perfect — and in a high-key setup almost all
+        // of what says "poured by hand" is how the specular streak wobbles as it
+        // crosses a run or a pool. Modulating gloss alone still reads as a
+        // smooth manufactured surface with a pattern printed on it.
+        //
+        // Mikkelsen's derivative bump, which needs no tangent frame: the surface
+        // gradient of the height field is recovered from screen-space
+        // derivatives of the height and of the view position. Injected after
+        // `normal_fragment_maps`, where `normal` exists and nothing downstream
+        // has used it yet.
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+           {
+             float hx = dFdx( thickness );
+             float hy = dFdy( thickness );
+             vec3 dpx = dFdx( -vViewPosition );
+             vec3 dpy = dFdy( -vViewPosition );
+             vec3 r1 = cross( dpy, normal );
+             vec3 r2 = cross( normal, dpx );
+             float det = dot( dpx, r1 );
+             vec3 grad = ( r1 * hx + r2 * hy ) / max( abs( det ), 1e-8 );
+             // Flat on a fresh break: a fracture face was never poured on.
+             normal = normalize( normal - grad * ( uPourRelief * ( 1.0 - isWall ) ) );
+           }`,
         )
         // A broken edge has no clearcoat. Leaving it on makes the fracture read
         // as polished plastic and collapses the whole white/glossy contrast.

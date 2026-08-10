@@ -95,6 +95,12 @@ export class ButterScene {
       // For the augmented mode, where the webcam image shows through.
       alpha: true,
     })
+    // OPAQUE by default. Asking for an alpha buffer flips three's default clear
+    // alpha to 0, so the studio backdrop went see-through the moment the
+    // augmented mode needed the buffer at all — the page's own background showed
+    // through and `__butter.look()` fell from 93.1 range and 72.5 contact to
+    // 87.4 and 10.2. The augmented mode clears it again when it needs to.
+    this.renderer.setClearAlpha(1)
     this.renderer.outputColorSpace = SRGBColorSpace
     // NEUTRAL, not ACESFilmic. ACES pre-multiplies by exposure/0.6, so the old
     // 0.92 was an effective 1.53x and parked the whole object in the shoulder,
@@ -689,7 +695,16 @@ export class ButterScene {
    * conversion.
    */
   private addGrain(material: MeshStandardMaterial | MeshPhysicalMaterial): void {
-    material.onBeforeCompile = (shader) => {
+    // COMPOSED with whatever the material already had, never assigned over it.
+    // `onBeforeCompile` is a single slot, and the shell arrives with its own
+    // patch already in it — the whole pour texture. Assigning here silently
+    // deleted it: the wax shipped with no runs, no pools and no grain
+    // modulation at all, and nothing failed, because a shader that lost a
+    // feature still compiles. Caught only by asking the compiled source whether
+    // `float thickness` was still in it.
+    const previous = material.onBeforeCompile
+    material.onBeforeCompile = (shader, renderer) => {
+      previous?.call(material, shader, renderer)
       shader.uniforms.uGrain = this.grain
       shader.uniforms.uGrainSeed = this.grainSeed
       shader.fragmentShader = shader.fragmentShader
