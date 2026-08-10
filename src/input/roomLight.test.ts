@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { estimateRoomLight } from './roomLight'
+import { estimateGrain, estimateRoomLight } from './roomLight'
 
 /** Paint a frame from a function of its normalised coordinates. */
 function frame(
@@ -90,5 +90,72 @@ describe('estimateRoomLight', () => {
   it('survives a frame that is not there yet', () => {
     expect(estimateRoomLight(new Uint8ClampedArray(0), 0, 0).luma).toBe(0.5)
     expect(estimateRoomLight(new Uint8ClampedArray(4), 32, 18).dx).toBe(0)
+  })
+})
+
+describe('estimateGrain', () => {
+  const W = 32
+  const H = 18
+
+  /** A flat frame with pseudo-random noise of amplitude `amp` (0-255). */
+  function noisy(base: number, amp: number, seed: number): Uint8ClampedArray {
+    const d = new Uint8ClampedArray(W * H * 4)
+    let s = seed
+    for (let i = 0; i < W * H; i++) {
+      // Deterministic: Math.random would make this test flap.
+      s = (s * 1664525 + 1013904223) >>> 0
+      const v = base + ((s / 0xffffffff) * 2 - 1) * amp
+      d[i * 4] = v
+      d[i * 4 + 1] = v
+      d[i * 4 + 2] = v
+      d[i * 4 + 3] = 255
+    }
+    return d
+  }
+
+  it('is zero for a perfectly still camera', () => {
+    const f = noisy(120, 0, 1)
+    expect(estimateGrain(f, f, W, H)).toBe(0)
+  })
+
+  it('rises with the noise', () => {
+    const quiet = estimateGrain(noisy(120, 2, 1), noisy(120, 2, 2), W, H)
+    const loud = estimateGrain(noisy(120, 20, 1), noisy(120, 20, 2), W, H)
+    expect(quiet).toBeGreaterThan(0)
+    expect(loud).toBeGreaterThan(quiet * 3)
+  })
+
+  it('ignores a moving hand', () => {
+    // Sensor noise everywhere, plus HALF the frame changed completely. Motion
+    // must not be read as grain, or the object gets grainier whenever the
+    // player waves. A median shifted 50% on a quarter of the frame; the lower
+    // quartile does not move until three quarters of the picture is in motion,
+    // which is no longer a hand.
+    const a = noisy(120, 3, 1)
+    const b = noisy(120, 3, 2)
+    const moved = new Uint8ClampedArray(b)
+    for (let i = 0; i < (W * H) / 2; i++) {
+      moved[i * 4] = 250
+      moved[i * 4 + 1] = 250
+      moved[i * 4 + 2] = 250
+    }
+    const still = estimateGrain(a, b, W, H)
+    const waving = estimateGrain(a, moved, W, H)
+    // No fixed quantile of a mixture is exactly motion-proof, so the gate is a
+    // BOUND rather than a claim of invariance: within a factor of two while half
+    // the picture moves, which the smoothing at the call site absorbs. A mean
+    // over the same two frames is about a hundred times the still value, and
+    // that is what "the object boils whenever you wave" looks like.
+    expect(waving).toBeLessThan(still * 2.5)
+    let mean = 0
+    for (let i = 0; i < W * H; i++) {
+      mean += Math.abs(a[i * 4]! - moved[i * 4]!) / 255
+    }
+    mean /= W * H
+    expect(mean).toBeGreaterThan(still * 20)
+  })
+
+  it('has nothing to say about the first frame', () => {
+    expect(estimateGrain(null, noisy(120, 10, 1), W, H)).toBe(0)
   })
 })

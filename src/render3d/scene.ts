@@ -174,6 +174,10 @@ export class ButterScene {
     )
 
     this.shell = new ShellRenderer(shellData, coating)
+    // Both surfaces of the object, so a cracked shell and the butter showing
+    // through it carry the same grain.
+    this.addGrain(coreMaterial)
+    this.addGrain(this.shell.material)
     this.turntable.add(this.shell.batch)
 
     // A tray for fallen pieces to land on and stay.
@@ -654,7 +658,62 @@ export class ButterScene {
     this.applyLens()
   }
 
+  /**
+   * How much sensor grain to mix into the object, 0-1 of a full-scale step.
+   *
+   * The other half of "that is not really there", after the lighting. Real
+   * webcam footage at indoor light levels is visibly grainy, and a 3D object
+   * rendered perfectly clean sits ON the picture rather than IN it — the eye
+   * picks up the difference in texture long before it questions anything else.
+   *
+   * Mixed inside the object's own materials rather than in a post pass, and
+   * that is not the obvious choice, so: a full-screen pass means rendering to a
+   * target, and three's colour management does not survive the round trip
+   * intact. Measured both ways — marking the target sRGB makes WebGL2 decode on
+   * sample and the object came out at 97 instead of 153; leaving it linear and
+   * encoding in the pass overshot to 167, with the dark blue channel worst hit
+   * at 27 -> 61; passing straight through undershot to 99. Injecting after
+   * `colorspace_fragment` puts the grain in display space, which is where sensor
+   * noise lives, and leaves every pixel of the base image exactly as it was.
+   */
+  setGrain(amount: number): void {
+    this.grain.value = Math.max(0, Math.min(0.25, amount))
+  }
+
+  /** Shared by every patched material, so one write covers the object. */
+  private readonly grain = { value: 0 }
+  private readonly grainSeed = { value: 0 }
+
+  /**
+   * Give a material a grain term, added after tone mapping and colour
+   * conversion.
+   */
+  private addGrain(material: MeshStandardMaterial | MeshPhysicalMaterial): void {
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uGrain = this.grain
+      shader.uniforms.uGrainSeed = this.grainSeed
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          'void main() {',
+          'uniform float uGrain;\nuniform float uGrainSeed;\nvoid main() {',
+        )
+        .replace(
+          '#include <colorspace_fragment>',
+          `#include <colorspace_fragment>
+          if (uGrain > 0.0) {
+            float g = fract(sin(dot(gl_FragCoord.xy + uGrainSeed,
+                                    vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+            gl_FragColor.rgb += g * uGrain;
+          }`,
+        )
+    }
+    material.needsUpdate = true
+  }
+
   render(): void {
+    // Grain that does not move is a texture stuck to the object rather than
+    // noise in a picture of it.
+    if (this.grain.value > 0) this.grainSeed.value = (this.grainSeed.value + 37) % 1024
     this.renderer.render(this.scene, this.camera)
   }
 

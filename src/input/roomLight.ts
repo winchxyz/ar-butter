@@ -117,3 +117,60 @@ export function estimateRoomLight(
 }
 
 const clamp = (v: number): number => Math.max(-1, Math.min(1, v))
+
+/**
+ * How grainy the camera is, from two consecutive frames.
+ *
+ * A clean render over a noisy image is the other half of "that is not really
+ * there", after the lighting: real webcam footage at indoor light levels is
+ * visibly grainy, and a 3D object with none of that grain sits on top of the
+ * picture rather than in it.
+ *
+ * TEMPORAL difference, not spatial. Spatial high-frequency energy cannot tell
+ * sensor noise from a patterned shirt or a bookcase, and would have the object
+ * get grainier every time the player sat in front of a busy background. What
+ * changes between two frames of a still scene is noise and nothing else.
+ *
+ * A LOW QUANTILE, not the mean and not even the median, because hands move.
+ * Pixels that changed a lot are motion, and an average follows them straight
+ * away — measured, an average over frames with half the picture moving reads
+ * about a hundred times the still value.
+ *
+ * A TRIMMED MEAN over the smaller half. Two failed attempts are worth recording
+ * because each looks obviously right: a plain median shifts 50% high on a hand
+ * covering a quarter of the frame, and a low percentile runs straight into the
+ * eight-bit quantisation floor — at the tenth percentile a quiet camera reads
+ * exactly zero, because more than a tenth of its pixels did not change at all.
+ * Averaging the lower half avoids both.
+ *
+ * It is still not exactly motion-proof, and claiming otherwise would be a lie:
+ * this is a statistic of a MIXTURE, so where it lands inside the noise part
+ * drifts as the mixture ratio does. What it buys is a BOUND — inside a factor
+ * of about two even when half the frame is moving — which the heavy smoothing
+ * at the call site absorbs.
+ *
+ * Returns 0 for the first frame, when there is no previous one to difference
+ * against.
+ */
+export function estimateGrain(
+  prev: Uint8ClampedArray | null,
+  next: Uint8ClampedArray,
+  width: number,
+  height: number,
+): number {
+  const n = width * height
+  if (!prev || n <= 0 || prev.length < n * 4 || next.length < n * 4) return 0
+
+  const diffs = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const j = i * 4
+    const a = luminance(prev[j]!, prev[j + 1]!, prev[j + 2]!)
+    const b = luminance(next[j]!, next[j + 1]!, next[j + 2]!)
+    diffs[i] = Math.abs(a - b)
+  }
+  diffs.sort()
+  const half = Math.max(1, n >> 1)
+  let sum = 0
+  for (let i = 0; i < half; i++) sum += diffs[i]!
+  return sum / half
+}

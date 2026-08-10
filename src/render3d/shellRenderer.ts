@@ -29,7 +29,8 @@ function srgb(c: readonly number[]): Color {
 export class ShellRenderer {
   readonly batch: BatchedMesh
   private readonly instanceOf: Int32Array
-  private readonly material: MeshPhysicalMaterial
+  /** Public so the scene can patch a grain term into it for the room. */
+  readonly material: MeshPhysicalMaterial
 
   constructor(shell: Shell, coating: CoatingMaterial) {
     const a = coating.appearance

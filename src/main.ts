@@ -19,7 +19,7 @@ import { ShellSim, type FractureEvent } from './sim3d/shellSim'
 import { Camera, CameraError } from './input/camera'
 import { HandContactMapper } from './input/handContacts'
 import { handOpenness } from './input/handPose'
-import { estimateRoomLight } from './input/roomLight'
+import { estimateGrain, estimateRoomLight } from './input/roomLight'
 import { LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
 import { HandOverlay } from './input/handOverlay'
@@ -403,6 +403,11 @@ function setAugmented(on: boolean): void {
   cameraPanel.classList.toggle('ar', on)
   // No floor and much wider walls: the room is the player's, and the visible
   // frame is 577 mm across rather than the studio's 165 mm.
+  if (!on) {
+    scene.setGrain(0)
+    prevRoomPixels = null
+    roomGrain = 0
+  }
   if (on) core.setBounds(-Infinity, 0.32, 0.32)
   else core.setBounds(trayYFor(shape), 0.14, 0.05)
   // Cracked wax has nowhere to land in a room that is not a studio: it falls
@@ -438,6 +443,15 @@ const ROOM_BLEND = 0.12
 let roomCanvas: HTMLCanvasElement | null = null
 let roomCtx: CanvasRenderingContext2D | null = null
 let roomSampledAt = 0
+let prevRoomPixels: Uint8ClampedArray | null = null
+let roomGrain = 0
+/**
+ * Measured sensor noise to rendered grain. The 32x18 downsample averages about
+ * 20x20 source pixels per sample, which suppresses the noise by roughly the
+ * square root of that — so the figure coming back is a small fraction of what a
+ * viewer sees at full resolution, and this puts it back.
+ */
+const GRAIN_GAIN = 14
 const roomLight = { r: 0.5, g: 0.5, b: 0.5, luma: 0.45, dx: 0, dy: 0 }
 
 function sampleRoomLight(now: number): void {
@@ -457,6 +471,15 @@ function sampleRoomLight(now: number): void {
   roomCtx.drawImage(video, 0, 0, roomCanvas.width, roomCanvas.height)
   const px = roomCtx.getImageData(0, 0, roomCanvas.width, roomCanvas.height)
   const next = estimateRoomLight(px.data, roomCanvas.width, roomCanvas.height, true)
+
+  // Grain, from how much the picture changes between samples with nothing
+  // moving. GRAIN_GAIN turns "how noisy the sensor is" into "how much to mix
+  // into the object": the downsample averages 20x20 source pixels per sample, so
+  // the measured figure is far below the per-pixel noise the eye actually sees.
+  const grain = estimateGrain(prevRoomPixels, px.data, roomCanvas.width, roomCanvas.height)
+  prevRoomPixels = new Uint8ClampedArray(px.data)
+  roomGrain += (Math.min(0.25, grain * GRAIN_GAIN) - roomGrain) * ROOM_BLEND
+  scene.setGrain(roomGrain)
 
   roomLight.r += (next.r - roomLight.r) * ROOM_BLEND
   roomLight.g += (next.g - roomLight.g) * ROOM_BLEND
