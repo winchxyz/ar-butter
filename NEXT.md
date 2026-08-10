@@ -168,15 +168,23 @@ Both of the last two are measurable rather than a matter of taste, and
 8 kHz −2.0 · 14 kHz −9.6 — so 5 kHz is the minimum, which is the point.
 Interaural cross-correlation of a bed: **1.0 → −0.004**.
 
-What is left:
+Both remaining items are now done, and the anticipation tell only worked once
+the question changed.
 
-- **Ship the anticipation tell.** Tingles are predicted from a window 1500–750 ms
-  *before* them. `evaluateBonds()` already computes `worst = max(strain −
-  threshold)` across every bond and then discards it into a local.
-- **All five coatings sound identical.** `AsmrAudio` never receives a
-  `CoatingMaterial`; the per-material `f0`/`q`/`nModes`/`noiseRatio`/
-  `crackleLambda` block is dead data. Chocolate should be one tonal SNAP and
-  sugar glass a shatter — that is most of the reason to have five presets.
+The brief asked to PREDICT a crack 1500–750 ms ahead, on the research finding
+that tingles are anticipated from that window. That cannot be built here and the
+attempt is worth recording rather than quietly dropping: fracture is
+Weibull-scattered and no candidate signal gave a usable lead at that horizon.
+What does work is sonifying the state instead. `ShellSim.peakLoad` and
+`strainedCount` report how close the worst intact bond is and how many are
+working — both were already being computed inside `evaluateBonds` and thrown
+away — and wax under load genuinely creaks before it snaps, so tension rises
+into the crack rather than the crack arriving out of silence.
+
+Calibrated against the shipped mapper, not taste. A settled shell measures 8e-6;
+a caliper squeeze runs 3.43, 3.65, 1.72, 1.41, 1.22 as the gap closes. Full
+scale at load 1 — which looks right, since 1 is a bond at its threshold —
+pinned the entire squeeze at maximum and made the tell a switch.
 
 ## 4. Hand verbs, and the augmented room
 
