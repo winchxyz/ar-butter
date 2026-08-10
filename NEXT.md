@@ -56,29 +56,55 @@ under load (0.451 ms before fatigue, so +9 %); 0.167 ms to skin 5,883 core verts
 
 ---
 
-## 1. Big pieces — the diagnosis was wrong, here is the measured one
+## 1. Big pieces — diagnosed properly, designed, not yet built
 
-**Correction, and it invalidates a lot of what was written below.** A probe that
-reported the largest freed piece as "2 plates at every shell density" was holding
-a reference to the shell taken before `setCoating` rebuilt it, and reading a
-stale simulation. Measured properly on the shipping build: during a 15 s squeeze
-of a 90-plate shell, components of up to **29 plates** form, and multi-plate
-components exist in 3168 of the step-observations against 17241 single-plate
-ones.
+A sixteen-agent design pass settled this. The plan is in `docs/RING-PLAN.md`,
+kept verbatim; **it is the first task to dispatch.**
 
-So the crack machinery CAN enclose a region — that was never the blocker. What
-stops those regions leaving as one piece has to be in the detach conditions in
-`updateComponents`: a single clinging plate anchors a whole component, and a
-component only goes once its widest boundary gap passes `GAP_TO_FALL`. Measure
-those two before touching anything else.
+**What is actually wrong.** The crack does not fail to travel far enough — it
+opens a MESH rather than a curve. Measured: 84 open bonds forming 117 junctions,
+7 curves and 40 independent cycles, and not one of those cycles encloses a
+region. Ten plates end with every bond open while the crack never once closes on
+itself. It eats plates from the inside instead of drawing a line around them.
 
-Also measured, and still true: freeing a 6-plate piece means opening about 18
-boundary bonds while keeping 10 internal ones shut, and for 12 plates 21–30
-against 24–25 (150-plate shell, mean degree 5.92). And making TIP_RELIEF
-directional — full ahead of the crack, none to the flanks — is refuted: open
-bonds fell 147 → 62 and the largest piece 3 → 1.
+**The graph was never the constraint**, which inverts what an earlier note here
+claimed. Hand-opening exactly the 14 boundary bonds of a real 6-plate blob during
+a squeeze detaches all six. The boundary-to-internal ratio IMPROVES with size —
+3.90:1 at K=3, 1.70:1 at K=6, 0.93:1 at K=12, 0.66:1 at K=20 — so cost per plate
+freed falls from 3.8 bonds to 1.5. The graph rewards big sheets.
 
-## 1z. The original notes, kept because parts still hold
+**The fix is to track the region, not the curve.** A ring carries the piece it is
+cutting; its front is the whole boundary of a connected plate set, closed by
+construction. It grows toward `flakeAreaMm2` — a field authored in every coating
+since the material system landed and read by nothing — and opens its own boundary
+with `share = 1 - open/total`, which is a statics identity rather than a knob: the
+survivors of a part-cut ring carry what the whole ring carried, so the cut
+crosses ground a tip front died on.
+
+**Partially implemented and reverted.** The ring reached 3-4 plates at 447-495
+mm2, stable across four layout seeds at 8 and 12 mm, with light presses still
+chipping — but it skipped three of the plan's own safeguards (girth cap,
+zombie-seed fall-through, compound release body) and left three gates red. The
+tree is back at the last green state deliberately.
+
+**Two measurement rules the plan establishes, and they matter more than the
+design.** First, the metric is *largest coherent single-step release* — plates
+that leave on the same step AND are adjacent in the bond graph — not "largest
+surviving non-main component". On the same tree those read 1-3 and 1. Every
+previous session in this repo measured the wrong one, including twice by me.
+Second, piece size is strongly seed-dependent: 6, 20, 6, 7 at one setting. Any
+single-seed number is noise. A "23 plates" figure quoted earlier here was exactly
+that.
+
+**Refuted, so nobody spends the afternoon on it.** Making TIP_RELIEF directional
+— full ahead of the crack, none to the flanks — takes open bonds from 147 to 62
+and the largest piece from 3 to 1. A counterfactual with TIP_RELIEF at zero
+still gives a largest piece of 1, so it is not the cap either way. And widening
+the tip front to four candidates with load-aware ranking, which sounds like the
+obvious fix and is what the tree currently carries, measures 1-2 plates typical
+with a runaway tail of 15 at 12 mm.
+
+## 1z. The original notes## 1z. The original notes, kept because parts still hold
 
 Fatigue now exists, so working a patch progresses — see "Just fixed". What is
 still wrong is the *shape* of what comes off.
