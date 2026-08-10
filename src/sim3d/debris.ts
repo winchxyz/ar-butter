@@ -79,6 +79,12 @@ export class Debris {
   /** Shards knocked clean out of the play area. Not drawn at all any more. */
   private readonly lost = new Set<number>()
   private trayY = 0
+  /** The tray slab, kept so a room without one can drop it. */
+  private groundBody: unknown = null
+  /** Half-width of the region a piece may occupy before it is culled, metres. */
+  private playHalf = PLAY_HALF
+  /** How far below the tray a piece falls before it is given up on, metres. */
+  private cullBelow = 0.05
   private lastSpeed = new Map<number, number>()
   /** Kinematic stand-in for the stick, so debris does not fall through it. */
   /** One kinematic box per PIECE of the object. See syncObstacles. */
@@ -124,6 +130,28 @@ export class Debris {
       rapier.ColliderDesc.cuboid(0.5, HALF, 0.5).setFriction(0.9).setRestitution(0.05),
       ground,
     )
+    this.groundBody = ground
+  }
+
+  /**
+   * Take the tray away, for a room that has one of its own.
+   *
+   * With the studio tray hidden the slab is still there and still catching wax:
+   * plates would settle into a neat layer 31 mm below the middle of the player's
+   * kitchen, resting on nothing. Falling out of frame is both the honest
+   * behaviour and the better one — you crack wax off something and it drops away
+   * — so the collider goes and the cull distance grows to let a piece leave the
+   * picture before it is given up on. The frame is 325 mm tall at the assumed
+   * hand distance, so 350 mm of fall clears it.
+   */
+  setGrounded(on: boolean, playHalf = PLAY_HALF, cullBelow = 0.05): void {
+    this.playHalf = playHalf
+    this.cullBelow = cullBelow
+    const world = this.world as { removeRigidBody?: (b: unknown) => void } | null
+    if (!on && this.groundBody && world?.removeRigidBody) {
+      world.removeRigidBody(this.groundBody)
+      this.groundBody = null
+    }
   }
 
   /**
@@ -220,9 +248,9 @@ export class Debris {
       // off the tray was 65 metres down four seconds later, still being drawn.
       // Cull it rather than tracking a body that can never come back.
       const gone =
-        t.y < this.trayY - 0.05 ||
-        Math.abs(t.x) > PLAY_HALF ||
-        Math.abs(t.z) > PLAY_HALF
+        t.y < this.trayY - this.cullBelow ||
+        Math.abs(t.x) > this.playHalf ||
+        Math.abs(t.z) > this.playHalf
       if (gone) {
         world.removeRigidBody(body)
         this.bodies.delete(shardIndex)

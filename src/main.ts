@@ -131,6 +131,8 @@ let augmented = false
 let spawned = false
 /** How long the summoning gesture has been held, ms. */
 let openFor = 0
+/** False while a hand is still holding the pose that summoned the butter. */
+let armed = true
 
 canvas.addEventListener('pointermove', (e) => {
   const rect = canvas.getBoundingClientRect()
@@ -383,6 +385,15 @@ function updateSummon(frame: InputFrame): void {
   sim.rebaseline()
   spawned = true
   openFor = 0
+  // The gesture leaves the hand in a pose that is already a cocked caliper: an
+  // open palm straddles the stick by definition, which is exactly what arms a
+  // squeeze. Let it stand and the butter is crushed the instant it arrives, by
+  // a hand doing nothing more deliberate than relaxing. So the caliper has to
+  // be earned again, and it cannot be earned until the hand stops being open —
+  // which is a thing hands do on their own within a moment of being asked to
+  // hold still.
+  handMapper.reset()
+  armed = false
   setSceneVisible(true)
 }
 
@@ -394,12 +405,16 @@ function setAugmented(on: boolean): void {
   // frame is 577 mm across rather than the studio's 165 mm.
   if (on) core.setBounds(-Infinity, 0.32, 0.32)
   else core.setBounds(trayYFor(shape), 0.14, 0.05)
+  // Cracked wax has nowhere to land in a room that is not a studio: it falls
+  // away out of the bottom of the picture, which is what it would really do.
+  debris.setGrounded(!on, on ? 0.4 : undefined, on ? 0.35 : undefined)
   if (on) {
     // Called in by gesture, not present from the start. A stick of butter
     // already hanging in the room before the player has done anything reads as
     // a bug in the compositing rather than as an invitation.
     spawned = false
     openFor = 0
+    armed = true
     setSceneVisible(false)
   } else {
     spawned = true
@@ -477,6 +492,17 @@ function currentContacts(): SphereContact[] {
       tracking = frame.tracking
       lastFrame = frame
       updateSummon(frame)
+      return []
+    }
+    if (!armed) {
+      handModel.aspect = scene.aspect
+      const frame = handModel.sample(performance.now())
+      tracking = frame.tracking
+      lastFrame = frame
+      if (!frame.hands.some((h) => handOpenness(h.world) > SUMMON_OPENNESS)) {
+        armed = true
+        handMapper.reset()
+      }
       return []
     }
     // MUST be kept in sync with the viewport. The input model multiplies
@@ -782,6 +808,11 @@ if (import.meta.env.DEV) {
       get scene() {
         return scene
       },
+      get debris() {
+        return debris
+      },
+      /** Switch rooms from the console, the way pressing `A` would. */
+      setRoom: (roomed: boolean) => setAugmented(roomed),
       get core() {
         return core
       },
