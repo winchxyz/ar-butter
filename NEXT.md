@@ -215,21 +215,22 @@ the report suggested:
 
 What is still true and still costs the player:
 
-- **A press on a FLOATING object is inherently destructive**, and no input fix
-  reaches it. Free-floating, a 0.5-4 mm press eventually opens 430+ of 444 bonds
-  and sheds 94-101 of 150 plates; the far end of the stick displaces more than
-  the pressed end (99 mm against 29 mm) because the object is being flung and
-  spun. Resting on the tray the same press opens 102-179 bonds and sheds 5-11
-  plates with 1.4-1.9 mm of drift. You cannot press something that has nothing
-  behind it.
-- **But gravity is not the fix either, and this was measured properly rather
-  than assumed.** With gravity on, a grip asked for 50 mm of lift reaches
-  17.2 mm and shreds ~400 bonds on the way — and 17.2 mm is IDENTICAL at grip
-  forces of 14, 40 and 120, so it is not force-limited at all: the butter is
-  being drawn into a strand rather than lifted. Raising the yield stress 20x
-  gets lift to 35.2 mm and still shreds. Binding 60 nodes instead of 12 gets
-  22.5 mm and still shreds. The material simply cannot be picked up while
-  coated. That is a material design problem and it wants its own pass.
+- **Lifting still crazes the coating badly.** A grip asked for 50 mm reaches
+  32.9 mm floating (was 17.2 before the attractor was restored) and opens 233 of
+  444 bonds on the way; under gravity, 24.0 mm and 301 bonds. Before diagnosing
+  this as a grip problem, note what it is NOT: it was not force-limited — 17.2 mm
+  was IDENTICAL at grip forces of 14, 40 and 120 — and raising the yield stress
+  20x or binding 60 nodes instead of 12 moved it a few millimetres and shredded
+  the shell anyway. It is the material being drawn into a strand rather than
+  lifted.
+- **What "a press destroys everything" actually was, for the record.**
+  `solveShapeMatch` bailed out for every plastic material, which deleted the
+  lattice's only global restoring force and left the constraint set linearly
+  unstable: one node displaced 0.2 mm at zero velocity, nothing touching, ran to
+  1266 mm/s in 0.7 s. Fixed by keeping the attractor and letting its GOAL flow
+  (Mueller 2005 s4.5). A 1 mm press went from 430 open bonds and 97 fallen
+  plates to 3 and 0. Everything measured before that fix about presses, drift
+  and shell loss was measuring the instability.
 - **Depth is still refused entirely**, by design, and the caliper is honest about
   working in the screen plane. The open question is whether a usable depth cue
   exists — apparent hand span, MediaPipe world landmarks, a one-time
