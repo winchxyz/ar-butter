@@ -182,7 +182,7 @@ interface Grip {
  * pinned at the +-50% clamp, so a restLen0 criterion fires on plasticity and
  * reads as a timer rather than as effort.
  */
-const EPS_BREAK = 0.35
+const EPS_BREAK = 0.18
 /** Weibull modulus. Low, so the tear line wanders instead of being a plane. */
 const TEAR_WEIBULL_M = 5
 
