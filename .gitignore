@@ -31,3 +31,9 @@ coverage/
 # a real test or a doc. Two of these reached the history via `git add -A` before
 # this rule existed, which is why the rule exists.
 src/**/_*.test.ts
+
+# Scratch left by background design agents. They prototype in the working tree;
+# none of it is the shipping build, and a stray `process.env` read in one of
+# them took the whole app down in the browser once.
+peellab/
+protolab/

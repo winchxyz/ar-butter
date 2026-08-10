@@ -1,6 +1,7 @@
 import { writeFile, mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { defineConfig, type Plugin } from 'vite'
+import type { Plugin } from 'vite'
+import { defineConfig } from 'vitest/config'
 
 /**
  * Dev-only: POST a data URL to /__capture and it lands on disk. Tuning a shader
@@ -61,6 +62,20 @@ export default defineConfig({
     // variant only declares a top-level `var`, which never escapes module scope,
     // and the task then dies with a bare "ModuleFactory not set."
     format: 'es',
+  },
+
+  test: {
+    /*
+     * The suite is `src/`, and only `src/`.
+     *
+     * Background design agents prototype in this working tree — they leave
+     * whole directories of experiments beside the real code, and their sweeps
+     * fail by design while they explore. Left in the default glob those failures
+     * read as the shipping build being broken. One of them also put a
+     * `process.env` read into shell.ts and took the app down in the browser
+     * entirely, which is a different lesson about the same habit.
+     */
+    include: ['src/**/*.test.ts'],
   },
 
   build: {
