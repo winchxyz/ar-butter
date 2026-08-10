@@ -14,10 +14,21 @@ export interface CameraOptions {
 }
 
 export const DEFAULT_CAMERA: CameraOptions = {
-  // 640x480 is the sweet spot: MediaPipe downscales to its own input size
-  // anyway, so a bigger capture buys nothing but latency and bandwidth.
-  width: 640,
-  height: 480,
+  /*
+   * 1280x720, and the comment that used to sit here was wrong in a way worth
+   * recording: "MediaPipe downscales to its own input size anyway, so a bigger
+   * capture buys nothing but latency". It downscales from whatever it is GIVEN,
+   * and downscaling a 640x480 frame that has already thrown away detail is not
+   * the same as downscaling a sharp one. The hand crop it actually runs the
+   * landmark model on is a fraction of the frame, so capture resolution lands
+   * on it almost in full.
+   *
+   * Reported from a real session on an HD webcam: "очень плохо трекаются
+   * пальца, сбивается все, они теряются иногда". A browser downscales this
+   * request on a camera that cannot do it, so the floor is unchanged.
+   */
+  width: 1280,
+  height: 720,
   frameRate: 30,
 }
 

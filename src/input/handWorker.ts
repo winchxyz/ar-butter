@@ -64,9 +64,14 @@ async function createLandmarker(
     // Detection is the expensive stage; tracking is cheap. Keeping detection
     // strict and tracking loose means we re-detect rarely but hold onto a hand
     // through partial occlusion, which is most of the game.
+    // Detection is what FINDS a hand that is not currently tracked; presence and
+    // tracking are what KEEP one. Lowering the two that keep it is what stops a
+    // hand blinking out mid-gesture — reported as fingers that "теряются
+    // иногда" — while leaving detection where it is, so the toy does not start
+    // hallucinating hands in a busy background.
     minHandDetectionConfidence: 0.5,
-    minHandPresenceConfidence: 0.5,
-    minTrackingConfidence: 0.4,
+    minHandPresenceConfidence: 0.3,
+    minTrackingConfidence: 0.25,
   })
 }
 
