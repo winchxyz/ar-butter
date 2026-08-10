@@ -102,6 +102,15 @@ function settle(core: CoreLattice, seconds: number): void {
 }
 
 describe('CoreLattice at rest', () => {
+  it('runs its tests on the timestep the app runs on', () => {
+    // Not a tautology, a ratchet. This file spent its whole life at 1/60 while
+    // the app ran at 1/120, on a solver whose resting shape is a function of h,
+    // so every threshold in it was fitted to a body sagged ~3.8x harder than
+    // the shipping one. Pinning it here means putting that back is a failing
+    // test rather than a one-character edit nobody reviews.
+    expect(DT).toBe(PHYSICS_DT)
+  })
+
   it('starts undeformed', () => {
     const core = makeCore()
     expect(core.maxDisplacement).toBeCloseTo(0, 9)
@@ -558,6 +567,25 @@ describe('CoreLattice shape matching on a degenerate piece', () => {
         expect(shapeMatchAbortCount()).toBe(0)
       }
     }
+  })
+
+  it('lets a sliced-off end recover its shape like any other piece', () => {
+    // The behavioural half, in the units a player would notice rather than in
+    // an abort counter. A one-layer slice is coplanar and used to freeze; a
+    // two-layer slab is full rank and never did. If the fix works, the two
+    // settle to the same deformation — if it does not, the frozen one stays
+    // visibly worse.
+    //
+    // Measured on DEFAULT_CORE, REAL_BUTTER, one second after the cut:
+    //   before   layer 1: 1.138e-3   layer 2: 1.667e-4   ratio 6.8x
+    //   after    layer 1: 1.447e-4   layer 2: 1.667e-4   ratio 0.87x
+    const slice = new CoreLattice(DEFAULT_STICK, REAL_BUTTER, DEFAULT_CORE)
+    slice.cut(1)
+    settle(slice, 1)
+    const slab = new CoreLattice(DEFAULT_STICK, REAL_BUTTER, DEFAULT_CORE)
+    slab.cut(2)
+    settle(slab, 1)
+    expect(slice.deformationRms).toBeLessThan(slab.deformationRms * 2)
   })
 
   it('does not silently drop anything while being torn in two', () => {
