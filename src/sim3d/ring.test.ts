@@ -17,6 +17,7 @@ import { Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import { BUTTER_PLASTIC, HARD_WAX } from '../materials/presets'
 import { CoreLattice, FLOATING_CORE, PHYSICS_DT } from './core'
+import { Debris } from './debris'
 import { Shell } from './shell'
 import { SHARD_FALLING, ShellSim, share } from './shellSim'
 import { DEFAULT_STICK } from './stickGeometry'
@@ -232,6 +233,107 @@ describe('the cut frees sheets, not chips', () => {
       expect(r.maxRingPlates).toBeLessThanOrEqual(16)
       expect(r.maxRingGirth).toBeLessThanOrEqual(0.3)
     }
+  })
+})
+
+describe('a released sheet reaches physics as one body', () => {
+  it('spawns one body with one collider per plate, from a real squeeze', () => {
+    // End to end, with the real Rapier world attached rather than a stub: the
+    // gates above prove the CUT frees a sheet, and this proves the sheet
+    // survives the hand-off. Without it the whole change passes every size gate
+    // and still ships chips, because per-plate detachment gave each plate its
+    // own pop and its own spin on the frame it left.
+    const debris = new Debris()
+    return debris.init(-0.031).then(() => {
+      const shell = new Shell({
+        shape: DEFAULT_STICK,
+        coating: HARD_WAX,
+        shardCount: 150,
+        random: seeded(4242),
+      })
+      const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+      const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core, debris)
+      sim.settle()
+      for (let f = 0; f < 240; f++) {
+        core.step(PHYSICS_DT, [])
+        sim.step(PHYSICS_DT)
+      }
+      sim.rebaseline()
+
+      const n = shell.shards.length
+      const adj: number[][] = Array.from({ length: n }, () => [])
+      for (let b = 0; b < shell.bondA.length; b++) {
+        adj[shell.bondA[b]!]!.push(shell.bondB[b]!)
+        adj[shell.bondB[b]!]!.push(shell.bondA[b]!)
+      }
+      const c = core.centroid(new Vector3())
+      const h = DEFAULT_STICK.halfHeight
+      const gone = new Uint8Array(n)
+      let checked = 0
+      let biggest = 0
+
+      for (let f = 0; f < Math.round(2 / PHYSICS_DT); f++) {
+        const depth = 0.008 * Math.min(1, f / 20)
+        core.step(PHYSICS_DT, [
+          {
+            x: c.x,
+            y: c.y + h + 0.011 - depth,
+            z: c.z,
+            radius: 0.011,
+            strength: 1,
+            balanced: true,
+          },
+          {
+            x: c.x,
+            y: c.y - h - 0.011 + depth,
+            z: c.z,
+            radius: 0.011,
+            strength: 1,
+            balanced: true,
+          },
+        ])
+        sim.step(PHYSICS_DT)
+
+        const went: number[] = []
+        for (let i = 0; i < n; i++) {
+          if (sim.shardState[i] === SHARD_FALLING && !gone[i]) {
+            gone[i] = 1
+            went.push(i)
+          }
+        }
+        if (!went.length) continue
+        const leaving = new Set(went)
+        const seen = new Set<number>()
+        for (const start of went) {
+          if (seen.has(start)) continue
+          const stack = [start]
+          seen.add(start)
+          const group: number[] = []
+          while (stack.length) {
+            const p = stack.pop()!
+            group.push(p)
+            for (const q of adj[p]!) {
+              if (leaving.has(q) && !seen.has(q)) {
+                seen.add(q)
+                stack.push(q)
+              }
+            }
+          }
+          if (group.length < 2) continue
+          // Checked on the step it leaves: bodies retire when they fall asleep
+          // on the tray, and a retired piece is a frozen matrix, not a body.
+          expect(debris.bodyCountFor(group)).toBe(1)
+          expect(debris.colliderCountFor(group)).toBe(group.length)
+          checked++
+          biggest = Math.max(biggest, group.length)
+        }
+      }
+
+      // Not vacuous: there must have been multi-plate pieces to check.
+      expect(checked).toBeGreaterThan(0) // measured 2
+      expect(biggest).toBeGreaterThanOrEqual(4) // measured 6
+      debris.dispose()
+    })
   })
 })
 

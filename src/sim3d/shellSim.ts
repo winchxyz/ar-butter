@@ -565,15 +565,18 @@ export class ShellSim {
       // The click of a chip hitting the tray. `Debris` has been detecting these
       // from the speed collapse since it was written and nothing ever read the
       // array — the detection was done and the sound was simply never made.
-      // `areaMm2` comes from the shard rather than the landing record, which
-      // hardcodes 0, so a big slab lands like a big slab.
+      //
+      // The landing's own `areaMm2` is the whole PIECE, which for a released
+      // sheet is six plates' worth; falling back to the shard is what makes a
+      // stubbed or single-plate landing still sound like something. A big slab
+      // has to land like a big slab or the sheets are inaudible.
       for (const l of this.debris.landings) {
         const s = this.shell.shards[l.shardIndex]
         if (!s) continue
         this.events.push({
           position: s.restPosition.clone(),
           energy: Math.max(0.05, Math.min(1, l.speed / 0.6)),
-          areaMm2: s.areaMm2,
+          areaMm2: l.areaMm2 > 0 ? l.areaMm2 : s.areaMm2,
           kind: 'land',
         })
       }
@@ -1112,6 +1115,15 @@ export class ShellSim {
       }
     }
 
+    // GROUPED BY COMPONENT, because a released sheet is ONE body.
+    //
+    // This loop used to call detach() per plate, and that alone was enough to
+    // ship chips however well the cut enclosed a region: detach gives each
+    // plate its own 0.04-0.09 m/s pop along its own normal and its own random
+    // spin on three axes, so a six-plate sheet separated into six chips on the
+    // frame it left the object. Every size gate would still have passed and
+    // nobody could have seen it.
+    const byRoot = new Map<number, number[]>()
     for (let i = 0; i < n; i++) {
       if (this.shardState[i] !== SHARD_CRACKED) continue
       const root = this.findRoot(i)
@@ -1137,8 +1149,107 @@ export class ShellSim {
       // alone and goes as soon as the core stops supporting it; a piece with
       // any internal bond has to have visibly parted first.
       if (size[root]! > 1 && widest[root]! <= GAP_TO_FALL) continue
-      this.detach(i)
+      let group = byRoot.get(root)
+      if (!group) byRoot.set(root, (group = []))
+      group.push(i)
     }
+    for (const group of byRoot.values()) {
+      if (group.length === 1) this.detach(group[0]!)
+      else this.release(group)
+    }
+  }
+
+  /**
+   * Take a whole component off the object as one rigid body.
+   *
+   * One pop and one spin for the piece, not one per plate — a sheet that came
+   * away in one go has one momentum. The pop is along the AREA-WEIGHTED mean
+   * normal, which for a sheet wrapping part of the stick points sensibly out of
+   * the surface it left rather than along whichever plate happened to be first.
+   */
+  private release(members: number[]): boolean {
+    const debris = this.debris
+    _n2.set(0, 0, 0)
+    for (const i of members) {
+      _n2.x += this.defNrm[i * 3]!
+      _n2.y += this.defNrm[i * 3 + 1]!
+      _n2.z += this.defNrm[i * 3 + 2]!
+    }
+    if (_n2.lengthSq() < 1e-12) _n2.set(0, 1, 0)
+    _n2.normalize()
+
+    let areaMm2 = 0
+    for (const i of members) areaMm2 += this.shell.shards[i]!.areaMm2
+
+    const pop = 0.04 + Math.random() * 0.05
+    const spawned =
+      debris?.ready &&
+      debris.spawnCompound({
+        members: members.map((i) => {
+          const shard = this.shell.shards[i]!
+          this.shardTransform(i, _p2, _q2)
+          return {
+            shardIndex: i,
+            hull: shard.geometry.getAttribute('position').array as Float32Array,
+            position: _p2.clone(),
+            quaternion: _q2.clone(),
+          }
+        }),
+        velocity: _n2.clone().multiplyScalar(pop),
+        // Gentler than a single plate's (Math.random() - 0.5) * 8. A sheet has
+        // far more rotational inertia than a chip and a big slab that spins
+        // like a chip reads as weightless.
+        angular: new Vector3(
+          (Math.random() - 0.5) * 3,
+          (Math.random() - 0.5) * 3,
+          (Math.random() - 0.5) * 3,
+        ),
+        areaMm2,
+      })
+
+    // Physics exists but would not take it: leave every plate CRACKED and still
+    // riding the core, and it gets another chance next frame. Promoting anyway
+    // is what hung 86 of 150 plates in mid-air once the awake cap was reached.
+    if (debris && !spawned) return false
+
+    for (const i of members) {
+      this.shardTransform(i, _p2, _q2)
+      this.shardState[i] = SHARD_FALLING
+      const shard = this.shell.shards[i]!
+      shard.restPosition.copy(_p2)
+      shard.restQuaternion.copy(_q2)
+      if (!spawned) _m.compose(_p2, _q2, _one).toArray(this.frames, i * 16)
+    }
+
+    // ONE sound for the piece. Six plates leaving together is one event, and
+    // its loudness is the whole sheet's area rather than one plate's.
+    _p2.set(0, 0, 0)
+    for (const i of members) {
+      _p2.x += this.defPos[i * 3]!
+      _p2.y += this.defPos[i * 3 + 1]!
+      _p2.z += this.defPos[i * 3 + 2]!
+    }
+    this.events.push({
+      position: _p2.multiplyScalar(1 / members.length).clone(),
+      energy: 0.5,
+      areaMm2,
+      kind: 'pick',
+    })
+    return true
+  }
+
+  /** Where a plate is, and how it is turned, on the deformed core right now. */
+  private shardTransform(i: number, outP: Vector3, outQ: Quaternion): void {
+    const shard = this.shell.shards[i]!
+    const i3 = i * 3
+    outP.set(this.defPos[i3]!, this.defPos[i3 + 1]!, this.defPos[i3 + 2]!)
+    _n.set(this.defNrm[i3]!, this.defNrm[i3 + 1]!, this.defNrm[i3 + 2]!)
+    _t.copy(surfacePoint(Math.min(1, shard.u + 1e-4), shard.v, this.shape, _t))
+      .sub(surfacePoint(Math.max(0, shard.u - 1e-4), shard.v, this.shape, _t2))
+      .normalize()
+    _t.addScaledVector(_n, -_t.dot(_n)).normalize()
+    _t2.crossVectors(_n, _t)
+    outQ.setFromRotationMatrix(_m.makeBasis(_t, _t2, _n))
   }
 
   /** Union-find over plates joined by closed bonds. Path-halving. */
@@ -1388,7 +1499,10 @@ export class ShellSim {
 }
 
 const _p = new Vector3()
+const _p2 = new Vector3()
 const _n = new Vector3()
+const _n2 = new Vector3()
+const _q2 = new Quaternion()
 const _t = new Vector3()
 const _t2 = new Vector3()
 const _q = new Quaternion()
