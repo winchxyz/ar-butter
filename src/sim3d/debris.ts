@@ -13,6 +13,13 @@
  *   13.75 mm-radius stick the sagitta is ~0.91 mm, comparable to the entire
  *   shell thickness, so a single hull spanning a curved multi-plate piece would
  *   visibly float above the surface it is supposed to be resting on.
+ *
+ *   This is NOT an argument against one BODY per component, and the difference
+ *   is the whole of `spawnCompound`. A compound body carries N colliders, each
+ *   still the plate's own hull, placed in the parent's frame — so the sagitta
+ *   error is exactly zero and a six-plate sheet still lands as a sheet. What
+ *   the rule forbids is one hull SPANNING the plates, which is a different
+ *   thing entirely.
  * - **Retire on sleep.** Once a body sleeps, its final matrix is frozen into the
  *   BatchedMesh and the body is removed from the world. Debris then costs one
  *   matrix and nothing in physics, so the tray can accumulate indefinitely.
@@ -22,7 +29,13 @@
 import type RAPIER from '@dimforge/rapier3d-compat'
 import { Quaternion, Vector3 } from 'three'
 
-/** Above this many awake bodies, new debris is retired immediately on landing. */
+/**
+ * Above this many awake PIECES, new debris is retired immediately on landing.
+ *
+ * Pieces, not plates, since a released sheet is one body however many plates it
+ * holds. That is strictly cheaper than the old per-plate count: the same wax
+ * coming off the object now costs fewer bodies, never more.
+ */
 const MAX_AWAKE = 32
 
 /**
@@ -60,6 +73,38 @@ export interface DebrisSpawn {
   areaMm2: number
 }
 
+/** One plate of a released piece, with where it sits at the moment of release. */
+export interface CompoundMember {
+  shardIndex: number
+  hull: Float32Array
+  position: Vector3
+  quaternion: Quaternion
+}
+
+export interface DebrisCompound {
+  members: CompoundMember[]
+  velocity: Vector3
+  angular: Vector3
+  areaMm2: number
+}
+
+/**
+ * A released piece: ONE rigid body, one collider per plate.
+ *
+ * Without this the whole sheet-cutting change passes every size gate and still
+ * ships chips. Detachment used to be per plate, and each plate got an
+ * independent pop along its own normal and an independent random spin on three
+ * axes — so a six-plate sheet separated into six chips on the frame it left the
+ * object, and nobody could see that it had ever been a sheet.
+ */
+interface Piece {
+  body: RigidBody
+  members: Array<{ shardIndex: number; offset: Vector3; rotation: Quaternion }>
+  /** Speed last step, for the impact detection that makes the landing click. */
+  lastSpeed: number
+  areaMm2: number
+}
+
 export interface DebrisLanding {
   shardIndex: number
   /** Impact speed, m/s. Drives the click when a piece hits the tray. */
@@ -73,7 +118,10 @@ type RigidBody = RAPIER.RigidBody
 export class Debris {
   private world: World | null = null
   private rapier: typeof RAPIER | null = null
-  private readonly bodies = new Map<number, RigidBody>()
+  /** Live pieces, oldest first — `makeRoom` relies on the order. */
+  private readonly pieces: Piece[] = []
+  /** Which piece a shard belongs to, for O(1) isLive/nudge. */
+  private readonly pieceOf = new Map<number, Piece>()
   /** Shards whose body has been retired; their matrix is frozen where it fell. */
   private readonly retired = new Set<number>()
   /** Shards knocked clean out of the play area. Not drawn at all any more. */
@@ -85,7 +133,6 @@ export class Debris {
   private playHalf = PLAY_HALF
   /** How far below the tray a piece falls before it is given up on, metres. */
   private cullBelow = 0.05
-  private lastSpeed = new Map<number, number>()
   /** Kinematic stand-in for the stick, so debris does not fall through it. */
   /** One kinematic box per PIECE of the object. See syncObstacles. */
   private readonly obstacles: RigidBody[] = []
@@ -98,7 +145,29 @@ export class Debris {
   }
 
   get awakeCount(): number {
-    return this.bodies.size
+    return this.pieces.length
+  }
+
+  /** Bodies carrying this shard. One, once it has been released as a piece. */
+  bodyCountFor(shardIndices: readonly number[]): number {
+    const seen = new Set<Piece>()
+    for (const i of shardIndices) {
+      const piece = this.pieceOf.get(i)
+      if (piece) seen.add(piece)
+    }
+    return seen.size
+  }
+
+  /** Colliders across the bodies carrying these shards — one per plate. */
+  colliderCountFor(shardIndices: readonly number[]): number {
+    const seen = new Set<Piece>()
+    for (const i of shardIndices) {
+      const piece = this.pieceOf.get(i)
+      if (piece) seen.add(piece)
+    }
+    let n = 0
+    for (const piece of seen) n += piece.body.numColliders()
+    return n
   }
 
   /**
@@ -191,41 +260,107 @@ export class Debris {
   private makeRoom(): boolean {
     const world = this.world
     if (!world) return false
-    for (const [shardIndex, body] of this.bodies) {
-      if (body.translation().y >= this.trayY + ALOFT) continue
-      world.removeRigidBody(body)
-      this.bodies.delete(shardIndex)
-      this.lastSpeed.delete(shardIndex)
-      this.retired.add(shardIndex)
+    for (const piece of this.pieces) {
+      if (piece.body.translation().y >= this.trayY + ALOFT) continue
+      this.retire(piece)
       return true
     }
     return false
   }
 
+  /** Take a piece out of the world, freezing every plate of it where it lies. */
+  private retire(piece: Piece, lost = false): void {
+    this.world?.removeRigidBody(piece.body)
+    const at = this.pieces.indexOf(piece)
+    if (at >= 0) this.pieces.splice(at, 1)
+    for (const m of piece.members) {
+      this.pieceOf.delete(m.shardIndex)
+      this.retired.add(m.shardIndex)
+      if (lost) this.lost.add(m.shardIndex)
+    }
+  }
+
   spawn(s: DebrisSpawn): boolean {
+    return this.spawnCompound({
+      members: [
+        {
+          shardIndex: s.shardIndex,
+          hull: s.hull,
+          position: s.position,
+          quaternion: s.quaternion,
+        },
+      ],
+      velocity: s.velocity,
+      angular: s.angular,
+      areaMm2: s.areaMm2,
+    })
+  }
+
+  /**
+   * Release a whole component as ONE body with one collider per plate.
+   *
+   * The body sits at the centroid of its plates and is world-aligned, so each
+   * collider's offset is just its plate's world position minus that centroid
+   * and its rotation is the plate's own. Rapier derives mass and inertia from
+   * the colliders, so a wide flat sheet gets a wide flat sheet's inertia and
+   * tumbles like one.
+   *
+   * Verified against the shipped Rapier 0.20: `world.createCollider(desc, body)`
+   * is callable repeatedly against one body, `ColliderDesc.setTranslation` and
+   * `setRotation` place each collider in the parent's frame, and
+   * `RigidBody.numColliders()` confirms the many-per-body relation.
+   */
+  spawnCompound(s: DebrisCompound): boolean {
     const world = this.world
     const rapier = this.rapier
     if (!world || !rapier) return false
-    if (this.bodies.has(s.shardIndex) || this.retired.has(s.shardIndex)) return false
-    if (this.bodies.size >= MAX_AWAKE && !this.makeRoom()) return false
 
-    const collider = rapier.ColliderDesc.convexHull(s.hull)
-    if (!collider) return false
-    collider.setDensity(900).setRestitution(0.1).setFriction(0.7)
+    const members = s.members.filter(
+      (m) => !this.pieceOf.has(m.shardIndex) && !this.retired.has(m.shardIndex),
+    )
+    if (!members.length) return false
+    if (this.pieces.length >= MAX_AWAKE && !this.makeRoom()) return false
+
+    // Build every collider BEFORE touching the world, so a hull Rapier refuses
+    // cannot leave a half-built body behind.
+    const descs: Array<{ member: CompoundMember; desc: RAPIER.ColliderDesc }> = []
+    const centre = new Vector3()
+    for (const m of members) {
+      const desc = rapier.ColliderDesc.convexHull(m.hull)
+      if (!desc) continue
+      desc.setDensity(900).setRestitution(0.1).setFriction(0.7)
+      descs.push({ member: m, desc })
+      centre.add(m.position)
+    }
+    if (!descs.length) return false
+    centre.multiplyScalar(1 / descs.length)
 
     const body = world.createRigidBody(
       rapier.RigidBodyDesc.dynamic()
-        .setTranslation(s.position.x, s.position.y, s.position.z)
-        .setRotation({ x: s.quaternion.x, y: s.quaternion.y, z: s.quaternion.z, w: s.quaternion.w })
+        .setTranslation(centre.x, centre.y, centre.z)
         .setLinvel(s.velocity.x, s.velocity.y, s.velocity.z)
         .setAngvel({ x: s.angular.x, y: s.angular.y, z: s.angular.z })
-        // A plate that has just let go should flick away, not slide limply.
+        // A piece that has just let go should flick away, not slide limply.
         .setLinearDamping(0.15)
         .setAngularDamping(0.4),
     )
-    world.createCollider(collider, body)
-    this.bodies.set(s.shardIndex, body)
-    this.lastSpeed.set(s.shardIndex, s.velocity.length())
+
+    const piece: Piece = {
+      body,
+      members: [],
+      lastSpeed: s.velocity.length(),
+      areaMm2: s.areaMm2,
+    }
+    for (const { member, desc } of descs) {
+      const offset = new Vector3().subVectors(member.position, centre)
+      const rotation = member.quaternion.clone()
+      desc.setTranslation(offset.x, offset.y, offset.z)
+      desc.setRotation({ x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w })
+      world.createCollider(desc, body)
+      piece.members.push({ shardIndex: member.shardIndex, offset, rotation })
+      this.pieceOf.set(member.shardIndex, piece)
+    }
+    this.pieces.push(piece)
     return true
   }
 
@@ -241,23 +376,37 @@ export class Debris {
     world.step()
     this.landings.length = 0
 
-    for (const [shardIndex, body] of this.bodies) {
+    // A snapshot, because retiring a piece splices the array underneath us.
+    for (const piece of [...this.pieces]) {
+      const body = piece.body
       const t = body.translation()
       const r = body.rotation()
-      _p.set(t.x, t.y, t.z)
-      _q.set(r.x, r.y, r.z, r.w)
-      writeFrame(shardIndex, _p, _q)
+      _bodyP.set(t.x, t.y, t.z)
+      _bodyQ.set(r.x, r.y, r.z, r.w)
+
+      // Each plate is drawn at the body's transform composed with the offset it
+      // held at the moment of release, so a sheet stays a sheet.
+      for (const m of piece.members) {
+        _p.copy(m.offset).applyQuaternion(_bodyQ).add(_bodyP)
+        _q.copy(_bodyQ).multiply(m.rotation)
+        writeFrame(m.shardIndex, _p, _q)
+      }
 
       const v = body.linvel()
       const speed = Math.hypot(v.x, v.y, v.z)
-      const prev = this.lastSpeed.get(shardIndex) ?? 0
+      const prev = piece.lastSpeed
       // A sharp drop in speed is an impact — that is the click when a piece
       // lands, and it is a far better trigger than a contact-event callback
-      // because it scales with how hard the piece actually hit.
+      // because it scales with how hard the piece actually hit. One click per
+      // PIECE: a sheet hitting the tray is one sound, not six.
       if (prev > 0.25 && speed < prev * 0.4) {
-        this.landings.push({ shardIndex, speed: prev, areaMm2: 0 })
+        this.landings.push({
+          shardIndex: piece.members[0]!.shardIndex,
+          speed: prev,
+          areaMm2: piece.areaMm2,
+        })
       }
-      this.lastSpeed.set(shardIndex, speed)
+      piece.lastSpeed = speed
 
       // Off the edge of the world. The ground is a finite slab with no walls —
       // deliberately, since a bowl turns into a jammed pile — so anything swept
@@ -269,11 +418,7 @@ export class Debris {
         Math.abs(t.x) > this.playHalf ||
         Math.abs(t.z) > this.playHalf
       if (gone) {
-        world.removeRigidBody(body)
-        this.bodies.delete(shardIndex)
-        this.lastSpeed.delete(shardIndex)
-        this.retired.add(shardIndex)
-        this.lost.add(shardIndex)
+        this.retire(piece, true)
         continue
       }
 
@@ -285,18 +430,15 @@ export class Debris {
       // sitting on had been pulled out from under them and nothing was left in
       // the world to notice.
       const grounded = t.y < this.trayY + ALOFT
-      if (grounded && (body.isSleeping() || this.bodies.size > MAX_AWAKE * 2)) {
-        world.removeRigidBody(body)
-        this.bodies.delete(shardIndex)
-        this.retired.add(shardIndex)
-        this.lastSpeed.delete(shardIndex)
+      if (grounded && (body.isSleeping() || this.pieces.length > MAX_AWAKE * 2)) {
+        this.retire(piece)
       }
     }
   }
 
   /** True when this shard should keep being driven by physics. */
   isLive(shardIndex: number): boolean {
-    return this.bodies.has(shardIndex)
+    return this.pieceOf.has(shardIndex)
   }
 
   /** True once a piece has left the play area and should stop being drawn. */
@@ -309,7 +451,7 @@ export class Debris {
    * caller can fall back to `revive`.
    */
   nudge(shardIndex: number, direction: Vector3, strength: number): boolean {
-    const body = this.bodies.get(shardIndex)
+    const body = this.pieceOf.get(shardIndex)?.body
     if (!body) return false
     body.wakeUp()
     // An impulse, scaled by the body's own mass so a big slab and a chip react
@@ -346,6 +488,11 @@ export class Debris {
    * flag flip. Without this a piece is inert the moment it stops moving, which
    * is most of the time, and "the tray accumulates" quietly means "the tray
    * fills with scenery".
+   *
+   * Per PLATE, not per piece, even though release is per piece: what the player
+   * is doing is running a finger over one bit of the wreckage. A retired sheet
+   * therefore comes back one plate at a time as it is worked at, which is also
+   * what picking at a settled sheet of wax does.
    */
   revive(
     shardIndex: number,
@@ -354,8 +501,8 @@ export class Debris {
     quaternion: Quaternion,
     velocity: Vector3,
   ): boolean {
-    if (this.bodies.has(shardIndex)) return false
-    if (this.bodies.size >= MAX_AWAKE) return false
+    if (this.pieceOf.has(shardIndex)) return false
+    if (this.pieces.length >= MAX_AWAKE) return false
     this.retired.delete(shardIndex)
     return this.spawn({
       shardIndex,
@@ -440,27 +587,27 @@ export class Debris {
   }
 
   private wakeAloft(): void {
-    for (const body of this.bodies.values()) {
-      if (!body.isSleeping()) continue
-      if (body.translation().y < this.trayY + ALOFT) continue
-      body.wakeUp()
+    for (const piece of this.pieces) {
+      if (!piece.body.isSleeping()) continue
+      if (piece.body.translation().y < this.trayY + ALOFT) continue
+      piece.body.wakeUp()
     }
   }
 
   get atCapacity(): boolean {
-    return this.bodies.size >= MAX_AWAKE
+    return this.pieces.length >= MAX_AWAKE
   }
 
   reset(): void {
     const world = this.world
-    if (world) for (const body of this.bodies.values()) world.removeRigidBody(body)
+    if (world) for (const piece of this.pieces) world.removeRigidBody(piece.body)
     if (world) for (const body of this.obstacles) world.removeRigidBody(body)
     this.obstacles.length = 0
     this.obstacleGeneration = -1
-    this.bodies.clear()
+    this.pieces.length = 0
+    this.pieceOf.clear()
     this.retired.clear()
     this.lost.clear()
-    this.lastSpeed.clear()
     this.landings.length = 0
   }
 
@@ -473,3 +620,5 @@ export class Debris {
 
 const _p = new Vector3()
 const _q = new Quaternion()
+const _bodyP = new Vector3()
+const _bodyQ = new Quaternion()

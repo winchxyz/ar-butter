@@ -792,6 +792,13 @@ export class ButterScene {
    * being reset on every frame is CORRECT — a locked-off shot is a rule in this
    * project, and the lens must survive a window that changes shape. What was
    * missing was a way to say "not right now, I am looking at it".
+   *
+   * Two sessions found this independently and on the same day, which is a
+   * measurement about the bug rather than about either of them: anything that
+   * tried to look at this object from a second side hit it immediately. The
+   * other session's `freeLook` flag was the same early-out and is gone; what
+   * came across from it is the part that outlives both, the self-check in
+   * `__butter.angles()` that refuses to return if every capture hashes alike.
    */
   overrideView(position: Vector3, target: Vector3, fov: number): void {
     this.lensOverride = true

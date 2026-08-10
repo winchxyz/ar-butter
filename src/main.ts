@@ -1398,6 +1398,7 @@ if (import.meta.env.DEV) {
         ]
 
         const saved: string[] = []
+        const seen = new Set<number>()
         for (const [label, az, el, f] of views) {
           const a = (az * Math.PI) / 180
           const e = (el * Math.PI) / 180
@@ -1414,13 +1415,40 @@ if (import.meta.env.DEV) {
           )
           scene.overrideView(eye, target, f)
           const hook = (window as unknown as {
-            __butter: { save: (n: string, w: number, h: number) => Promise<unknown> }
+            __butter: { capture: (w: number, h: number) => string }
           }).__butter
-          await hook.save(`${name}-${label}`, w, h)
+          // Captured here rather than through `save` so the pixels can be
+          // fingerprinted on the way past — see the check below.
+          const url = hook.capture(w, h)
+          let hash = 0
+          for (let i = 0; i < url.length; i += 7) {
+            hash = (hash * 31 + url.charCodeAt(i)) | 0
+          }
+          seen.add(hash)
+          await fetch('/__capture', {
+            method: 'POST',
+            headers: { 'x-capture-name': `${name}-${label}` },
+            body: url,
+          })
           saved.push(`${name}-${label}`)
         }
 
         scene.clearView()
+
+        // THE SELF-CHECK, and it is the durable half of the fix.
+        //
+        // This helper failing silently is worse than it not existing: a session
+        // that believes it has looked from eight sides and has actually seen
+        // one, eight times, will sign off on defects that are invisible from
+        // the front, which is exactly the class of bug this exists to catch.
+        // Eight viewpoints of a lit, asymmetric object cannot hash alike.
+        if (seen.size <= 1) {
+          throw new Error(
+            `angles(): all ${views.length} captures are identical — the camera is not ` +
+              `moving. Something is re-asserting the lens between the move and the ` +
+              `render (scene.overrideView is meant to prevent exactly that).`,
+          )
+        }
         return saved
       },
     },

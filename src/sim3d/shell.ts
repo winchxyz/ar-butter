@@ -87,6 +87,12 @@ export interface Bond {
   midU: number
   midV: number
   threshold: number
+  /**
+   * Threshold multiplier: ARRIS_AFFINITY across a corner, the conservation
+   * multiplier on a flat. NOT a selector — a test that picks bonds by
+   * `affinity < 1` and then asserts they are weaker cannot fail, because
+   * `threshold` is multiplied by this. Select by geometry.
+   */
   affinity: number
 }
 
@@ -97,16 +103,92 @@ export interface ShellOptions {
   random?: () => number
 }
 
+/** How much weaker a bond crossing a corner arris is than one on a flat. */
+const ARRIS_AFFINITY = 0.45
 /**
- * Bonds crossing a corner arris fail early. Reference cracks demonstrably run
- * along moulded grooves and edges rather than wandering at random, and this buys
- * a lot of perceived causality for almost nothing.
+ * Population mean affinity the rest of the fracture calibration was tuned
+ * against, and the reason the fixed rule needs a conservation pass.
+ *
+ * Every threshold is multiplied by its bond's affinity, so changing WHICH bonds
+ * are weakened also changes the mean strength of the whole shell — and
+ * `epsFail`, `MAX_OPEN_PER_STEP`, the fatigue floor and `flakeAreaMm2` were all
+ * calibrated against that mean. Measured under the old (wrong) rule: 0.9292 at
+ * N=90, 0.9046 at N=150, 0.9053 at N=300. The shipping count is 150. Holding
+ * the mean fixed is what lets the arris fix be a pure REDISTRIBUTION of
+ * strength, so no constant elsewhere has to follow it.
  */
-function affinityAt(v: number): number {
+const MEAN_AFFINITY = 0.905
+/** Samples around the section when locating the arrises. */
+const ARRIS_SCAN = 512
+const _a0 = new Vector3()
+const _a1 = new Vector3()
+const arrisCache = new WeakMap<StickShape, readonly number[]>()
+
+/**
+ * Where the corner arrises actually are, in turns of v.
+ *
+ * Scanned off `surfaceNormal` rather than assumed, because the assumption was
+ * wrong for the entire life of the project. The shipped rule discounted bonds
+ * within 0.012 turns of v = 0, 0.25, 0.5 and 0.75 — measured, those are the
+ * FLAT-FACE CENTRES. On DEFAULT_STICK, 512 samples at u = 0.5:
+ *
+ *   real arrises   v = 0.1387, 0.3594, 0.6387, 0.8594   turn rate 10.41 rad/turn
+ *   shipped bands  v = 0,      0.25,   0.5,    0.75     turn rate  0.20-0.29
+ *
+ * So the rule weakened the middle of each flat by 55% and left every corner at
+ * full strength — a factor of 36-52 away from the feature it names. Measured
+ * consequence: the median threshold of a bond that genuinely crosses a corner
+ * divided by one that does not was 1.029 at N=90 and 1.086 at N=150. The
+ * corners were the STRONGEST part of the shell.
+ *
+ * Cached per shape. A per-bond scan is 512 `surfaceNormal` calls and blows the
+ * vitest timeout on its own.
+ */
+export function findArrises(shape: StickShape): readonly number[] {
+  const hit = arrisCache.get(shape)
+  if (hit) return hit
+
+  const d = 0.5 / ARRIS_SCAN
+  const turn = new Float64Array(ARRIS_SCAN)
+  let lo = Infinity
+  let hi = 0
+  for (let i = 0; i < ARRIS_SCAN; i++) {
+    const v = i / ARRIS_SCAN
+    const a = surfaceNormal(0.5, v - d, shape, _a0)
+    const b = surfaceNormal(0.5, v + d, shape, _a1)
+    const rate = Math.acos(Math.max(-1, Math.min(1, a.dot(b)))) / (2 * d)
+    turn[i] = rate
+    if (rate < lo) lo = rate
+    if (rate > hi) hi = rate
+  }
+
+  const peaks: number[] = []
+  // A section with no corners at all — `cornerExponent` near 2 is a circle —
+  // has a flat turn rate and nothing to weaken. Requiring a real spread first
+  // stops floating-point noise being read as four arrises.
+  if (hi >= 2 * lo) {
+    for (let i = 0; i < ARRIS_SCAN; i++) {
+      const prev = turn[(i - 1 + ARRIS_SCAN) % ARRIS_SCAN]!
+      const next = turn[(i + 1) % ARRIS_SCAN]!
+      if (turn[i]! >= 0.5 * hi && turn[i]! > prev && turn[i]! >= next) peaks.push(i / ARRIS_SCAN)
+    }
+  }
+  // Exactly four or nothing. The rule describes the four corners of a
+  // rounded-square section; any other count means the scan did not find them,
+  // and skipping the rule is the honest response to that.
+  const seams = peaks.length === 4 ? peaks : []
+  arrisCache.set(shape, seams)
+  return seams
+}
+
+/** Which flat face of the section a point sits on, 0..3. */
+export function faceIndex(v: number, seams: readonly number[]): number {
+  if (!seams.length) return 0
   const wrapped = v - Math.floor(v)
-  const nearest = Math.round(wrapped * 4) / 4
-  const distTurns = Math.abs(wrapped - nearest)
-  return distTurns < 0.012 ? 0.45 : 1.0
+  let k = 0
+  for (const s of seams) if (wrapped >= s) k++
+  // The face straddling the seam at v = 0 is one face, not two.
+  return k % seams.length
 }
 
 export class Shell {
@@ -449,7 +531,10 @@ export class Shell {
     const seen = new Set<number>()
     const m = Math.max(0.5, coating.weibullM)
     const medianNorm = Math.pow(Math.LN2, 1 / m)
+    const seams = findArrises(this.options.shape)
 
+    // PASS ONE: the pairs, and which of them cross a corner.
+    const pairs: Array<{ si: number; sj: number; crosses: boolean }> = []
     for (let i = 0; i < n; i++) {
       const si = this.seedToShard[i]
       if (si === undefined || si < 0) continue
@@ -461,42 +546,66 @@ export class Shell {
         const key = si < sj ? si * 100000 + sj : sj * 100000 + si
         if (seen.has(key)) continue
         seen.add(key)
-
-        const A = this.shards[si]!
-        const B = this.shards[sj]!
-        const restLenM = A.restPosition.distanceTo(B.restPosition)
-        // True edge length is not directly available from the dual; the centroid
-        // separation is a good proxy at these cell aspect ratios.
-        const edgeLenM = restLenM * 0.85
-
-        const midU = (A.u + B.u) * 0.5
-        // Average v on the circle so the seam does not average to the far side.
-        const dv = ((B.v - A.v + 1.5) % 1) - 0.5
-        const midV = (A.v + dv * 0.5 + 1) % 1
-
-        const affinity = affinityAt(midV)
-        const uni = Math.min(1 - 1e-6, Math.max(1e-6, random()))
-        const threshold =
-          ((coating.epsFail * Math.pow(-Math.log(1 - uni), 1 / m)) / medianNorm) *
-          Math.pow(L_REF / Math.max(edgeLenM, 1e-4), 1 / m) *
-          affinity
-
-        const nA = surfaceNormal(A.u, A.v, this.options.shape, new Vector3())
-        const nB = surfaceNormal(B.u, B.v, this.options.shape, new Vector3())
-        const restTheta = Math.acos(Math.max(-1, Math.min(1, nA.dot(nB))))
-
-        this.bonds.push({
-          a: si,
-          b: sj,
-          restLenM,
-          edgeLenM,
-          midU,
-          midV,
-          threshold,
-          affinity,
-          restTheta,
-        })
+        // CROSSING, not proximity. A bond is on an arris when its two plates
+        // sit on different flats of the section — which is a property of the
+        // pair, where the old rule tested one interpolated midpoint against a
+        // band of fixed width and so depended on plate size.
+        const crosses =
+          faceIndex(this.shards[si]!.v, seams) !== faceIndex(this.shards[sj]!.v, seams)
+        pairs.push({ si, sj, crosses })
       }
+    }
+
+    // THE CONSERVATION PASS. Weakening the corners by 55% has to be paid for by
+    // the flats, or the whole shell gets weaker and every constant calibrated
+    // against its mean strength quietly moves with it. Measured crossing
+    // fractions: 32.6% at N=90, 25.9% at N=150, 20.8% at N=300, giving interior
+    // multipliers of 1.161, 1.064 and 1.025 — so the correction is real but
+    // small, and it is derived per shell rather than typed in.
+    const crossing = pairs.reduce((s, p) => s + (p.crosses ? 1 : 0), 0)
+    const f = pairs.length ? crossing / pairs.length : 0
+    const interior =
+      seams.length && f < 1
+        ? Math.max(1, Math.min(2, (MEAN_AFFINITY - ARRIS_AFFINITY * f) / (1 - f)))
+        : 1
+
+    // PASS TWO: thresholds. Same order as pass one, so the Weibull draws land
+    // on the same bonds they always did.
+    for (const { si, sj, crosses } of pairs) {
+      const A = this.shards[si]!
+      const B = this.shards[sj]!
+      const restLenM = A.restPosition.distanceTo(B.restPosition)
+      // True edge length is not directly available from the dual; the centroid
+      // separation is a good proxy at these cell aspect ratios.
+      const edgeLenM = restLenM * 0.85
+
+      const midU = (A.u + B.u) * 0.5
+      // Average v on the circle so the seam does not average to the far side.
+      const dv = ((B.v - A.v + 1.5) % 1) - 0.5
+      const midV = (A.v + dv * 0.5 + 1) % 1
+
+      const affinity = crosses ? ARRIS_AFFINITY : interior
+      const uni = Math.min(1 - 1e-6, Math.max(1e-6, random()))
+      const threshold =
+        ((coating.epsFail * Math.pow(-Math.log(1 - uni), 1 / m)) / medianNorm) *
+        Math.pow(L_REF / Math.max(edgeLenM, 1e-4), 1 / m) *
+        affinity
+
+      const nA = surfaceNormal(A.u, A.v, this.options.shape, new Vector3())
+      const nB = surfaceNormal(B.u, B.v, this.options.shape, new Vector3())
+      const restTheta = Math.acos(Math.max(-1, Math.min(1, nA.dot(nB))))
+
+      this.bonds.push({
+        a: si,
+        b: sj,
+        restLenM,
+        edgeLenM,
+        midU,
+        midV,
+        threshold,
+        affinity,
+        restTheta,
+      })
     }
 
     this.packBonds()
