@@ -216,44 +216,51 @@ describe('vector helpers', () => {
 })
 
 describe('handOpenness', () => {
-  /** A hand whose fingers are extended by `reach` times the palm span. */
-  function poseWorld(reach: number): Float32Array {
+  /**
+   * A hand at `curl`, where 1 is fully open and 0 a closed fist.
+   *
+   * Fingers reach REAL proportions, and getting this wrong is what shipped an
+   * unreachable threshold: the first version put all five tips the same distance
+   * from the wrist, which no hand does. Against a wrist-to-middle-knuckle span
+   * of 1, a real open hand puts the middle tip near 1.9, index 1.8, ring 1.75,
+   * little 1.5 and thumb only 1.1 — so the mean over five is about 1.6, not the
+   * 2.3 the uniform model suggested.
+   */
+  function poseWorld(curl: number): Float32Array {
     const w = new Float32Array(LANDMARK_COUNT * 3)
-    // Wrist at the origin, middle knuckle one unit along +y: the palm span the
-    // ratio normalises by.
     w[LM.MIDDLE_MCP * 3 + 1] = 1
-    for (const [tip, spread] of [
-      [LM.THUMB_TIP, -0.6],
-      [LM.INDEX_TIP, -0.2],
-      [LM.MIDDLE_TIP, 0],
-      [LM.RING_TIP, 0.2],
-      [LM.PINKY_TIP, 0.45],
+    for (const [tip, reach, spread] of [
+      [LM.THUMB_TIP, 1.1, -0.6],
+      [LM.INDEX_TIP, 1.8, -0.2],
+      [LM.MIDDLE_TIP, 1.9, 0],
+      [LM.RING_TIP, 1.75, 0.2],
+      [LM.PINKY_TIP, 1.5, 0.45],
     ] as const) {
-      w[tip * 3] = spread * reach
-      w[tip * 3 + 1] = reach
+      // Curling brings a tip back toward the knuckles, not toward the wrist.
+      const r = 0.55 + (reach - 0.55) * curl
+      w[tip * 3] = spread * r
+      w[tip * 3 + 1] = r
     }
     return w
   }
 
   it('separates a spread palm from a curled hand', () => {
-    // The summoning gesture must not fire on any pose the toy already asks for.
-    // Both terms come from the same hand, so the ratio is free of scale and of
-    // distance from the lens — which is the whole reason it reads `world` and
-    // not the pixel positions.
-    const fist = handOpenness(poseWorld(0.75))
-    const relaxed = handOpenness(poseWorld(1.6))
-    const open = handOpenness(poseWorld(2.3))
+    // The summoning gesture must not fire on any pose the toy already asks for,
+    // and it MUST fire on a flat palm — the first threshold could not be reached
+    // by a human hand at all, which is a worse failure than a jumpy one.
+    const fist = handOpenness(poseWorld(0.1))
+    const relaxed = handOpenness(poseWorld(0.55))
+    const open = handOpenness(poseWorld(1))
     expect(fist).toBeLessThan(relaxed)
     expect(relaxed).toBeLessThan(open)
-    // The shipped threshold is 2.15. A curled hand and a relaxed one must both
-    // sit clear of it, or the butter appears while the player is squeezing.
-    expect(fist).toBeLessThan(2.15)
-    expect(relaxed).toBeLessThan(2.15)
-    expect(open).toBeGreaterThan(2.15)
+    // The shipped threshold is 1.45.
+    expect(open).toBeGreaterThan(1.45)
+    expect(relaxed).toBeLessThan(1.45)
+    expect(fist).toBeLessThan(1.45)
   })
 
   it('does not care how big the hand is', () => {
-    const small = poseWorld(2.3)
+    const small = poseWorld(1)
     const large = new Float32Array(small.length)
     for (let i = 0; i < small.length; i++) large[i] = small[i]! * 3.7
     expect(handOpenness(large)).toBeCloseTo(handOpenness(small), 6)

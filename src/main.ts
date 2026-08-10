@@ -357,7 +357,7 @@ let grabPlaneZ = 0
  * The 0.55 s dwell is what stops a hand PASSING THROUGH open on its way from a
  * pinch to a fist from summoning anything.
  */
-const SUMMON_OPENNESS = 2.15
+const SUMMON_OPENNESS = 1.45
 const SUMMON_DWELL_MS = 550
 
 function updateSummon(frame: InputFrame): void {
@@ -713,10 +713,14 @@ function frame(now: number): void {
     // than a static line, so a hand that is open but not open ENOUGH — or that
     // keeps drifting closed — tells the player which of the two it is.
     if (augmented && !spawned) {
+      const open = lastFrame.hands.reduce(
+        (m, h) => Math.max(m, handOpenness(h.world)),
+        0,
+      )
       cameraHint.textContent = tracking
         ? openFor > 0
           ? `hold it… ${'▮'.repeat(Math.round((openFor / SUMMON_DWELL_MS) * 8))}`
-          : 'open your palm to the camera'
+          : `open your palm to the camera  ${open.toFixed(2)} / ${SUMMON_OPENNESS}`
         : 'looking for a hand…'
     }
     // Markers ON the object. The preview proves the fingers are tracked; only

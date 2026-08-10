@@ -184,6 +184,10 @@ interface ShardBinding {
 export class ShellSim {
   readonly frames: Float32Array
   readonly shardState: Uint8Array
+  /** How far off straight a crack may run, 0 = perfectly straight. */
+  private readonly tortuosity: number
+  /** Chance per opened bond that the crack splits in two. */
+  private readonly branchP: number
   private readonly parent: Int32Array
   private readonly bindings: ShardBinding[] = []
 
@@ -242,6 +246,8 @@ export class ShellSim {
     this.bondPeak = new Float32Array(shell.bondA.length)
 
     const ductility = Math.max(0, Math.min(1, coating.ductility))
+    this.tortuosity = coating.tortuosity
+    this.branchP = coating.branchP
     this.brittle = 1 - ductility
     this.fatigueFloor = FATIGUE_FLOOR + FATIGUE_FLOOR_DUCTILE * ductility
 
@@ -281,6 +287,7 @@ export class ShellSim {
     this.bondDamage.fill(0)
     this.bondPeak.fill(0)
     this.rollCling()
+    this.front = []
     for (let i = 0; i < this.shell.shards.length; i++) this.parent[i] = i
     this.events.length = 0
     this.debris?.reset()
@@ -511,8 +518,21 @@ export class ShellSim {
     }
     this._peakLoad = peak
     this._strainedCount = strained
-    if (seed >= 0) this.fractureFrom(seed)
+
+    // CONTINUE a crack that is already running before starting another one.
+    //
+    // The front used to die with the queue at the end of the step, so every
+    // step began a fresh crack at whatever bond was hottest — and a crack that
+    // never travels more than one step's budget can never encircle anything.
+    // That is what kept pieces down to two plates however straight the running
+    // was made: freeing a region needs a line that closes on itself, and the
+    // stick's circumference is about 22 plates around.
+    if (this.front.length) this.runCrack()
+    else if (seed >= 0) this.fractureFrom(seed)
   }
+
+  /** The live crack front, carried between steps. */
+  private front: Array<{ b: number; dx: number; dy: number; dz: number }> = []
 
   private _peakLoad = 0
   private _strainedCount = 0
@@ -573,14 +593,47 @@ export class ShellSim {
     }
   }
 
-  /** Flood the crack outward, to completion, within this frame. */
+  /** The midpoint between a bond's two plates, in the deformed shell. */
+  private bondMid(b: number, out: Vector3): Vector3 {
+    const a = this.shell.bondA[b]!
+    const c = this.shell.bondB[b]!
+    return out.set(
+      (this.defPos[a * 3]! + this.defPos[c * 3]!) * 0.5,
+      (this.defPos[a * 3 + 1]! + this.defPos[c * 3 + 1]!) * 0.5,
+      (this.defPos[a * 3 + 2]! + this.defPos[c * 3 + 2]!) * 0.5,
+    )
+  }
+
+  /**
+   * Run the crack, to completion, within this frame.
+   *
+   * It used to FLOOD: every bond touching either endpoint plate went into the
+   * queue, so what spread was a strain-gated blob around the contact patch
+   * rather than a line. That is what capped the toy's whole output at single
+   * chips — a blob leaves every plate inside it mutually unbonded, so each one
+   * departs alone, and measured, the largest piece a full squeeze produced was
+   * 2 plates. A sheet needs a crack that RUNS: a line that closes on itself
+   * cuts a region free while the bonds inside it stay shut.
+   *
+   * So the front carries a direction, from one bond midpoint to the next, and
+   * continuations are scored against it. `tortuosity` sets how far the crack may
+   * wander from straight and `branchP` how often it splits — both have been in
+   * every coating preset since the material system landed, and neither has ever
+   * been read by anything.
+   */
   private fractureFrom(seed: number): void {
+    this.front = [{ b: seed, dx: 0, dy: 0, dz: 0 }]
+    this.runCrack()
+  }
+
+  private runCrack(): void {
     const shell = this.shell
-    const queue: number[] = [seed]
+    const queue = this.front
     let opened = 0
 
     while (queue.length && opened < MAX_OPEN_PER_EVENT && this.openBudget > 0) {
-      const b = queue.shift()!
+      const head = queue.shift()!
+      const b = head.b
       if (shell.bondOpen[b]) continue
 
       const a = shell.bondA[b]!
@@ -613,10 +666,45 @@ export class ShellSim {
         kind: 'crack',
       })
 
-      // Spread only through bonds sharing an endpoint, and never through one
-      // already open: that is the 90-degree T-junction rule.
-      for (const nb of shell.bondsOf(a)) if (!shell.bondOpen[nb]) queue.push(nb)
-      for (const nb of shell.bondsOf(c)) if (!shell.bondOpen[nb]) queue.push(nb)
+      // Continue through bonds sharing an endpoint, never through one already
+      // open — the 90-degree T-junction rule — and never far off the heading
+      // the crack already had.
+      this.bondMid(b, _mid)
+      const hasDir = head.dx !== 0 || head.dy !== 0 || head.dz !== 0
+      const candidates: Array<{ b: number; score: number; dx: number; dy: number; dz: number }> = []
+      for (const shard of [a, c]) {
+        for (const nb of shell.bondsOf(shard)) {
+          if (shell.bondOpen[nb] || nb === b) continue
+          this.bondMid(nb, _mid2)
+          const dx = _mid2.x - _mid.x
+          const dy = _mid2.y - _mid.y
+          const dz = _mid2.z - _mid.z
+          const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
+          if (len < 1e-9) continue
+          const ux = dx / len
+          const uy = dy / len
+          const uz = dz / len
+          // Straight ahead scores 1, a right-angle turn 0, doubling back -1.
+          const score = hasDir ? ux * head.dx + uy * head.dy + uz * head.dz : 1
+          candidates.push({ b: nb, score, dx: ux, dy: uy, dz: uz })
+        }
+      }
+      if (!candidates.length) continue
+      candidates.sort((p, q) => q.score - p.score)
+
+      // How far off straight the crack may go. Brittle coatings run nearly
+      // straight; ductile ones wander.
+      const minScore = 1 - 2 * this.tortuosity
+      const best = candidates[0]!
+      if (best.score >= minScore || !hasDir) queue.push(best)
+
+      // And occasionally it splits. Deterministic in the bond index, so a given
+      // stick breaks the same way twice.
+      const h = Math.sin(b * 45.164 + 12.97) * 43758.5453
+      if (h - Math.floor(h) < this.branchP) {
+        const alt = candidates.find((x) => x !== best && x.score >= minScore * 0.5)
+        if (alt) queue.push(alt)
+      }
     }
   }
 
@@ -650,17 +738,55 @@ export class ShellSim {
       if (this.shardState[c] === SHARD_INTACT) this.shardState[c] = SHARD_CRACKED
     }
 
-    // How far has each cracked plate drifted from a neighbour it used to hold?
-    for (let i = 0; i < n; i++) {
-      if (this.shardState[i] !== SHARD_CRACKED) continue
+    // COMPONENTS over the bonds that are still closed.
+    //
+    // Detachment used to be per plate, and that put a hard ceiling on what the
+    // toy could ever produce: a plate left alone when all of its own bonds
+    // opened, so nothing bigger than one ~11 mm chip could come off, ever. The
+    // reference footage is mostly large first-break plates and coherent sheets
+    // that peel. RESEARCH-04 section 4 rules out cell isolation for exactly this
+    // reason, and the union-find that fixes it has been allocated in this file
+    // and never read since it was written.
+    //
+    // Plates joined by a closed bond are one piece by definition. The largest
+    // such piece is the coat still on the butter; anything else has genuinely
+    // come away, however many plates it holds.
+    for (let i = 0; i < n; i++) this.parent[i] = i
+    for (let b = 0; b < shell.bondA.length; b++) {
+      if (shell.bondOpen[b]) continue
+      const a = shell.bondA[b]!
+      const c = shell.bondB[b]!
+      if (this.shardState[a] === SHARD_FALLING || this.shardState[c] === SHARD_FALLING) continue
+      this.union(a, c)
+    }
 
-      let widest = 0
-      let stillBonded = false
+    const size = new Int32Array(n)
+    for (let i = 0; i < n; i++) {
+      if (this.shardState[i] === SHARD_FALLING) continue
+      size[this.findRoot(i)]!++
+    }
+    let mainRoot = -1
+    let mainSize = -1
+    for (let i = 0; i < n; i++) {
+      if (size[i]! > mainSize) {
+        mainSize = size[i]!
+        mainRoot = i
+      }
+    }
+
+    // Widest gap anywhere on a piece's boundary, and whether any of its plates
+    // clings. One clinging plate anchors the whole sheet, which is what makes
+    // the sticky modes read as wax that has cracked all over and stayed put.
+    const widest = new Float64Array(n)
+    const clings = new Uint8Array(n)
+    const cracked = new Uint8Array(n)
+    for (let i = 0; i < n; i++) {
+      if (this.shardState[i] === SHARD_FALLING) continue
+      const root = this.findRoot(i)
+      if (this.cling[i]) clings[root] = 1
+      if (this.shardState[i] === SHARD_CRACKED) cracked[root] = 1
       for (const b of shell.bondsOf(i)) {
-        if (!shell.bondOpen[b]) {
-          stillBonded = true
-          continue
-        }
+        if (!shell.bondOpen[b]) continue
         const a = shell.bondA[b]!
         const c = shell.bondB[b]!
         const other = a === i ? c : a
@@ -669,16 +795,38 @@ export class ShellSim {
         const dy = this.defPos[i * 3 + 1]! - this.defPos[other * 3 + 1]!
         const dz = this.defPos[i * 3 + 2]! - this.defPos[other * 3 + 2]!
         const gap = Math.sqrt(dx * dx + dy * dy + dz * dz) - shell.bondRest[b]!
-        if (gap > widest) widest = gap
+        if (gap > widest[root]!) widest[root] = gap
       }
-
-      // Fully unbonded plates are held only by adhesion; once the core stops
-      // supporting them they go. Still-bonded plates need a real gap first.
-      // A clinging plate skips both: it has parted from its neighbours and the
-      // crack is fully visible, it just will not drop until it is picked at.
-      if (this.cling[i]) continue
-      if (widest > GAP_TO_FALL || !stillBonded) this.detach(i)
     }
+
+    for (let i = 0; i < n; i++) {
+      if (this.shardState[i] !== SHARD_CRACKED) continue
+      const root = this.findRoot(i)
+      if (root === mainRoot) continue
+      if (clings[root]) continue
+      if (!cracked[root]) continue
+      // A piece of one plate with no closed bonds left is held by adhesion
+      // alone and goes as soon as the core stops supporting it; a piece with
+      // any internal bond has to have visibly parted first.
+      if (size[root]! > 1 && widest[root]! <= GAP_TO_FALL) continue
+      this.detach(i)
+    }
+  }
+
+  /** Union-find over plates joined by closed bonds. Path-halving. */
+  private findRoot(i: number): number {
+    let r = i
+    while (this.parent[r] !== r) {
+      this.parent[r] = this.parent[this.parent[r]!]!
+      r = this.parent[r]!
+    }
+    return r
+  }
+
+  private union(a: number, b: number): void {
+    const ra = this.findRoot(a)
+    const rb = this.findRoot(b)
+    if (ra !== rb) this.parent[rb] = ra
   }
 
   /** Re-roll which plates cling. Called from reset(), so a fresh stick differs. */
@@ -911,6 +1059,8 @@ export class ShellSim {
   }
 }
 
+const _mid = new Vector3()
+const _mid2 = new Vector3()
 const _p = new Vector3()
 const _n = new Vector3()
 const _t = new Vector3()
