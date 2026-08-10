@@ -158,18 +158,19 @@ Still open, and the first one is a decision rather than a task:
 - **The backdrop is a flat constant colour** meeting a hard tray edge 69 % up
   the frame. Only visible in the studio mode now, which is the debug view.
 
-### The authored model — measured, and it does not ship
+### The authored model — its shape is in, the asset is not
 
 324k triangles, 166k vertices, four 2048-square maps, 19 MB, against a core mesh
 that has to be CPU-skinned to the lattice every frame and whose UVs do not
-correspond to the asset's. What it can give, free, is its shape: fitting
-|y/h|^n + |z/d|^n = 1 to 1446 vertices within 2 mm of mid-length gives a corner
-exponent of **5.55**, against the 4 in `stickGeometry.ts`. The half-extents had
-already been taken from it; the corner never had.
+correspond to the asset's. It does not ship, and it does not need to: fitting
+|y/h|^n + |z/d|^n = 1 to 1446 of its vertices within 2 mm of mid-length gives a
+corner exponent of **5.55**, and that is now what `stickGeometry.ts` uses. Its
+half-extents had already come from the same model; the corner was the last of
+its shape to arrive.
 
-Taking it needs plate SEEDING to change first, and the first diagnosis of that
-was wrong and is corrected here. The gate that fails is on the MAXIMUM shard
-extent, not the flattest. Across 150 plates, in mm on a 4 mm coating:
+Taking it needed the plate layout to change first. Area-weighted seeding and
+Lloyd relaxation both push toward EQUAL cells, so one plate could straddle a
+whole corner — extent in mm across 150 plates on a 4 mm coating, before:
 
 | exponent | min | median | p90 | max |
 |---|---|---|---|---|
@@ -177,12 +178,17 @@ extent, not the flattest. Across 150 plates, in mm on a 4 mm coating:
 | 4.5 | 1.23 | 2.20 | 3.83 | 8.23 |
 | 5.55 | 1.23 | ~2.2 | ~3.8 | 9.17 |
 
-The flats do not move at all. A tighter corner concentrates the same turn into a
-narrower arris, so a plate straddling one legitimately wraps more curvature —
-the test's own comment allows "several mm" and caps it at 8. Bias the plate
-sites denser along the four arrises so none spans a whole corner, then take the
-5.55. Real poured wax cracks into smaller facets where the substrate turns
-sharply, so this is the physical answer as well as the numerical one.
+The flats never moved; only the worst plate grew, past the 8 mm cap. Seeding is
+now weighted by how fast the surface normal swings — a curvature stand-in that
+assumes nothing about the section's formula, which matters when the exponent is
+the thing changing — and the weight goes into the Lloyd centroid too, or
+relaxation erases it between passes. Real poured wax cracks into smaller facets
+over an arris, so this is the physical answer as well as the numerical one.
+
+One result ran against expectation: denser arris seeding made the ductile-coating
+fatigue gate BETTER. Swept at 5.55, damage after twenty presses on soft wax
+failed at density 0.8 and 1.4 and passed at 2.2. Smaller plates over a corner
+each carry less strain, so concentrating them there relieves the population.
 
 ## 3. Audio — where most of the ASMR payload actually lives
 
