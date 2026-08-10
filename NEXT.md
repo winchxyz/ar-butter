@@ -178,46 +178,67 @@ What is left:
   `crackleLambda` block is dead data. Chocolate should be one tonal SNAP and
   sugar glass a shatter — that is most of the reason to have five presets.
 
-## 4. Hand verbs
+## 4. Hand verbs — the caliper works; touching is still expensive
 
-The camera path is fully wired — camera → worker → MediaPipe → One Euro →
-`HandInputModel` → `HandContactMapper` → `CoreLattice` — and now that the pick
-proxy follows the body, contacts land on it. What is missing is everything that
-makes hands worth using instead of a mouse:
+The camera path is fully wired end to end and the signature gesture exists: open
+your fingers around the stick and close them, and the wax cracks progressively
+— measured through the shipped mapper, 0 -> 63 -> 189 -> 313 bonds and
+0 -> 5 -> 39 -> 61 plates as the gap closes from 38.5 mm to 28.8 mm. Idle poses
+are inert. `__butter.handProbe(tips, seconds)` drives the whole path from the
+console without a camera.
 
-- **The caliper squeeze does not exist.** `HandContactMapper` issues three
-  independent one-way pokes. There is no aperture measurement and no opposed
-  pair. NEXT.md has called this "the signature gesture" since the first draft and
-  the README calls it "the one verb a mouse cannot do"; without it the camera
-  path buys nothing. Note it needs the contact fix below first.
-- **Pinch-to-grab never reaches the sim.** `HandInputModel` computes and exports
-  a latched `grabbing` and `pinch` per hand, `HandState` declares both, and no
-  consumer exists — `updateMouseGrab()` returns immediately in camera mode. The
-  detection half is finished and tested; only the wiring to
-  `addGrip`/`moveGrip`/`releaseGrip` is missing. Cheapest large gain available.
-- **Sphere contacts invert past the contact radius.** Nodes beyond the sphere
-  centre are pushed radially out the far side. Measured with a 12 mm sphere: a
-  10 mm press moves the face 9.92 mm in, a 14 mm press moves it 10.00 mm *out*.
-  The opposed-caliper case is already non-monotonic inside the legal range —
-  8 mm/side thins the body 4.82 mm, 10 mm/side only 2.84 mm. The shipping path is
-  safe only by the accident that `MAX_DEPTH` 6 mm < `FINGER_RADIUS` 11 mm.
-  Shipping the caliper without fixing this ships a gesture that un-squashes the
-  object when you squeeze harder.
-- **No hand overlay, fingertip cursor or camera preview.** `HAND_CONNECTIONS` is
-  declared "for drawing the hand overlay" and imported by nothing. With a
-  depth-free monocular mapping the player has no way to learn where their
-  fingertip is except by successfully denting something.
-- **Two-hand twist is computed every frame and voided.** The turntable it used to
-  drive was deliberately removed without giving it a new destination.
+Three defects were fixed to get there, and the first two were much worse than
+the report suggested:
+
+- **A hand anywhere in frame crushed the butter, every frame.** `widthAlong`
+  returned the object's GLOBAL extent along the caliper axis, so a caliper laid
+  near the stick's long axis compared a ~25 mm finger gap against 115 mm and
+  clamped to full penetration. Nothing checked the fingers were near the object,
+  because the infinite line through two fingertips passes close to it from
+  almost anywhere. Measured: hand far left, above, below, or off right each gave
+  four contacts at the full 12 mm cap. The single inert pose — fingers spread
+  vertically across the 37 mm thickness — was the one the tests used.
+- **A pinch threw the object instead of squeezing it.** A symmetric two-finger
+  pinch drifted the centre of mass 33 mm in two seconds; per-stage centroid
+  tracing put 12.6 of the 13.8 mm in `integrate`, so the body had been given
+  170 mm/s of real velocity. The contact carried `prev` with the whole
+  correction, which injects no velocity but also never REMOVES the momentum the
+  material arrives with. Contacts now absorb the inward normal component the way
+  the ground does, carry Coulomb friction, and opposed pairs declare themselves
+  `balanced` so the group cannot translate the body. Drift 33.3 -> 3.5 mm.
+- **The coating vanished in three tenths of a second.** Sustained fingertip,
+  shipped configuration: single-digit open bonds at 0.20 s, ~430 of 444 by
+  0.50 s, object barely moved. Structural, not mistuned — TIP_RELIEF weakens
+  every bond beside an open one and opening a bond relieves nothing, because
+  the plates are driven by the core and the core keeps pushing.
+  `MAX_OPEN_PER_STEP` is the brake.
+
+What is still true and still costs the player:
+
+- **A press on a FLOATING object is inherently destructive**, and no input fix
+  reaches it. Free-floating, a 0.5-4 mm press eventually opens 430+ of 444 bonds
+  and sheds 94-101 of 150 plates; the far end of the stick displaces more than
+  the pressed end (99 mm against 29 mm) because the object is being flung and
+  spun. Resting on the tray the same press opens 102-179 bonds and sheds 5-11
+  plates with 1.4-1.9 mm of drift. You cannot press something that has nothing
+  behind it.
+- **But gravity is not the fix either, and this was measured properly rather
+  than assumed.** With gravity on, a grip asked for 50 mm of lift reaches
+  17.2 mm and shreds ~400 bonds on the way — and 17.2 mm is IDENTICAL at grip
+  forces of 14, 40 and 120, so it is not force-limited at all: the butter is
+  being drawn into a strand rather than lifted. Raising the yield stress 20x
+  gets lift to 35.2 mm and still shreds. Binding 60 nodes instead of 12 gets
+  22.5 mm and still shreds. The material simply cannot be picked up while
+  coated. That is a material design problem and it wants its own pass.
+- **Depth is still refused entirely**, by design, and the caliper is honest about
+  working in the screen plane. The open question is whether a usable depth cue
+  exists — apparent hand span, MediaPipe world landmarks, a one-time
+  calibration — that would let a hand hover without engaging at all.
+- **Press smoothing is still frame-rate dependent.** `press += (target - press)
+  * 0.2` lives in `currentContacts()`, which runs once per SUBSTEP, so a tap
+  ramps 2-4x faster on a slow machine.
+- **Two-hand twist is computed every frame and voided.**
   `OrientationAccumulator` has four passing tests and zero production callers.
-- **Press smoothing is frame-rate dependent.** `press += (target − press) * 0.2`
-  lives in `currentContacts()`, which runs once per *substep*, not per frame — so
-  a tap ramps 2–4× faster on a slow machine. The fixed timestep was introduced
-  precisely so behaviour stops being a function of frame rate; the input that
-  drives it still is.
-- **No test places a contact.** Everything upstream of the raycast is well
-  tested; the one step that puts a contact on the object is tested nowhere, which
-  is exactly why the stale pick proxy survived a 107-test suite.
 
 ## 5. Debris hardening
 
