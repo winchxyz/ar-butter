@@ -660,8 +660,30 @@ export class ButterScene {
   }
 
   /** Frame the object for whichever room it is in. */
+  /**
+   * DEV ONLY: let a caller drive the camera instead of the locked-off lens.
+   *
+   * `applyLens` re-asserts the shipped viewpoint every time it runs, which is
+   * correct — the camera never moving is a rule here, not a default — but it
+   * runs from `resize()`, and `__butter.capture()` resizes before every frame
+   * it grabs. So `__butter.angles()` set a viewpoint, `capture()` threw it away
+   * a moment later, and all eight "angles" were the front view. Measured: the
+   * eight JPEGs written to .captures/ were byte-identical, one md5 across the
+   * set. Nobody noticed, and HANDOFF.md credits that helper with finding the
+   * corduroy in the wax — a defect invisible from the front.
+   *
+   * When this is set, `applyLens` still tracks the aspect ratio and still
+   * refreshes the projection; it just does not move the camera.
+   */
+  freeLook = false
+
   private applyLens(): void {
     const cam = this.camera
+    if (this.freeLook) {
+      cam.aspect = this.aspect
+      cam.updateProjectionMatrix()
+      return
+    }
     if (this.augmented) {
       cam.position.set(0, 0, AR_DISTANCE)
       cam.lookAt(0, 0, 0)

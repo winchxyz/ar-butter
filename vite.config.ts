@@ -38,6 +38,11 @@ function captureToDisk(): Plugin {
   }
 }
 
+/** The port the launcher assigned us, if any. See `server.port` below. */
+const assignedPort = Number(
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.PORT,
+)
+
 export default defineConfig({
   plugins: [captureToDisk()],
 
@@ -47,7 +52,23 @@ export default defineConfig({
 
   server: {
     host: '127.0.0.1',
-    port: 5173,
+    /*
+     * 5173 by default, but yield to an assigned PORT.
+     *
+     * This repo is worked on from several git worktrees at once and they all
+     * run `npm run dev`, so a hardcoded port means the second one to start
+     * either fails or silently lands on 5174 while its tooling still looks at
+     * 5173. Nothing here needs 5173 specifically: the only reason the port is
+     * pinned at all is that getUserMedia needs a secure context, and EVERY
+     * 127.0.0.1 port is one.
+     *
+     * The `process` read is deliberately narrowed rather than pulled in via
+     * tsconfig's `types`. vite.config.ts runs in Node so the read itself is
+     * ordinary, but adding node globals would make them visible to `src/` too
+     * — and a `process.env` read that reached client code took this whole app
+     * down in the browser once already. Keeping the boundary tight is cheap.
+     */
+    port: assignedPort || 5173,
     // getUserMedia needs a secure context; 127.0.0.1 counts as one.
     open: false,
   },

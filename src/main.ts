@@ -1399,7 +1399,14 @@ if (import.meta.env.DEV) {
           ['three-quarter', 40, 28, 20],
         ]
 
+        // Hold the lens off the camera for the orbit. Without this every
+        // capture below came out as the shipped front view — `save` calls
+        // `capture`, `capture` calls `scene.resize`, and `resize` re-asserts
+        // the locked-off viewpoint before the frame is drawn. Measured: the
+        // eight files were byte-identical, one md5 across the set.
+        scene.freeLook = true
         const saved: string[] = []
+        const seen = new Set<number>()
         for (const [label, az, el, f] of views) {
           const a = (az * Math.PI) / 180
           const e = (el * Math.PI) / 180
@@ -1412,16 +1419,44 @@ if (import.meta.env.DEV) {
           cam.lookAt(target)
           cam.updateProjectionMatrix()
           const hook = (window as unknown as {
-            __butter: { save: (n: string, w: number, h: number) => Promise<unknown> }
+            __butter: { capture: (w: number, h: number) => string }
           }).__butter
-          await hook.save(`${name}-${label}`, w, h)
+          // Captured here rather than through `save` so the pixels can be
+          // fingerprinted on the way past — see the check below.
+          const url = hook.capture(w, h)
+          let hash = 0
+          for (let i = 0; i < url.length; i += 7) {
+            hash = (hash * 31 + url.charCodeAt(i)) | 0
+          }
+          seen.add(hash)
+          await fetch('/__capture', {
+            method: 'POST',
+            headers: { 'x-capture-name': `${name}-${label}` },
+            body: url,
+          })
           saved.push(`${name}-${label}`)
         }
 
+        scene.freeLook = false
         cam.position.copy(pos)
         cam.quaternion.copy(quat)
         cam.fov = fov
         cam.updateProjectionMatrix()
+
+        // THE SELF-CHECK, and it is the durable half of the fix.
+        //
+        // This helper failing silently is worse than it not existing: a session
+        // that believes it has looked from eight sides and has actually seen
+        // one, eight times, will sign off on defects that are invisible from
+        // the front, which is exactly the class of bug this exists to catch.
+        // Eight viewpoints of a lit, asymmetric object cannot hash alike.
+        if (seen.size <= 1) {
+          throw new Error(
+            `angles(): all ${views.length} captures are identical — the camera is not ` +
+              `moving. Something is re-asserting the lens between the move and the ` +
+              `render (scene.freeLook is meant to prevent exactly that).`,
+          )
+        }
         return saved
       },
     },
