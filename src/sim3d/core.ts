@@ -67,6 +67,38 @@ export interface CoreConfig {
  */
 export const PHYSICS_DT = 1 / 120
 
+/**
+ * How many times shape matching gave up on a piece because `polarRotation`
+ * refused to produce a fit.
+ *
+ * The give-up is invisible by construction: `matchComponent` simply returns,
+ * the piece stops being pulled toward its rest shape, and the body stays dented
+ * forever with nothing in the log, on screen or in any gate to say so. A dented
+ * body and a settled one look identical from outside. So the abort is counted,
+ * and the counter is asserted at zero on states that are physically fine.
+ *
+ * `_polarWorstDet` carries the smallest normalised determinant seen, which is
+ * the number that says HOW close the guard came to firing rather than merely
+ * whether it did.
+ */
+let _shapeMatchAborts = 0
+let _polarWorstDet = Infinity
+
+export function shapeMatchAbortCount(): number {
+  return _shapeMatchAborts
+}
+
+/** Smallest normalised det(Apq) any shape match has seen. Rest value ~0.045. */
+export function polarWorstDet(): number {
+  return _polarWorstDet
+}
+
+export function resetSolverDiagnostics(): void {
+  _shapeMatchAborts = 0
+  _polarWorstDet = Infinity
+}
+
+
 export const DEFAULT_CORE: CoreConfig = {
   nx: 17,
   ny: 5,
@@ -1713,14 +1745,36 @@ export class CoreLattice {
       this.pos[i3 + 1] = this.pos[i3 + 1]! + dy
       this.pos[i3 + 2] = this.pos[i3 + 2]! + dz
       // `prev` moves with it, so this bookkeeping shift is not read as velocity.
-      // That is the right call for a correction that exists only to cancel
-      // solver drift: it must not show up as motion the body then carries.
       //
-      // Now that solveShapeMatch uses a uniform blend and the walls are
-      // inelastic, this stage measures a flat 0.0000 mm — every remaining
-      // internal constraint is momentum-conserving on its own. It is kept as a
-      // cheap guard against drift creeping back in, not because anything
-      // currently needs it.
+      // THIS STAGE DOES NOT CONSERVE MOMENTUM, and the comment that used to sit
+      // here claimed the opposite: "a flat 0.0000 mm — every remaining internal
+      // constraint is momentum-conserving on its own." The POSITION trace is
+      // indeed flat, because this stage is what flattens it. Nobody traced the
+      // velocity. Measured on an isolated body — 6 mm press, then velocity
+      // zeroed, gravity off, tray and walls moved out of reach, so the only
+      // forces remaining are internal and the centre of mass must not move:
+      //
+      //   mass-weighted mean speed   0 -> 3.0e-5 m/s over 5 s
+      //   centroid drift             0.13 mm over 5 s   (idle, undeformed: 1e-8)
+      //
+      // Per-stage, summing |dp| injected over 2 s of free relaxation:
+      //   solveDistance 47%, dampDeformation 17%, solveVolume 16%,
+      //   solveShapeMatch 12%, this stage 8%; ground/grips/contacts/bounds 0%.
+      // So it is the Gauss-Seidel bias named at the call site, spread across
+      // every internal solve, and not one broken stage.
+      //
+      // This stage cannot fix it, for a reason worth writing down: the drift it
+      // has to cancel is ~3e-10 m per substep, and `pos` is a Float32Array
+      // whose ulp at a 0.05 m coordinate is ~6e-9 m. The correction is twenty
+      // times smaller than the grid it has to be stored on, so it rounds to
+      // nothing. Not carrying `prev` here — which is the correct sign, since
+      // the shift cancels invented motion rather than adding real motion — was
+      // measured at 0.1325 -> 0.1181 mm, i.e. inside that rounding noise. It
+      // was tried and reverted for being indistinguishable from chance.
+      //
+      // The real fix is double-precision `pos`/`prev`, which is a hot-path and
+      // renderer-interface change and does not belong to a solver bug fix.
+      // `momentum-conserving` in core.test.ts gates the drift where it is.
       this.prev[i3] = this.prev[i3]! + dx
       this.prev[i3 + 1] = this.prev[i3 + 1]! + dy
       this.prev[i3 + 2] = this.prev[i3 + 2]! + dz
@@ -1827,7 +1881,10 @@ export class CoreLattice {
     }
 
     const r = polarRotation(a, _rot)
-    if (!r) return
+    if (!r) {
+      _shapeMatchAborts++
+      return
+    }
 
     // UNIFORM blend, not per-node inverse-mass weighting — Müller's original
     // formulation, and the only version that provably cannot translate the
@@ -2618,6 +2675,7 @@ function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null 
     out[0]! * (out[4]! * out[8]! - out[5]! * out[7]!) -
     out[1]! * (out[3]! * out[8]! - out[5]! * out[6]!) +
     out[2]! * (out[3]! * out[7]! - out[4]! * out[6]!)
+  if (det < _polarWorstDet) _polarWorstDet = det
   if (!(det > 1e-9)) return null
 
   for (let iter = 0; iter < 12; iter++) {
