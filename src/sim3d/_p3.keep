@@ -1,0 +1,109 @@
+/* SCRATCH PROBE 3 — blink-gate distribution. Excluded from the suite. */
+import { appendFileSync, writeFileSync } from 'node:fs'
+import { Vector3 } from 'three'
+import { describe, expect, it } from 'vitest'
+import { BUTTER_PLASTIC, HARD_WAX } from '../materials/presets'
+import { CoreLattice, FLOATING_CORE, PHYSICS_DT } from './core'
+import { Shell } from './shell'
+import { ShellSim } from './shellSim'
+import { DEFAULT_STICK } from './stickGeometry'
+
+const OUT = 'probe3-out.txt'
+const say = (l: string): void => appendFileSync(OUT, l + '\n')
+
+function seeded(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+function severed(shell: Shell): number {
+  const n = shell.shards.length
+  const parent = new Int32Array(n)
+  for (let i = 0; i < n; i++) parent[i] = i
+  const find = (i: number): number => {
+    let r = i
+    while (parent[r] !== r) r = parent[r] = parent[parent[r]!]!
+    return r
+  }
+  for (let b = 0; b < shell.bondA.length; b++) {
+    if (shell.bondOpen[b]) continue
+    const a = find(shell.bondA[b]!)
+    const c = find(shell.bondB[b]!)
+    if (a !== c) parent[c] = a
+  }
+  const size = new Int32Array(n)
+  for (let i = 0; i < n; i++) size[find(i)]!++
+  let main = 0
+  for (let i = 0; i < n; i++) if (size[i]! > size[main]!) main = i
+  let area = 0
+  for (let i = 0; i < n; i++) if (find(i) !== main) area += shell.shards[i]!.areaMm2
+  return Math.round(area)
+}
+
+function blink(random?: () => number): {
+  half: number
+  final: number
+  severedMm2: number
+  fallen: number
+  totalBonds: number
+} {
+  const shell = new Shell({
+    shape: DEFAULT_STICK,
+    coating: HARD_WAX,
+    shardCount: 150,
+    ...(random ? { random } : {}),
+  })
+  const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+  const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+  sim.settle()
+  for (let f = 0; f < 240; f++) {
+    core.step(PHYSICS_DT, [])
+    sim.step(PHYSICS_DT)
+  }
+  sim.rebaseline()
+  const c = core.centroid(new Vector3())
+  const h = DEFAULT_STICK.halfHeight
+  const contact = [
+    { x: c.x, y: c.y + h + 0.011 - 0.01, z: c.z, radius: 0.011, strength: 1, balanced: true },
+    { x: c.x, y: c.y - h - 0.011 + 0.01, z: c.z, radius: 0.011, strength: 1, balanced: true },
+  ]
+  let half = 0
+  for (let f = 0; f < Math.round(4 / PHYSICS_DT); f++) {
+    core.step(PHYSICS_DT, contact)
+    sim.step(PHYSICS_DT)
+    if (f === Math.round(0.5 / PHYSICS_DT)) half = sim.openBondCount
+  }
+  return {
+    half,
+    final: sim.openBondCount,
+    severedMm2: severed(shell),
+    fallen: sim.fallenCount,
+    totalBonds: shell.bondA.length,
+  }
+}
+
+describe('probe3', () => {
+  it('blink distribution', () => {
+    writeFileSync(OUT, '')
+    for (const s of [4242, 7, 99, 31337, 1, 2, 3, 5]) {
+      const r = blink(seeded(s))
+      say(
+        `seed ${String(s).padStart(5)}  half ${String(r.half).padStart(3)}  final ${String(
+          r.final,
+        ).padStart(3)} / ${r.totalBonds}  severed ${r.severedMm2} mm2  fallen ${r.fallen}`,
+      )
+    }
+    for (let i = 0; i < 6; i++) {
+      const r = blink()
+      say(
+        `unseeded     half ${String(r.half).padStart(3)}  final ${String(r.final).padStart(3)} / ${
+          r.totalBonds
+        }  severed ${r.severedMm2} mm2  fallen ${r.fallen}`,
+      )
+    }
+    expect(true).toBe(true)
+  }, 900_000)
+})

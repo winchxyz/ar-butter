@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CHOCOLATE, HARD_WAX } from '../materials/presets'
-import { Shell } from './shell'
+import { faceIndex, findArrises, Shell } from './shell'
 import { DEFAULT_STICK } from './stickGeometry'
 
 function seeded(seed: number): () => number {
@@ -188,16 +188,66 @@ describe('Shell bond graph', () => {
     }
   })
 
+  it('finds the corner arrises where they actually are', () => {
+    // They were not where the code said. The shipped rule discounted bonds near
+    // v = 0, 0.25, 0.5, 0.75 — measured off `surfaceNormal`, those are the
+    // FLAT-FACE CENTRES, turning at 0.20-0.29 rad/turn, while the real corners
+    // turn at 10.41. So for the whole life of the project the rule weakened the
+    // middle of each flat and left every corner at full strength.
+    const seams = findArrises(DEFAULT_STICK)
+    expect(seams).toHaveLength(4)
+    const want = [0.1387, 0.3594, 0.6387, 0.8594]
+    for (let i = 0; i < 4; i++) expect(seams[i]!).toBeCloseTo(want[i]!, 3)
+  })
+
+  it('skips the rule entirely on a section with no corners', () => {
+    // cornerExponent 2 is an ellipse: the turn rate is smooth all the way round
+    // and there is no arris to find. Reading four peaks out of numerical noise
+    // would weaken an arbitrary quarter of the bonds, so the scan returns
+    // nothing and the rule stands down.
+    expect(findArrises({ ...DEFAULT_STICK, cornerExponent: 2 })).toHaveLength(0)
+  })
+
   it('weakens bonds along the corner arrises', () => {
     // Cracks in the reference run along mould lines and edges rather than
     // wandering; affinity is what buys that causality cheaply.
-    const shell = makeShell(300)
-    const onArris = shell.bonds.filter((b) => b.affinity < 1)
-    expect(onArris.length).toBeGreaterThan(0)
-    const meanArris = onArris.reduce((s, b) => s + b.threshold, 0) / onArris.length
-    const rest = shell.bonds.filter((b) => b.affinity >= 1)
-    const meanRest = rest.reduce((s, b) => s + b.threshold, 0) / rest.length
-    expect(meanArris).toBeLessThan(meanRest)
+    //
+    // Selected BY GEOMETRY, and that is the whole point of the rewrite. This
+    // test used to select `b.affinity < 1` and then assert those bonds had
+    // lower thresholds — which is true by construction, since `threshold` is
+    // multiplied by `affinity`. It could not fail, and it did not: measured on
+    // the shipped build the median threshold of a bond genuinely crossing a
+    // corner divided by one that does not was 1.029 at N=90 and 1.086 at N=150.
+    // The corners were the strongest part of the shell and the test said fine.
+    const seams = findArrises(DEFAULT_STICK)
+    const med = (xs: number[]): number => {
+      const s = [...xs].sort((a, b) => a - b)
+      return s[Math.floor(s.length / 2)]!
+    }
+    for (const n of [90, 150, 300]) {
+      const shell = makeShell(n)
+      const face = (i: number): number => faceIndex(shell.shards[i]!.v, seams)
+      const crossing = shell.bonds.filter((b) => face(b.a) !== face(b.b))
+      const flat = shell.bonds.filter((b) => face(b.a) === face(b.b))
+      expect(crossing.length).toBeGreaterThan(0)
+      expect(med(crossing.map((b) => b.threshold)) / med(flat.map((b) => b.threshold))).toBeLessThan(
+        0.5,
+      )
+    }
+  })
+
+  it('conserves the mean strength while redistributing it', () => {
+    // The arris fix must be a REDISTRIBUTION, not a weakening. Every constant in
+    // shellSim.ts and presets.ts was calibrated against a shell whose mean
+    // affinity was 0.905, so if correcting which bonds are weak also dropped
+    // that mean, epsFail and the fatigue floor would silently need retuning.
+    // The interior multiplier is derived per shell from the crossing fraction
+    // for exactly this reason.
+    for (const n of [90, 150, 300]) {
+      const shell = makeShell(n)
+      const mean = shell.bonds.reduce((s, b) => s + b.affinity, 0) / shell.bonds.length
+      expect(mean).toBeCloseTo(0.905, 3)
+    }
   })
 
   it('scales shard count with the coating flake size', () => {

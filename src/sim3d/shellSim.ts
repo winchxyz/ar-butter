@@ -676,6 +676,12 @@ export class ShellSim {
       // Note the placement: after fatigue, before selection. A zombie's bonds
       // are still carrying load and must still remember it.
       if (this.freed[a] && this.freed[c]) continue
+      // Same fall-through, for the same reason, on a bond that is already some
+      // live ring's business. Returning early from `nucleate` instead starves
+      // the sim: the hottest bond is usually right beside the running cut, so
+      // measured, seed 4242 at 8 mm fell from 147 open bonds to 47 — the seed
+      // was consumed every step by a plate no new ring was allowed to claim.
+      if (this.ringOwns(a) && this.ringOwns(c)) continue
 
       const excess = strain - this.threshOf(b)
       if (excess > worst) {
@@ -695,8 +701,8 @@ export class ShellSim {
     // sever the seed plate on its own, and a ring cannot annex across a bond it
     // has already opened, so it would sterilise its own ground.
     for (const r of this.rings) {
-      this.growRing(r)
-      r.idle = this.runRing(r) > 0 ? 0 : r.idle + 1
+      const grew = this.growRing(r)
+      r.idle = this.runRing(r) > 0 || grew ? 0 : r.idle + 1
     }
 
     // A ring is DONE when nothing on its boundary can still be cut, and
@@ -756,6 +762,27 @@ export class ShellSim {
     }
   }
 
+  /**
+   * Is this plate already part of a different live cut?
+   *
+   * RINGS ARE DISJOINT, and that is what makes "no open bond inside a ring"
+   * true by construction rather than usually. Without it, ring A's interior
+   * bond can sit on ring B's boundary — exactly one endpoint in B — and B cuts
+   * straight through the middle of the piece A is carrying. Measured before the
+   * check, that happened on every seed; after it, zero.
+   */
+  private ownedElsewhere(plate: number, self: Ring | null): boolean {
+    for (const r of this.rings) {
+      if (r !== self && r.mark.has(plate)) return true
+    }
+    return false
+  }
+
+  /** Is this plate inside any live cut at all? */
+  private ringOwns(plate: number): boolean {
+    return this.ownedElsewhere(plate, null)
+  }
+
   /** Mean load over a plate's closed bonds — how hot the ground under it is. */
   private plateLoad(i: number): number {
     const shell = this.shell
@@ -780,15 +807,18 @@ export class ShellSim {
     const shell = this.shell
     const a = shell.bondA[seed]!
     const c = shell.bondB[seed]!
+    // Both guards prefer the usable endpoint rather than refusing the bond:
+    // a seed is scarce, and a bond with one good end is a fine place to start.
+    const okA = !this.freed[a] && !this.ringOwns(a) && this.shardState[a] !== SHARD_FALLING
+    const okC = !this.freed[c] && !this.ringOwns(c) && this.shardState[c] !== SHARD_FALLING
+    if (!okA && !okC) return
     let pick: number
-    if (this.freed[a] && this.freed[c]) return
-    else if (this.freed[a]) pick = c
-    else if (this.freed[c]) pick = a
+    if (!okA) pick = c
+    else if (!okC) pick = a
     else pick = this.plateLoad(a) >= this.plateLoad(c) ? a : c
-    if (this.shardState[pick] === SHARD_FALLING) return
 
     const shard = shell.shards[pick]!
-    this.rings.push({
+    const ring: Ring = {
       inside: [pick],
       mark: new Set([pick]),
       areaMm2: shard.areaMm2,
@@ -797,7 +827,8 @@ export class ShellSim {
       anchorV: shard.v,
       vMin: 0,
       vMax: 0,
-    })
+    }
+    this.rings.push(ring)
   }
 
   /**
@@ -807,8 +838,8 @@ export class ShellSim {
    * which is well inside one frame of what the player sees, while leaving the
    * cut a step-by-step pace to answer the load with.
    */
-  private growRing(r: Ring): void {
-    if (r.areaMm2 >= this.flakeTargetMm2 || r.inside.length >= MAX_RING_PLATES) return
+  private growRing(r: Ring): boolean {
+    if (r.areaMm2 >= this.flakeTargetMm2 || r.inside.length >= MAX_RING_PLATES) return false
     const shell = this.shell
     let best = -1
     let bestScore = -Infinity
@@ -820,6 +851,7 @@ export class ShellSim {
       if (r.mark.has(q) || considered.has(q)) continue
       considered.add(q)
       if (this.freed[q] || this.shardState[q] === SHARD_FALLING) continue
+      if (this.ownedElsewhere(q, r)) continue
 
       // THE CUT IS A CURVE, NOT A MESH — and this line is what makes that true
       // by construction rather than by hoping. Annexing a plate that is already
@@ -860,7 +892,7 @@ export class ShellSim {
         bestDv = dv
       }
     }
-    if (best < 0) return
+    if (best < 0) return false
 
     r.inside.push(best)
     r.mark.add(best)
@@ -881,6 +913,7 @@ export class ShellSim {
       next.push(b)
     }
     r.boundary = next
+    return true
   }
 
   /**
@@ -1167,7 +1200,7 @@ export class ShellSim {
    * normal, which for a sheet wrapping part of the stick points sensibly out of
    * the surface it left rather than along whichever plate happened to be first.
    */
-  private release(members: number[]): boolean {
+  private release(members: number[], thrown?: Vector3): boolean {
     const debris = this.debris
     _n2.set(0, 0, 0)
     for (const i of members) {
@@ -1195,7 +1228,9 @@ export class ShellSim {
             quaternion: _q2.clone(),
           }
         }),
-        velocity: _n2.clone().multiplyScalar(pop),
+        velocity: thrown
+          ? _n2.clone().multiplyScalar(pop).addScaledVector(thrown, PICK_IMPULSE)
+          : _n2.clone().multiplyScalar(pop),
         // Gentler than a single plate's (Math.random() - 0.5) * 8. A sheet has
         // far more rotational inertia than a chip and a big slab that spins
         // like a chip reads as weightless.
@@ -1231,7 +1266,7 @@ export class ShellSim {
     }
     this.events.push({
       position: _p2.multiplyScalar(1 / members.length).clone(),
-      energy: 0.5,
+      energy: thrown ? 0.85 : 0.5,
       areaMm2,
       kind: 'pick',
     })
@@ -1331,6 +1366,36 @@ export class ShellSim {
       if (dx * dx + dy * dy + dz * dz > r2) continue
 
       if (state === SHARD_CRACKED) {
+        // BRUSHING A SEVERED SHEET LIFTS THE SHEET.
+        //
+        // This is the answer to the one thing the ring router does not fix. A
+        // squeeze routinely cuts far more coat free than it drops — measured on
+        // the fatigue rig, 5126 mm², 38% of the coat, severed with three plates
+        // fallen — because release needs a 1.5 mm gap AND fewer than half the
+        // piece's plates clinging, and a fingertip poke opens neither. Measured
+        // at 6 mm over four layout seeds, the biggest piece cut free but still
+        // sitting there was 6, 47, 6 and 8 plates, and on seed 31337 that
+        // 8-plate piece never fell at all, even after four seconds.
+        //
+        // So the player brushes it, which is what the reference footage is full
+        // of. Picking at a plate that is part of an already-severed piece must
+        // take the whole piece, not pick it apart one plate at a time — that is
+        // precisely what the compound body in `release` exists for.
+        if (this.freed[i]) {
+          const root = this.findRoot(i)
+          const group: number[] = []
+          for (let k = 0; k < this.shell.shards.length; k++) {
+            if (this.shardState[k] !== SHARD_CRACKED) continue
+            if (this.findRoot(k) === root) group.push(k)
+          }
+          if (group.length > 1) {
+            for (const k of group) this.cling[k] = 0
+            if (this.release(group, velocity)) {
+              touched += group.length
+              continue
+            }
+          }
+        }
         // Picked off. Clear cling first or detach() would be undone next frame.
         this.cling[i] = 0
         this.detach(i, velocity)

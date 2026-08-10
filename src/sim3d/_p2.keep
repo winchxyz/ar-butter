@@ -1,0 +1,226 @@
+/* SCRATCH PROBE 2 — not part of the suite (excluded by the vitest glob). */
+import { appendFileSync, writeFileSync } from 'node:fs'
+import { Vector3 } from 'three'
+import { describe, expect, it } from 'vitest'
+import { BUTTER_PLASTIC, BUTTER_SQUISHY, HARD_WAX } from '../materials/presets'
+import { CoreLattice, DEFAULT_CORE, FLOATING_CORE, PHYSICS_DT } from './core'
+import { Shell } from './shell'
+import { SHARD_FALLING, ShellSim } from './shellSim'
+import { DEFAULT_STICK, surfacePoint } from './stickGeometry'
+import { surfaceNormal } from './chart'
+
+const OUT = 'probe2-out.txt'
+const say = (line: string): void => {
+  appendFileSync(OUT, line + '\n')
+}
+
+function seeded(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+/** Area of every plate no longer joined to the main coat by closed bonds. */
+function severedAreaMm2(shell: Shell, sim: ShellSim): number {
+  const n = shell.shards.length
+  const parent = new Int32Array(n)
+  for (let i = 0; i < n; i++) parent[i] = i
+  const find = (i: number): number => {
+    let r = i
+    while (parent[r] !== r) r = parent[r] = parent[parent[r]!]!
+    return r
+  }
+  for (let b = 0; b < shell.bondA.length; b++) {
+    if (shell.bondOpen[b]) continue
+    const a = find(shell.bondA[b]!)
+    const c = find(shell.bondB[b]!)
+    if (a !== c) parent[c] = a
+  }
+  const size = new Int32Array(n)
+  for (let i = 0; i < n; i++) size[find(i)]!++
+  let main = 0
+  for (let i = 0; i < n; i++) if (size[i]! > size[main]!) main = i
+  let area = 0
+  for (let i = 0; i < n; i++) if (find(i) !== main) area += shell.shards[i]!.areaMm2
+  return Math.round(area)
+}
+
+describe('probe2', () => {
+  it('the 12-poke fatigue rig', () => {
+    writeFileSync(OUT, '')
+    const shell = new Shell({
+      shape: DEFAULT_STICK,
+      coating: HARD_WAX,
+      shardCount: 150,
+      random: seeded(4242),
+    })
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
+    const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+    sim.settle()
+
+    const poke = (u: number, v: number, depthMm: number, seconds = 1.0): void => {
+      const p = surfacePoint(u, v, DEFAULT_STICK, new Vector3())
+      const nrm = surfaceNormal(u, v, DEFAULT_STICK, new Vector3())
+      const held = core.centroid(new Vector3())
+      p.add(held)
+      core.addGrip(99, held.x, held.y, held.z, 0.03, 20)
+      for (let i = 0; i < Math.round(seconds / PHYSICS_DT); i++) {
+        const depth = (depthMm / 1000) * Math.min(1, i / 20)
+        core.step(PHYSICS_DT, [
+          {
+            x: p.x + nrm.x * (0.011 - depth),
+            y: p.y + nrm.y * (0.011 - depth),
+            z: p.z + nrm.z * (0.011 - depth),
+            radius: 0.011,
+            strength: 1,
+          },
+        ])
+        sim.step(PHYSICS_DT)
+      }
+      core.releaseGrip(99)
+      for (let i = 0; i < Math.round(0.5 / PHYSICS_DT); i++) {
+        core.step(PHYSICS_DT, [])
+        sim.step(PHYSICS_DT)
+      }
+    }
+
+    const open: number[] = []
+    for (let i = 0; i < 12; i++) {
+      poke(0.5, 0.02, 6)
+      open.push(sim.openBondCount)
+    }
+    let rises = 0
+    for (let i = 1; i < open.length; i++) if (open[i]! > open[i - 1]!) rises++
+    say(`12-poke  open [${open.join(',')}]`)
+    say(
+      `12-poke  rises ${rises}  open[11]-open[0] ${open[11]! - open[0]!}  severed ${severedAreaMm2(
+        shell,
+        sim,
+      )} mm2  fallen ${sim.fallenCount}  cracked ${sim.crackedCount}`,
+    )
+    expect(true).toBe(true)
+  }, 900_000)
+
+  it('the blink rig, ring invariants, and curve-not-mesh', () => {
+    const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150 })
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+    const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+    sim.settle()
+    for (let f = 0; f < 240; f++) {
+      core.step(PHYSICS_DT, [])
+      sim.step(PHYSICS_DT)
+    }
+    sim.rebaseline()
+
+    const c = core.centroid(new Vector3())
+    const h = DEFAULT_STICK.halfHeight
+    const contact = [
+      { x: c.x, y: c.y + h + 0.011 - 0.01, z: c.z, radius: 0.011, strength: 1, balanced: true },
+      { x: c.x, y: c.y - h - 0.011 + 0.01, z: c.z, radius: 0.011, strength: 1, balanced: true },
+    ]
+    let atHalfSecond = 0
+    let maxInside = 0
+    let maxGirth = 0
+    let badBoundary = 0
+    for (let f = 0; f < Math.round(4 / PHYSICS_DT); f++) {
+      core.step(PHYSICS_DT, contact)
+      sim.step(PHYSICS_DT)
+      if (f === Math.round(0.5 / PHYSICS_DT)) atHalfSecond = sim.openBondCount
+      for (const r of sim.liveRings) {
+        maxInside = Math.max(maxInside, r.inside.length)
+        maxGirth = Math.max(maxGirth, r.girthTurns)
+        const inside = new Set(r.inside)
+        for (const b of r.boundary) {
+          const one = inside.has(shell.bondA[b]!)
+          const two = inside.has(shell.bondB[b]!)
+          if (one === two) badBoundary++
+        }
+      }
+    }
+    say(
+      `blink    atHalfSecond ${atHalfSecond} (<260)  final open ${sim.openBondCount} (>150)  fallen ${sim.fallenCount}`,
+    )
+    say(
+      `rings    maxInside ${maxInside} (<=16)  maxGirth ${maxGirth.toFixed(
+        4,
+      )} (<=0.30)  boundaryViolations ${badBoundary}`,
+    )
+    expect(true).toBe(true)
+  }, 900_000)
+
+  it('curve, not mesh — open bonds inside a released piece', () => {
+    for (const seed of [4242, 7, 99, 31337]) {
+      const shell = new Shell({
+        shape: DEFAULT_STICK,
+        coating: HARD_WAX,
+        shardCount: 150,
+        random: seeded(seed),
+      })
+      const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+      const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+      sim.settle()
+      for (let f = 0; f < 240; f++) {
+        core.step(PHYSICS_DT, [])
+        sim.step(PHYSICS_DT)
+      }
+      sim.rebaseline()
+
+      const n = shell.shards.length
+      const adj: number[][] = Array.from({ length: n }, () => [])
+      for (let b = 0; b < shell.bondA.length; b++) {
+        adj[shell.bondA[b]!]!.push(shell.bondB[b]!)
+        adj[shell.bondB[b]!]!.push(shell.bondA[b]!)
+      }
+      const c = core.centroid(new Vector3())
+      const h = DEFAULT_STICK.halfHeight
+      const was = new Uint8Array(n)
+      let pieces = 0
+      let violations = 0
+      for (let f = 0; f < Math.round(2 / PHYSICS_DT); f++) {
+        const depth = 0.008 * Math.min(1, f / 20)
+        core.step(PHYSICS_DT, [
+          { x: c.x, y: c.y + h + 0.011 - depth, z: c.z, radius: 0.011, strength: 1, balanced: true },
+          { x: c.x, y: c.y - h - 0.011 + depth, z: c.z, radius: 0.011, strength: 1, balanced: true },
+        ])
+        sim.step(PHYSICS_DT)
+        const went: number[] = []
+        for (let i = 0; i < n; i++) {
+          if (sim.shardState[i] === SHARD_FALLING && !was[i]) {
+            was[i] = 1
+            went.push(i)
+          }
+        }
+        if (!went.length) continue
+        const set = new Set(went)
+        const seen = new Set<number>()
+        for (const start of went) {
+          if (seen.has(start)) continue
+          const stack = [start]
+          seen.add(start)
+          const group: number[] = []
+          while (stack.length) {
+            const p = stack.pop()!
+            group.push(p)
+            for (const q of adj[p]!) {
+              if (set.has(q) && !seen.has(q)) {
+                seen.add(q)
+                stack.push(q)
+              }
+            }
+          }
+          if (group.length < 3) continue
+          pieces++
+          const g = new Set(group)
+          for (let b = 0; b < shell.bondA.length; b++) {
+            if (!shell.bondOpen[b]) continue
+            if (g.has(shell.bondA[b]!) && g.has(shell.bondB[b]!)) violations++
+          }
+        }
+      }
+      say(`curve    seed ${seed}: pieces>=3 ${pieces}  openBondsInside ${violations}`)
+    }
+    expect(true).toBe(true)
+  }, 900_000)
+})

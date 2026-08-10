@@ -1,0 +1,100 @@
+/* SCRATCH PROBE 5 — where are the arrises actually? */
+import { appendFileSync, writeFileSync } from 'node:fs'
+import { Vector3 } from 'three'
+import { describe, expect, it } from 'vitest'
+import { HARD_WAX } from '../materials/presets'
+import { surfaceNormal } from './chart'
+import { Shell } from './shell'
+import { DEFAULT_STICK } from './stickGeometry'
+
+const say = (l: string): void => appendFileSync('probe5-out.txt', l + '\n')
+
+function seeded(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+describe('probe5', () => {
+  it('scans the turn rate around the section', () => {
+    writeFileSync('probe5-out.txt', '')
+    const N = 512
+    const d = 0.5 / N
+    const turn: number[] = []
+    const a = new Vector3()
+    const b = new Vector3()
+    for (let i = 0; i < N; i++) {
+      const v = i / N
+      surfaceNormal(0.5, v - d, DEFAULT_STICK, a)
+      surfaceNormal(0.5, v + d, DEFAULT_STICK, b)
+      turn.push(Math.acos(Math.max(-1, Math.min(1, a.dot(b)))) / (2 * d))
+    }
+    // Local maxima, wrapped.
+    const peaks: Array<{ v: number; rate: number }> = []
+    for (let i = 0; i < N; i++) {
+      const prev = turn[(i - 1 + N) % N]!
+      const next = turn[(i + 1) % N]!
+      if (turn[i]! > prev && turn[i]! >= next) peaks.push({ v: i / N, rate: turn[i]! })
+    }
+    peaks.sort((p, q) => q.rate - p.rate)
+    say(
+      `peaks (top 8): ${peaks
+        .slice(0, 8)
+        .map((p) => `v=${p.v.toFixed(4)} rate=${p.rate.toFixed(2)}`)
+        .join('  ')}`,
+    )
+    say(
+      `shipped bands v=0,.25,.5,.75 rates: ${[0, 0.25, 0.5, 0.75]
+        .map((v) => turn[Math.round(v * N) % N]!.toFixed(2))
+        .join(', ')}`,
+    )
+    say(`turn min ${Math.min(...turn).toFixed(2)}  max ${Math.max(...turn).toFixed(2)}`)
+    expect(true).toBe(true)
+  }, 900_000)
+
+  it('measures how many bonds each rule catches, and the threshold ratio', () => {
+    const arrises = [0.1387, 0.3594, 0.6387, 0.8594]
+    const faceIndex = (v: number): number => {
+      const w = v - Math.floor(v)
+      let k = 0
+      for (const s of arrises) if (w >= s) k++
+      return k % arrises.length
+    }
+    for (const n of [90, 150, 300]) {
+      const shell = new Shell({
+        shape: DEFAULT_STICK,
+        coating: HARD_WAX,
+        shardCount: n,
+        random: seeded(12345),
+      })
+      const oldOn = shell.bonds.filter((b) => b.affinity < 1)
+      const meanAff = shell.bonds.reduce((s, b) => s + b.affinity, 0) / shell.bonds.length
+      const crossing = shell.bonds.filter(
+        (b) => faceIndex(shell.shards[b.a]!.v) !== faceIndex(shell.shards[b.b]!.v),
+      )
+      const same = shell.bonds.filter(
+        (b) => faceIndex(shell.shards[b.a]!.v) === faceIndex(shell.shards[b.b]!.v),
+      )
+      const med = (xs: number[]): number => {
+        const s = [...xs].sort((p, q) => p - q)
+        return s[Math.floor(s.length / 2)] ?? 0
+      }
+      const ratio =
+        med(crossing.map((b) => b.threshold)) / med(same.map((b) => b.threshold))
+      const fOld = oldOn.length / shell.bonds.length
+      const fNew = crossing.length / shell.bonds.length
+      // Interior multiplier k that conserves the CURRENT mean affinity.
+      const k = (meanAff - 0.45 * fNew) / (1 - fNew)
+      say(
+        `N=${n} bonds ${shell.bonds.length}  oldRule ${oldOn.length} (${(fOld * 100).toFixed(
+          1,
+        )}%)  meanAff ${meanAff.toFixed(4)}  crossing ${crossing.length} (${(fNew * 100).toFixed(
+          1,
+        )}%)  shippedRatio ${ratio.toFixed(3)}  conservingK ${k.toFixed(4)}`,
+      )
+    }
+    expect(true).toBe(true)
+  }, 900_000)
+})

@@ -1,0 +1,118 @@
+/* SCRATCH PROBE 7 — is 31337@6mm cut-but-stuck, or genuinely not cut? */
+import { appendFileSync, writeFileSync } from 'node:fs'
+import { Vector3 } from 'three'
+import { describe, expect, it } from 'vitest'
+import { BUTTER_PLASTIC, HARD_WAX } from '../materials/presets'
+import { CoreLattice, FLOATING_CORE, PHYSICS_DT } from './core'
+import { Shell } from './shell'
+import { SHARD_FALLING, ShellSim } from './shellSim'
+import { DEFAULT_STICK } from './stickGeometry'
+
+const say = (l: string): void => appendFileSync('probe7-out.txt', l + '\n')
+
+function seeded(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+function run(seed: number, depthMm: number, seconds: number): string {
+  const shell = new Shell({
+    shape: DEFAULT_STICK,
+    coating: HARD_WAX,
+    shardCount: 150,
+    random: seeded(seed),
+  })
+  const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+  const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
+  sim.settle()
+  for (let f = 0; f < 240; f++) {
+    core.step(PHYSICS_DT, [])
+    sim.step(PHYSICS_DT)
+  }
+  sim.rebaseline()
+
+  const n = shell.shards.length
+  const adj: number[][] = Array.from({ length: n }, () => [])
+  for (let b = 0; b < shell.bondA.length; b++) {
+    adj[shell.bondA[b]!]!.push(shell.bondB[b]!)
+    adj[shell.bondB[b]!]!.push(shell.bondA[b]!)
+  }
+  const c = core.centroid(new Vector3())
+  const h = DEFAULT_STICK.halfHeight
+  const R = 0.011
+  const gone = new Uint8Array(n)
+  let largest = 0
+
+  for (let f = 0; f < Math.round(seconds / PHYSICS_DT); f++) {
+    const depth = (depthMm / 1000) * Math.min(1, f / 20)
+    core.step(PHYSICS_DT, [
+      { x: c.x, y: c.y + h + R - depth, z: c.z, radius: R, strength: 1, balanced: true },
+      { x: c.x, y: c.y - h - R + depth, z: c.z, radius: R, strength: 1, balanced: true },
+    ])
+    sim.step(PHYSICS_DT)
+    const went: number[] = []
+    for (let i = 0; i < n; i++) {
+      if (sim.shardState[i] === SHARD_FALLING && !gone[i]) {
+        gone[i] = 1
+        went.push(i)
+      }
+    }
+    if (!went.length) continue
+    const set = new Set(went)
+    const seen = new Set<number>()
+    for (const s of went) {
+      if (seen.has(s)) continue
+      const stack = [s]
+      seen.add(s)
+      let size = 0
+      while (stack.length) {
+        const p = stack.pop()!
+        size++
+        for (const q of adj[p]!) {
+          if (set.has(q) && !seen.has(q)) {
+            seen.add(q)
+            stack.push(q)
+          }
+        }
+      }
+      largest = Math.max(largest, size)
+    }
+  }
+
+  // What is cut free but has NOT fallen: the severed-but-stuck population.
+  const parent = new Int32Array(n)
+  for (let i = 0; i < n; i++) parent[i] = i
+  const find = (i: number): number => {
+    let r = i
+    while (parent[r] !== r) r = parent[r] = parent[parent[r]!]!
+    return r
+  }
+  for (let b = 0; b < shell.bondA.length; b++) {
+    if (shell.bondOpen[b]) continue
+    const a = find(shell.bondA[b]!)
+    const d = find(shell.bondB[b]!)
+    if (a !== d) parent[d] = a
+  }
+  const size = new Int32Array(n)
+  for (let i = 0; i < n; i++) {
+    if (sim.shardState[i] === SHARD_FALLING) continue
+    size[find(i)]!++
+  }
+  const sorted = [...size].sort((a, b) => b - a)
+  return `seed ${seed} @${depthMm}mm/${seconds}s  largestRelease ${largest}  fallen ${
+    sim.fallenCount
+  }  biggestStuckPiece ${sorted[1] ?? 0}  open ${sim.openBondCount}`
+}
+
+describe('probe7', () => {
+  it('window sweep', () => {
+    writeFileSync('probe7-out.txt', '')
+    for (const seed of [4242, 7, 99, 31337]) {
+      for (const secs of [2, 3, 4]) say(run(seed, 6, secs))
+    }
+    expect(true).toBe(true)
+  }, 900_000)
+})
