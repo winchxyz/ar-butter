@@ -434,11 +434,17 @@ function frame(now: number): void {
   // 30 fps sagged the stick 2.5 mm and cracked its own wax shell with nobody
   // touching it. See PHYSICS_DT.
   accumulator += dt
+  // One tear budget per RENDERED frame, handed out here rather than inside the
+  // loop: a hitch runs up to MAX_CATCHUP_STEPS steps back to back, and eight
+  // budgets in one frame would sever the object in a single stutter.
+  core.beginFrame()
   const events: FractureEvent[] = []
   let steps = 0
   while (accumulator >= PHYSICS_DT && steps < MAX_CATCHUP_STEPS) {
     const contacts = currentContacts()
-    core.step(PHYSICS_DT, contacts)
+    // Everything after the first step of a frame is catch-up: time the player
+    // did not experience, on which nothing irreversible may happen.
+    core.step(PHYSICS_DT, contacts, steps > 0)
     disturbDebris(contacts, PHYSICS_DT)
     for (const e of sim.step(PHYSICS_DT)) events.push(e)
     accumulator -= PHYSICS_DT

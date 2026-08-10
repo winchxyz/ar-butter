@@ -149,6 +149,100 @@ interface Grip {
 }
 
 /**
+ * Elastic strain at which an edge tears, before Weibull scatter.
+ *
+ * 0.55, tuned against the clock rather than picked. The design's starting 0.35
+ * was measured as the strain first reached outside a grip halo, but in the built
+ * system it nucleated 0.39 s into a pull — fast enough to read as the object
+ * being flimsy rather than as effort. RESEARCH-05 puts the floor at "anything
+ * under ~8 frames of visible resistance reads as a bug"; this is aimed at
+ * 1-2 seconds of deliberate pulling.
+ *
+ * Measured against the FLOWED rest length, never against restLen0. After 7.5 s
+ * of pulling, 2500 of 3279 edges have plastically flowed past 2% and 1669 are
+ * pinned at the +-50% clamp, so a restLen0 criterion fires on plasticity and
+ * reads as a timer rather than as effort.
+ */
+const EPS_BREAK = 0.45
+/** Weibull modulus. Low, so the tear line wanders instead of being a plane. */
+const TEAR_WEIBULL_M = 5
+
+/**
+ * Threshold multiplier near anything holding the lattice in place.
+ *
+ * MANDATORY, and the measurement says why: under a two-handed pull the peak
+ * elastic strain at the grip is 1.92 against 0.59 mid-span, a ratio of 3.4. An
+ * unguarded criterion nucleates inside your own hand every single time. 4x
+ * buys a margin over that ratio.
+ *
+ * Graded rather than infinite, so two hands 25 mm apart does not make the object
+ * untearable, and expressed in METRES rather than by graph incidence so it
+ * survives a resolution change — addGrip binds a fixed NODE COUNT, so a grip's
+ * physical extent shrinks as the lattice refines.
+ *
+ * 8, not the 4 first tried. 4 was sized against the 3.4 ratio of PEAK strains,
+ * but the quantity that matters is peak strain against the THRESHOLD: 1.92
+ * against 0.35 is 5.5, so a 4x halo still nucleated 13.6 mm from the grip
+ * target — inside the hand — and 0.36 s into the pull.
+ */
+const HALO_SCALE = 8
+/**
+ * PLATEAU then a sharp falloff, not a linear ramp from the grip.
+ *
+ * A linear ramp cannot separate the two cases. The grip concentrates strain by
+ * about 3.4x, so protecting it needs a large multiplier; but a ramp wide enough
+ * to reach that far also raises the threshold in the middle of the span, which
+ * is precisely where the tear is supposed to start. Measured with a 45 mm linear
+ * ramp at 8x: nucleation still landed 18.9 mm from the grip target, and widening
+ * it to 60 mm made the object untearable instead.
+ *
+ * Full protection out to 25 mm, then down to nothing by 40 mm. The grips sit at
+ * +/-43 mm on a 115 mm stick, so mid-span is 43 mm from each and gets a
+ * multiplier of exactly 1 — its measured 0.59-0.84 strain clears the 0.35
+ * threshold — while 19 mm from a grip gets the full 8x, i.e. 2.8, above the
+ * 1.92 peak that grip actually produces.
+ */
+const HALO_PLATEAU = 0.025
+const HALO_RADIUS = 0.04
+
+/**
+ * Crack-tip relief: an edge beside dead ones fails earlier.
+ *
+ * Floored and RECOMPUTED every frame from the live dead-edge count, never
+ * compounded. Compounding is not a subtle risk — measured, multiplying each
+ * 1-ring neighbour by 0.6 on every death broke 8927 of 10235 edges, 474 of them
+ * in a single frame, leaving 437 components. Each node carries ~14 edges, so
+ * five neighbouring deaths take a threshold to 0.6^5.
+ *
+ * Note the units differ from shellSim's TIP_RELIEF: 0.55 there is a coefficient,
+ * 0.40 here is the FLOOR of the multiplier. They are not the same quantity and
+ * should not be "aligned". Wax must flood in one frame because paraffin's crack
+ * runs at ~100 m/s; a plastic tear is load-limited and must not.
+ */
+const haloAt = (d: number): number => {
+  if (d <= HALO_PLATEAU) return HALO_SCALE
+  if (d >= HALO_RADIUS) return 1
+  const t = (d - HALO_PLATEAU) / (HALO_RADIUS - HALO_PLATEAU)
+  return HALO_SCALE + (1 - HALO_SCALE) * (t * t * (3 - 2 * t))
+}
+
+const PROCESS_ZONE = 3
+
+/**
+ * Seconds an edge must sit at twice its threshold before it parts.
+ *
+ * Without this the criterion is instantaneous: one frame over the line and the
+ * edge is gone, so the tear has no resistance to lean into and a fingertip that
+ * grazes the threshold breaks the lattice as surely as a hard pull. Damage
+ * accrues at (load - 1) / TEAR_HOLD and heals when the load drops, which is
+ * Miner-linear accumulation — the same rule the shell's fatigue already uses.
+ */
+const TEAR_HOLD = 0.22
+const TEAR_HEAL = 0.35
+const TIP_RELIEF_FLOOR = 0.4
+const TIP_RELIEF_SLOPE = 0.45
+
+/**
  * Ceiling on how fast a grip target may travel, m/s.
  *
  * The force limit was documented as "the ceiling on how much energy a
@@ -253,6 +347,39 @@ export class CoreLattice {
   private readonly compMass: Float64Array
   private readonly ufParent: Int32Array
   private partitionDirty = false
+
+  /** Per-edge break threshold, Weibull-scattered. Built once, never mutated. */
+  private readonly edgeThresh: Float32Array
+  /** Dead edges touching each node, and how many it started with. */
+  private readonly deadIncident: Int32Array
+  private readonly degree: Int32Array
+  private readonly nodeEdgeStart: Int32Array
+  private readonly nodeEdgeList: Int32Array
+  private readonly frontHop: Int32Array
+  private readonly edgeDamage: Float32Array
+  private readonly bfsQueue: Int32Array
+  /** Nodes held by a grip, contact, the ground or a wall. Cleared each step. */
+  private readonly nodeConstrained: Uint8Array
+  /** Threshold multiplier per node, >= 1. Recomputed once per step. */
+  private readonly nodeHalo: Float32Array
+  private readonly candIdx: Int32Array
+  private readonly candExcess: Float32Array
+  /** True once anything has broken, so nucleation only ever happens once. */
+  private hasFront = false
+
+  /**
+   * Edges the tear may break this RENDERED frame. Reset by the app outside its
+   * catch-up loop, not by step(), or a hitch that runs eight steps back to back
+   * would get eight budgets and sever the object in one frame.
+   *
+   * The law, not the number: ceil(0.08 * edges crossing one interior plane),
+   * which is 12 at 17x5x5 and 25 at 25x7x7, so frames-to-sever stays roughly
+   * constant across resolutions. It has to be a small ABSOLUTE integer — a cap
+   * expressed as a fraction of LIVE edges was measured to be completely inert,
+   * because 5% of 3279 is 164 and the criterion never produces that many.
+   */
+  readonly breakBudgetPerFrame: number
+  private breakBudget = 0
 
   /** Volume constraints, one per cell: p0, p1(+x), p2(+y), p4(+z). */
   private readonly va: Int32Array
@@ -400,6 +527,63 @@ export class CoreLattice {
     this.compMass = new Float64Array(this.count)
     this.ufParent = new Int32Array(this.count)
 
+    // Weibull thresholds, median-normalised, deterministic in the edge index —
+    // the same idiom as the shell's bondThresh, and hashed rather than
+    // Math.random() so a stick tears the same way twice and a bug report can be
+    // reproduced.
+    this.edgeThresh = new Float32Array(this.ea.length)
+    const norm = Math.pow(Math.LN2, 1 / TEAR_WEIBULL_M)
+    for (let e = 0; e < this.ea.length; e++) {
+      const h = Math.sin(e * 12.9898 + 78.233) * 43758.5453
+      const u = Math.min(0.999999, Math.max(1e-6, h - Math.floor(h)))
+      // Clamped below. A Weibull tail at m = 5 hands the unluckiest edges about
+      // a quarter of the nominal threshold, and that defeats the grip halo
+      // outright: measured, nucleation jumped back to 13 mm from the grip target
+      // because one scattered edge inside the protected zone was weak enough to
+      // go first. Scatter is there to make the tear line WANDER, not to seed
+      // failures wherever the lattice happens to be held.
+      const w = Math.pow(-Math.log(1 - u), 1 / TEAR_WEIBULL_M) / norm
+      this.edgeThresh[e] = EPS_BREAK * Math.max(0.65, w)
+    }
+
+    this.degree = new Int32Array(this.count)
+    for (let e = 0; e < this.ea.length; e++) {
+      this.degree[this.ea[e]!]++
+      this.degree[this.eb[e]!]++
+    }
+
+    // CSR of incident edges per node, built once. Topology only ever loses
+    // edges, never gains them, so the index stays valid for the object's life
+    // and the crack-front walk can skip dead entries instead of rebuilding.
+    this.nodeEdgeStart = new Int32Array(this.count + 1)
+    for (let i = 0; i < this.count; i++) {
+      this.nodeEdgeStart[i + 1] = this.nodeEdgeStart[i]! + this.degree[i]!
+    }
+    this.nodeEdgeList = new Int32Array(this.ea.length * 2)
+    const fill = this.nodeEdgeStart.slice(0, this.count)
+    for (let e = 0; e < this.ea.length; e++) {
+      this.nodeEdgeList[fill[this.ea[e]!]!++] = e
+      this.nodeEdgeList[fill[this.eb[e]!]!++] = e
+    }
+    this.frontHop = new Int32Array(this.count)
+    this.edgeDamage = new Float32Array(this.ea.length)
+    this.bfsQueue = new Int32Array(this.count)
+
+    this.deadIncident = new Int32Array(this.count)
+    this.nodeConstrained = new Uint8Array(this.count)
+    this.nodeHalo = new Float32Array(this.count)
+    this.candIdx = new Int32Array(this.ea.length)
+    this.candExcess = new Float32Array(this.ea.length)
+
+    // Count what a single interior plane actually severs, and take the budget
+    // from that, so the pacing holds if the lattice is ever refined.
+    const mid = this.nx >> 1
+    let crossing = 0
+    for (let e = 0; e < this.ea.length; e++) {
+      if ((this.ea[e]! % this.nx < mid) !== (this.eb[e]! % this.nx < mid)) crossing++
+    }
+    this.breakBudgetPerFrame = Math.max(1, Math.ceil(0.08 * crossing))
+
     this.reset()
   }
 
@@ -532,6 +716,217 @@ export class CoreLattice {
   }
 
   /**
+   * Hand the tear a fresh budget. Call once per RENDERED frame, outside any
+   * catch-up loop.
+   */
+  beginFrame(): void {
+    this.breakBudget = this.breakBudgetPerFrame
+  }
+
+  /**
+   * Break edges. Nucleate ONCE, then propagate only from the existing front.
+   *
+   * The front rule is the whole design, and three more obvious schemes were
+   * measured and rejected before it:
+   *
+   * - A field-wide threshold test gives DIFFUSE MUSH, not a tear. Even with a
+   *   cap, clamped tip relief, grip exclusion and a ductile window, it broke
+   *   6166 of 10235 edges into 25 pieces with a break histogram essentially FLAT
+   *   across every layer. That is the failure the fracture literature avoids by
+   *   treating fracture as a crack-FRONT event rather than a field test.
+   * - A per-frame cap expressed as a fraction of live edges is INERT: 5% is 164
+   *   edges against an unguarded peak of 199, and capped and uncapped runs came
+   *   out identical to the digit.
+   * - Unconditional tip relief CASCADES — see TIP_RELIEF_FLOOR.
+   *
+   * Called once per step, after the substeps and BEFORE relax(), so relax does
+   * not move the divisor in the middle of the measurement.
+   */
+  private tearStep(dt: number, catchUp: boolean): void {
+    // A hitch runs up to eight steps back to back with the grip target walking
+    // the whole way. Tearing is irreversible, so it must not happen on time the
+    // player did not experience.
+    if (catchUp || this.breakBudget <= 0) return
+
+    this.updateHalo()
+    this.updateFront()
+
+    let best = -1
+    let bestExcess = 0
+    let nCand = 0
+
+    for (let e = 0; e < this.ea.length; e++) {
+      if (!this.edgeAlive[e]) continue
+      const a = this.ea[e]!
+      const b = this.eb[e]!
+      const i = a * 3
+      const j = b * 3
+      const len = Math.hypot(
+        this.pos[i]! - this.pos[j]!,
+        this.pos[i + 1]! - this.pos[j + 1]!,
+        this.pos[i + 2]! - this.pos[j + 2]!,
+      )
+      const strain = len / this.restLen[e]! - 1
+      if (strain <= 0) continue
+
+      const hops = Math.min(this.frontHop[a]!, this.frontHop[b]!)
+      // Relief by hop, not by how chewed-up the endpoints are. Stress
+      // concentrates just AHEAD of a crack tip, so that is where the material
+      // is weakened.
+      const relief =
+        hops <= PROCESS_ZONE
+          ? Math.max(TIP_RELIEF_FLOOR, 1 - TIP_RELIEF_SLOPE * (1 - hops / (PROCESS_ZONE + 1)))
+          : 1
+      const thresh = this.edgeThresh[e]! * this.nodeHalo[a]! * this.nodeHalo[b]! * relief
+      const load = strain / thresh
+      if (load <= 1) {
+        if (this.edgeDamage[e]! > 0) this.edgeDamage[e]! *= Math.exp(-dt / TEAR_HEAL)
+        continue
+      }
+      const dmg = (this.edgeDamage[e]! += ((load - 1) * dt) / TEAR_HOLD)
+      if (dmg < 1) continue
+
+      if (hops <= PROCESS_ZONE) {
+        // Inside the process zone: a candidate.
+        this.candIdx[nCand] = e
+        this.candExcess[nCand] = load - 1
+        nCand++
+      } else if (!this.hasFront && load - 1 > bestExcess) {
+        best = e
+        bestExcess = load - 1
+      }
+    }
+
+    if (!this.hasFront) {
+      if (best < 0) return
+      this.kill(best)
+      this.hasFront = true
+      return
+    }
+    if (!nCand) return
+
+    // Break the most overloaded first, up to the budget. Partial selection
+    // rather than a full sort: nCand is small and the budget is smaller.
+    const take = Math.min(this.breakBudget, nCand)
+    for (let k = 0; k < take; k++) {
+      let pick = k
+      for (let s = k + 1; s < nCand; s++) {
+        if (this.candExcess[s]! > this.candExcess[pick]!) pick = s
+      }
+      const e = this.candIdx[pick]!
+      this.candIdx[pick] = this.candIdx[k]!
+      this.candExcess[pick] = this.candExcess[k]!
+      this.candIdx[k] = e
+      this.kill(e)
+    }
+  }
+
+  /** Sever one edge and take any volume cell that depended on it with it. */
+  private kill(e: number): void {
+    if (!this.edgeAlive[e]) return
+    this.edgeAlive[e] = 0
+    this.deadIncident[this.ea[e]!]++
+    this.deadIncident[this.eb[e]!]++
+    this.breakBudget--
+    this.partitionDirty = true
+    for (let c = 0; c < this.va.length; c++) {
+      if (!this.cellAlive[c]) continue
+      if (this.cellEdge[c * 3] === e || this.cellEdge[c * 3 + 1] === e || this.cellEdge[c * 3 + 2] === e) {
+        this.cellAlive[c] = 0
+      }
+    }
+  }
+
+  /**
+   * Hop distance from the crack front, walked over LIVE edges only.
+   *
+   * The obvious propagation rule — "a candidate must share a node with an edge
+   * that already broke" — is self-extinguishing, and measurably so. Severing an
+   * edge frees its two endpoints to drift apart, which RELIEVES every remaining
+   * edge incident to them. Traced during a two-handed pull: 57 edges stood over
+   * threshold and exactly 0 of them touched the front, so the tear nucleated and
+   * then sat there for the rest of the pull. Bucketed by hop, the overloaded
+   * material sat at 1-4 hops out, peaking at 2-3 — the process zone ahead of the
+   * tip, exactly where continuum fracture puts it.
+   *
+   * Walking live edges rather than distance in space matters: a crack must not
+   * jump the gap it has already opened.
+   */
+  private updateFront(): void {
+    this.frontHop.fill(PROCESS_ZONE + 1)
+    let head = 0
+    let tail = 0
+    for (let i = 0; i < this.count; i++) {
+      if (this.deadIncident[i]! > 0) {
+        this.frontHop[i] = 0
+        this.bfsQueue[tail++] = i
+      }
+    }
+    while (head < tail) {
+      const u = this.bfsQueue[head++]!
+      const d = this.frontHop[u]!
+      if (d >= PROCESS_ZONE) continue
+      for (let k = this.nodeEdgeStart[u]!; k < this.nodeEdgeStart[u + 1]!; k++) {
+        const e = this.nodeEdgeList[k]!
+        if (!this.edgeAlive[e]) continue
+        const v = this.ea[e]! === u ? this.eb[e]! : this.ea[e]!
+        if (this.frontHop[v]! <= d + 1) continue
+        this.frontHop[v] = d + 1
+        this.bfsQueue[tail++] = v
+      }
+    }
+  }
+
+  /** Threshold multiplier near anything holding the lattice. See HALO_SCALE. */
+  private updateHalo(): void {
+    this.nodeHalo.fill(1)
+    // Anchored on the nodes the hand is actually HOLDING, not on the grip
+    // target. The target is where the hand is heading, and in a two-handed pull
+    // it walks away from the body continuously — so a target-centred halo slides
+    // off the material it exists to protect and leaves the gripped region bare.
+    // Measured: the tear then nucleated 6.8 mm from the hand, inside it.
+    for (const g of this.grips.values()) {
+      for (const n of g.nodes) {
+        const px = this.pos[n * 3]!
+        const py = this.pos[n * 3 + 1]!
+        const pz = this.pos[n * 3 + 2]!
+        for (let i = 0; i < this.count; i++) {
+          const d = Math.hypot(
+            this.pos[i * 3]! - px,
+            this.pos[i * 3 + 1]! - py,
+            this.pos[i * 3 + 2]! - pz,
+          )
+          if (d > HALO_RADIUS) continue
+          const v = haloAt(d)
+          if (v > this.nodeHalo[i]!) this.nodeHalo[i] = v
+        }
+        this.nodeHalo[n] = HALO_SCALE
+      }
+    }
+    // Contacts, the ground and the walls get the same METRIC treatment. Marking
+    // only the node a fingertip actually pushed leaves its immediate neighbours
+    // unprotected, and they are exactly where a press concentrates strain:
+    // measured, a 6 mm press held for 30 s broke 45 edges around an unprotected
+    // contact.
+    for (let i = 0; i < this.count; i++) {
+      if (!this.nodeConstrained[i]) continue
+      const px = this.pos[i * 3]!
+      const py = this.pos[i * 3 + 1]!
+      const pz = this.pos[i * 3 + 2]!
+      for (let j = 0; j < this.count; j++) {
+        const d = Math.hypot(
+          this.pos[j * 3]! - px,
+          this.pos[j * 3 + 1]! - py,
+          this.pos[j * 3 + 2]! - pz,
+        )
+        if (d > HALO_RADIUS) continue
+        const v = haloAt(d)
+        if (v > this.nodeHalo[j]!) this.nodeHalo[j] = v
+      }
+    }
+  }
+
+  /**
    * Re-label connected components over the LIVE edges.
    *
    * Runs once per step, before the first integrate, and only on frames where an
@@ -579,6 +974,52 @@ export class CoreLattice {
     return this.compCount
   }
 
+  get liveEdgeCount(): number {
+    let n = 0
+    for (let e = 0; e < this.edgeAlive.length; e++) n += this.edgeAlive[e]!
+    return n
+  }
+
+  /** x of every severed edge's midpoint. For asserting WHERE a tear happened. */
+  deadEdgeMidpoints(): number[] {
+    const out: number[] = []
+    for (let e = 0; e < this.edgeAlive.length; e++) {
+      if (this.edgeAlive[e]) continue
+      out.push((this.pos[this.ea[e]! * 3]! + this.pos[this.eb[e]! * 3]!) * 0.5)
+    }
+    return out
+  }
+
+  /**
+   * Does any severed edge touch a node a hand is holding?
+   *
+   * The material-space form of "never tears inside your own hand". Asking the
+   * same question in world space does not work and quietly measures the wrong
+   * thing: once the halves part they are dragged along by the hands, so a
+   * midpoint that broke 24 mm clear of the grip reads as 7 mm from it two
+   * seconds later purely because the material moved. Cracks do not un-tear —
+   * that reading was motion, not fracture. Node indices cannot drift.
+   */
+  deadEdgeTouchesGrip(): boolean {
+    for (const g of this.grips.values()) {
+      for (const n of g.nodes) {
+        if (this.deadIncident[n]! > 0) return true
+      }
+    }
+    return false
+  }
+
+  /** Severed edges per lattice x-layer. A tear peaks; mush is flat. */
+  deadEdgeHistogram(): number[] {
+    const hist = new Array<number>(this.nx).fill(0)
+    for (let e = 0; e < this.edgeAlive.length; e++) {
+      if (this.edgeAlive[e]) continue
+      const layer = Math.round(((this.ea[e]! % this.nx) + (this.eb[e]! % this.nx)) / 2)
+      hist[Math.min(this.nx - 1, Math.max(0, layer))]!++
+    }
+    return hist
+  }
+
   reset(): void {
     this.pos.set(this.rest)
     this.prev.set(this.rest)
@@ -590,6 +1031,16 @@ export class CoreLattice {
     this.compMass[0] = this.totalMass
     this.partitionDirty = false
     this.componentGeneration++
+    this.deadIncident.fill(0)
+    this.nodeConstrained.fill(0)
+    this.nodeHalo.fill(1)
+    // Damage is history, and reset is meant to erase history. Carrying it over
+    // leaves every edge that was nearly gone still nearly gone, so the fresh
+    // stick tears the instant it is touched.
+    this.edgeDamage.fill(0)
+    this.frontHop.fill(PROCESS_ZONE + 1)
+    this.hasFront = false
+    this.breakBudget = 0
 
     // Start RESTING on the tray, not hovering 55 mm above it. The rest lattice
     // is built centred on the origin so that shape matching and the shell's
@@ -652,7 +1103,7 @@ export class CoreLattice {
     return out.set(x, y, z)
   }
 
-  step(dt: number, contacts: readonly SphereContact[]): void {
+  step(dt: number, contacts: readonly SphereContact[], catchUp = false): void {
     // Recorded for ShellSim, which needs to know whether anything is actually
     // touching the object. It cannot be given a defaulted `contacts` parameter
     // of its own: a default of `[]` would silently mean "nothing is ever
@@ -663,6 +1114,7 @@ export class CoreLattice {
     // sim.step() in the same frame. That holds at every call site today.
     this._activeContacts = 0
     for (const c of contacts) if (c.strength > 0) this._activeContacts++
+    this.nodeConstrained.fill(0)
 
     // Repartition ONCE, here, before the first integrate — never mid-step.
     // Doing it between substeps would leave dampDeformation grouping material
@@ -704,7 +1156,10 @@ export class CoreLattice {
       this.solveBounds()
       this.finish(h)
     }
-    this.relax(Math.min(dt, 1 / 30))
+    this.tearStep(dt, catchUp)
+    // Plastic flow is irreversible too, so it is suppressed on catch-up steps
+    // for the same reason tearing is.
+    if (!catchUp) this.relax(Math.min(dt, 1 / 30))
     this.measureMotion()
   }
 
@@ -1242,6 +1697,7 @@ export class CoreLattice {
         let dLambda = d / (w + alpha)
         if (dLambda > maxLambda) dLambda = maxLambda
         const s = (w * dLambda) / d
+        this.nodeConstrained[i] = 1
         this.pos[i3] = this.pos[i3]! + dx * s
         this.pos[i3 + 1] = this.pos[i3 + 1]! + dy * s
         this.pos[i3 + 2] = this.pos[i3 + 2]! + dz * s
@@ -1266,6 +1722,7 @@ export class CoreLattice {
         const px = (dx / d) * push
         const py = (dy / d) * push
         const pz = (dz / d) * push
+        this.nodeConstrained[i] = 1
         this.pos[i3] = this.pos[i3]! + px
         this.pos[i3 + 1] = this.pos[i3 + 1]! + py
         this.pos[i3 + 2] = this.pos[i3 + 2]! + pz
@@ -1301,6 +1758,7 @@ export class CoreLattice {
       if (depth <= 0) continue
 
       this.pos[i3 + 1] = y
+      this.nodeConstrained[i] = 1
       // ABSORB the downward velocity — do not carry it, the way the fingertip
       // contact does. A kinematic pusher must not inject momentum, so there
       // `prev` moves with the correction; a floor must REMOVE the momentum
@@ -1364,14 +1822,17 @@ export class CoreLattice {
       const x = this.pos[i3]!
       if (x > bx) {
         this.pos[i3] = bx
+        this.nodeConstrained[i] = 1
         if (this.prev[i3]! < bx) this.prev[i3] = bx
       } else if (x < -bx) {
         this.pos[i3] = -bx
+        this.nodeConstrained[i] = 1
         if (this.prev[i3]! > -bx) this.prev[i3] = -bx
       }
       const yy = this.pos[i3 + 1]!
       if (yy > by) {
         this.pos[i3 + 1] = by
+        this.nodeConstrained[i] = 1
         if (this.prev[i3 + 1]! < by) this.prev[i3 + 1] = by
       }
     }

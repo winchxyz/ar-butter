@@ -154,6 +154,127 @@ describe('CoreLattice tearing — the separation gate', () => {
     expect(Math.abs(num / den)).toBeGreaterThan(2.5)
   })
 
+  /** Grab both ends and pull them apart at `speed` m/s per hand. */
+  function pull(g: Guts, seconds: number, speed = 0.06) {
+    const half = DEFAULT_STICK.length / 2
+    const c = g.core.centroid(new Vector3())
+    g.core.addGrip(1, c.x - half * 0.75, c.y, c.z, 0.03, 14)
+    g.core.addGrip(2, c.x + half * 0.75, c.y, c.z, 0.03, 14)
+    let gl = c.x - half * 0.75
+    let gr = c.x + half * 0.75
+    let firstBreak = -1
+    let maxPerFrame = 0
+    let alive = g.core.liveEdgeCount
+    const frames = Math.round(seconds / PHYSICS_DT)
+    for (let f = 0; f < frames; f++) {
+      gl -= speed * PHYSICS_DT
+      gr += speed * PHYSICS_DT
+      g.core.moveGrip(1, gl, c.y, c.z)
+      g.core.moveGrip(2, gr, c.y, c.z)
+      g.core.beginFrame()
+      g.core.step(PHYSICS_DT, [])
+      const now = g.core.liveEdgeCount
+      const broke = alive - now
+      if (broke > maxPerFrame) maxPerFrame = broke
+      if (broke > 0 && firstBreak < 0) firstBreak = f
+      alive = now
+    }
+    return { firstBreakSeconds: firstBreak < 0 ? Infinity : firstBreak * PHYSICS_DT, maxPerFrame }
+  }
+
+  it('tears in two when you pull it apart with both hands', () => {
+    // THE stage-2 gate. Before this nothing could break on its own: the pull
+    // stretched the stick from 115 mm to 258 mm — 124% body strain, with
+    // individual edges at 390% of their rest length — and it simply sprang back.
+    const g = makeCore()
+    const { firstBreakSeconds } = pull(g, 6)
+    expect(firstBreakSeconds).toBeGreaterThan(0.6)
+    expect(firstBreakSeconds).toBeLessThan(4.5)
+    expect(g.core.componentCount).toBeGreaterThanOrEqual(2)
+  })
+
+  it('never tears inside your own hand', () => {
+    // Measured, the peak elastic strain at the grip is 1.92 against 0.59
+    // mid-span — a ratio of 3.4 — so an unguarded criterion nucleates in the
+    // hand every single time. The halo is what stops that, and this is the
+    // assertion that proves it rather than assuming it.
+    //
+    // Asked in MATERIAL space, deliberately. The first version of this gate
+    // compared world-space midpoints against the grip's starting x, and it was
+    // measuring the wrong thing: the crack nucleated 24 mm clear of the hand at
+    // 0.5 s and stopped growing at 2.5 s, yet the same reading fell to 7 mm by
+    // t = 5 s, because after separation the halves are dragged along by the
+    // hands and carry their severed edges with them. A crack cannot un-tear, so
+    // any metric that moves after tearing has stopped is reporting motion.
+    const g = makeCore()
+    pull(g, 6)
+    expect(g.core.deadEdgeMidpoints().length).toBeGreaterThan(0)
+    expect(g.core.deadEdgeTouchesGrip()).toBe(false)
+  })
+
+  it('respects an absolute per-frame break budget', () => {
+    // A cap expressed as a FRACTION of live edges was measured to be completely
+    // inert: 5% of 3279 is 164 against an unguarded peak of 199, and capped and
+    // uncapped runs came out identical to the digit.
+    const g = makeCore()
+    const { maxPerFrame } = pull(g, 6)
+    expect(maxPerFrame).toBeLessThanOrEqual(g.core.breakBudgetPerFrame)
+  })
+
+  it('tears along a line rather than crumbling everywhere', () => {
+    // The assertion that separates a tear from mush. A field-wide threshold test
+    // was measured to break 60% of the lattice into 25 pieces with a break
+    // histogram FLAT across every layer; a front-propagated one must show a
+    // single clear peak.
+    const g = makeCore()
+    pull(g, 6)
+    const hist = g.core.deadEdgeHistogram()
+    const sorted = [...hist].filter((n) => n > 0).sort((a, b) => a - b)
+    const median = sorted[sorted.length >> 1] ?? 0
+    expect(Math.max(...hist)).toBeGreaterThan(median * 2)
+  })
+
+  it('does not tear under an ordinary fingertip press', () => {
+    // What nodeConstrained covering solveContacts exists for.
+    const g = makeCore()
+    const before = g.core.liveEdgeCount
+    for (let f = 0; f < Math.round(30 / PHYSICS_DT); f++) {
+      g.core.beginFrame()
+      // Penetrating by the shipping MAX_DEPTH of 6 mm, not by the 10 mm that
+      // placing the sphere at the surface would give.
+      g.core.step(PHYSICS_DT, [
+        { x: 0, y: DEFAULT_STICK.halfHeight + 0.011 - 0.006, z: 0, radius: 0.011, strength: 1 },
+      ])
+    }
+    expect(g.core.liveEdgeCount).toBe(before)
+  })
+
+  it('breaks nothing on catch-up steps', () => {
+    // A hitch runs up to eight steps back to back with the grip target walking
+    // the whole way. Tearing is irreversible; it must not happen on time the
+    // player never experienced.
+    const g = makeCore()
+    const half = DEFAULT_STICK.length / 2
+    const c = g.core.centroid(new Vector3())
+    g.core.addGrip(1, c.x - half * 0.75, c.y, c.z, 0.03, 14)
+    g.core.addGrip(2, c.x + half * 0.75, c.y, c.z, 0.03, 14)
+    // Stretch it hard first, so the criterion is primed.
+    let gl = c.x - half * 0.75
+    let gr = c.x + half * 0.75
+    for (let f = 0; f < Math.round(2 / PHYSICS_DT); f++) {
+      gl -= 0.06 * PHYSICS_DT
+      gr += 0.06 * PHYSICS_DT
+      g.core.moveGrip(1, gl, c.y, c.z)
+      g.core.moveGrip(2, gr, c.y, c.z)
+      g.core.beginFrame()
+      g.core.step(PHYSICS_DT, [])
+    }
+    const before = g.core.liveEdgeCount
+    g.core.beginFrame()
+    for (let k = 0; k < 8; k++) g.core.step(PHYSICS_DT, [], true)
+    expect(g.core.liveEdgeCount).toBe(before)
+  })
+
   it('changes nothing at all while the lattice is whole', () => {
     // One component must be bit-identical to the whole-body path it replaced.
     const a = makeCore()
