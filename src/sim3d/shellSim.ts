@@ -691,6 +691,19 @@ export class ShellSim {
 
       const a = shell.bondA[b]!
       const c = shell.bondB[b]!
+
+      // UNDIRECTED relief, and the obvious improvement on it was measured and
+      // is wrong. A crack tip concentrates stress ahead of itself, so relieving
+      // the flanks equally does dissolve a sheet from the inside — freeing a
+      // six-plate piece means opening about 18 boundary bonds while keeping 10
+      // internal ones shut, and every one of those touches a boundary plate.
+      // But scaling the relief by how well a candidate continues the heading
+      // made everything worse, not better: at zero flank relief the open count
+      // fell from 147 to 62 and the largest piece from 3 plates to 1, and at a
+      // 0.55 blend it was still 80 and 2. The relief is doing most of the work
+      // keeping a crack alive across ground that is only marginally loaded, and
+      // that turns out to matter more than the sheets it eats. Whatever fixes
+      // piece size, it is not this.
       const relief =
         1 - TIP_RELIEF * Math.min(1, (this.openFraction(a) + this.openFraction(c)) * 0.5)
 
