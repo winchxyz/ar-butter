@@ -52,6 +52,17 @@ export const DEFAULT_STICK: StickShape = {
   // so the wax sits ON the butter rather than intersecting it.
   halfHeight: 0.0184,
   halfDepth: 0.0152,
+  // 4, and NOT because 4 is right. The authored model's real section was
+  // measured — 1446 vertices within 2 mm of mid-length, least-squares fitting
+  // |y/h|^n + |z/d|^n = 1 — and it comes out at n = 5.55. The half-extents below
+  // already came from that same model (17.91 and 14.65 mm plus 0.5 mm of wax
+  // clearance, which is exactly 18.4 and 15.2); the corner never did.
+  //
+  // Taking it is blocked in the shell generator, and the boundary is sharp: at
+  // 4 every gate passes, and at 4.5, 5 and 5.55 alike the flattest plate's
+  // thickness runs past its bound — 9.17 mm against 8 at 5.55, on a 4 mm
+  // coating. So this number is a generator limit wearing a shape's clothes, and
+  // fixing plate extrusion at tighter corners is what unblocks the asset.
   cornerExponent: 4,
   // A real stick of butter has flat ends. 7 rounds them off like a capsule,
   // which also makes shell shards near the ends span a lot of curvature — the

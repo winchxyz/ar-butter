@@ -37,6 +37,14 @@ export class ShellRenderer {
    * range at 90 levels and a relief that eats into that is not worth having.
    */
   readonly pourRelief = { value: 0.006 }
+  /**
+   * Peak-to-peak swell the pour adds to the coat, metres.
+   *
+   * 0.8 mm on a 4 mm shell, which is the research's +/-0.35-0.5 mm. Big enough
+   * to break the outline, small enough that a plate cannot swell through its
+   * neighbour: measured, plate-to-plate gaps at rest run well above this.
+   */
+  readonly pourSwell = { value: 0.0008 }
 
   constructor(shell: Shell, coating: CoatingMaterial) {
     const a = coating.appearance
@@ -78,6 +86,7 @@ export class ShellRenderer {
       shader.uniforms.uWallColor = { value: srgb(wallColorFor(coating)) }
       shader.uniforms.uWallRough = { value: 0.85 }
       shader.uniforms.uPourRelief = this.pourRelief
+      shader.uniforms.uPourSwell = this.pourSwell
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -86,13 +95,55 @@ export class ShellRenderer {
            attribute float aFace;
            attribute vec2 aStickUv;
            varying float vFace;
-           varying vec2 vStickUv;`,
+           varying vec2 vStickUv;
+           uniform float uPourSwell;
+
+           float hashPourV( vec2 p ) {
+             p = fract( p * vec2( 127.31, 311.7 ) );
+             p += dot( p, p + 34.12 );
+             return fract( p.x * p.y );
+           }
+           float noisePourV( vec2 p, float periodY ) {
+             vec2 i = floor( p ), f = fract( p );
+             vec2 w = f * f * ( 3.0 - 2.0 * f );
+             vec2 i0 = vec2( i.x, mod( i.y, periodY ) );
+             vec2 i1 = vec2( i.x + 1.0, mod( i.y, periodY ) );
+             vec2 i2 = vec2( i.x, mod( i.y + 1.0, periodY ) );
+             vec2 i3 = vec2( i.x + 1.0, mod( i.y + 1.0, periodY ) );
+             return mix(
+               mix( hashPourV( i0 ), hashPourV( i1 ), w.x ),
+               mix( hashPourV( i2 ), hashPourV( i3 ), w.x ),
+               w.y );
+           }`,
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
            vFace = aFace;
-           vStickUv = aStickUv;`,
+           vStickUv = aStickUv;
+
+           // The pour has to move the SILHOUETTE, not only the shading. Shading
+           // alone leaves the outline of every plate mathematically smooth, and
+           // an edge-on run of poured wax is exactly where the eye checks: a
+           // dipped coat has a visibly uneven rim, a moulded one does not.
+           //
+           // The SAME field the fragment stage uses, duplicated here because a
+           // varying cannot carry it backwards. Evaluated in stick space, so it
+           // stays continuous across plate boundaries — a displacement that
+           // disagreed from one plate to the next would tear the coat open along
+           // every seam.
+           //
+           // Outer face only: aFace below 1.5 is the dipped surface, and a
+           // fracture wall was never poured on. Swelling a broken edge would
+           // push it through the plate beside it.
+           {
+             vec2 pv = aStickUv * vec2( 9.0, 5.0 );
+             float dripV = noisePourV( pv * vec2( 4.5, 1.0 ), 5.0 );
+             float poolV = noisePourV( pv * 0.6 + 11.3, 3.0 );
+             float thick = 0.65 * poolV + 0.35 * dripV;
+             transformed += normal * ( ( thick - 0.5 ) * uPourSwell
+                                       * step( aFace, 1.5 ) );
+           }`,
         )
 
       shader.fragmentShader = shader.fragmentShader
