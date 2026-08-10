@@ -116,41 +116,47 @@ Still open, and worth measuring rather than assuming:
 - **The object lags the hand heavily**: a requested 20 mm lift produces 9 mm.
   Intended ("heavy, laggy mass") but never judged on screen.
 
-## 2. The look pack — tone, environment and shadows are done; the rest is not
+## 2. The look pack — done except for what the augmented mode forbids
 
-The first three items landed and the wax is now visible: the plate network reads,
-bare butter shows where a plate has come away, and the object is grounded.
-Measured against the research's gates, p5–p95 across the object went **10.1 →
-93.1 levels of 255** (gate 90) and contact darkening **1 → 72.5** (gate 40).
-`__butter.look()` measures both. Still open:
+Tone, environment and shadows landed earlier; the pour is now finished too.
+`__butter.look()` reads **100.7** against a range gate of 90, past the 93.1 it
+managed before any of this.
 
-- **No post-processing chain.** `render()` is a bare `renderer.render()`. Macro
-  depth of field, bloom on the hotspots, AO, vignette and grain all live in post,
-  so the missing piece is the framework, not any one effect. Now that the tonal
-  range is above 90, GTAO is unblocked — the research is explicit that it must
-  not go in before that, or it lands in the shoulder and vanishes.
-- **No ambient occlusion**, so a 1 mm gap between plates renders as two lit
-  surfaces with no shading gradient — open cracks read as flat seams. Research
-  recommends GTAO at `radius: 0.012`; the example default of 0.25 is 2.2× the
-  whole object and produces a grey wash.
-- **The pour texture perturbs no normals.** It writes `diffuseColor` and
-  `roughnessFactor` only. In a high-key setup a poured coat is carried almost
-  entirely by how the highlight *bends* over the runs and pools; modulating
-  roughness alone keeps the highlight geometrically perfect, which still reads as
-  a smooth manufactured surface.
-- **The plates read as soft quilting rather than flat wax facets** at the current
-  shading. Geometry-level pour displacement (±0.35–0.5 mm on the 1.2 mm shell) is
-  the research's answer, and it is the item that moves the silhouette.
-- **The drip anisotropy runs the wrong way.** `shellRenderer.ts` samples ~9
-  cycles along the 115 mm axis against ~22.5 around the ~100 mm circumference, so
-  features elongate *along* the stick — horizontal bands on screen, perpendicular
-  to gravity, reading as machining marks. The comment two lines above claims they
-  follow gravity. Swapping the ratio is one line.
-- **The pour noise is discontinuous at the v = 0/1 wrap**, and that seam lands on
-  the front centreline pointing straight at the camera — the exact place
-  `stickGeometry.ts` warns is the worst possible one for a seam.
-- **The backdrop is a flat constant colour** meeting a hard tray edge 69 % up the
-  frame. A high-key reference has a seamless with visible falloff.
+What was fixed here, each found by measuring rather than looking:
+
+- The wax had **silently lost its pour texture entirely**. `addGrain` assigned
+  over `material.onBeforeCompile`, which is a single slot the shell already
+  used, and a shader that has lost a feature still compiles perfectly. Caught
+  only by asking the compiled source whether `float thickness` survived.
+- The **drips ran across gravity** — 9 cycles along the 115 mm stick against
+  22.5 around it, stretching every run into horizontal bands that read as
+  machining marks. The comment above it claimed the opposite. Now 40.5 to 5.
+- The **pour noise jumped at the v = 0/1 seam**, which lands on the front
+  centreline pointing at the camera. The lattice now wraps with its own period.
+- The **pour bent no light**. Mikkelsen's derivative bump needs no tangent
+  frame; scanline neighbour variation goes 0.41 → 5.06 → 9.88 across the relief
+  range, and it is a uniform so that stays measurable.
+- The **pour moved no geometry**. The same field now runs in the vertex stage:
+  at 12 mm of swell the silhouette's top edge spreads from 8 px to 19 px, and
+  the shipped 0.8 mm is deliberately sub-pixel, which is the research's
+  ±0.35–0.5 mm.
+- The **studio backdrop had gone see-through**, because asking for an alpha
+  buffer for the augmented mode flips three's default clear alpha to 0.
+
+Still open, and the first one is a decision rather than a task:
+
+- **No post-processing chain, and it stays out.** Every stock pass composites
+  onto an opaque buffer, and the mode that ships needs the framebuffer
+  transparent so the room shows through — a `RenderPass` would fill the
+  player's kitchen with grey. That takes GTAO, bloom, depth of field and
+  vignette with it. Reopen only with an alpha-correct chain, and weigh it
+  against the fact that AO on a 1 mm crack gap is invisible against a live
+  camera image anyway.
+- **The contact-darkening gate is stale, not failing.** It reads 10.2 against a
+  gate of 40 because the shipped configuration floats at zero gravity, measured
+  13 mm clear of the tray. There is no contact to cast a shadow into.
+- **The backdrop is a flat constant colour** meeting a hard tray edge 69 % up
+  the frame. Only visible in the studio mode now, which is the debug view.
 
 ## 3. Audio — where most of the ASMR payload actually lives
 
