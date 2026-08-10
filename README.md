@@ -32,7 +32,30 @@ npm run dev        # http://127.0.0.1:5173
 | `R` | fresh stick |
 | `M` | mute |
 | `F` | toggle hands / mouse (only once the camera has started) |
+| `A` | augmented room / studio (hands mode only) |
 | `S` | cycle how much of the shell clings: coating default → 0% → 50% → 85% → 100% |
+
+### With your hands
+
+Choosing hands puts the butter in **your own room**: the webcam image fills the
+frame and the stick is composited over it. **Open your palm to the camera and
+hold it for half a second** — the butter arrives at your middle knuckle. Until
+then there is nothing there to touch.
+
+Alignment needs no calibration. Landmarks arrive in normalised image
+coordinates, the video fills the viewport, and contacts are placed by raycasting
+the object's plane through those same coordinates, so a fingertip and the butter
+under it land on the same pixel whatever the webcam's field of view happens to
+be. The lens does set SIZE, and that part IS an assumption rather than a
+measurement: hands about half a metre out, in a 60-degree view, giving a 577 mm
+frame in which a stick covers a fifth of the width.
+
+To squeeze it, open two fingers **around** the stick and close them — a caliper
+has to be opened around a thing before it can close on it, which is also what
+stops a hand resting anywhere near the butter from crushing it. The on-object
+markers say which state you are in: grey off the object, pale over it, green
+once the caliper is open around it and a squeeze will register, orange while
+squeezing.
 
 Dragging a contact across cracked wax **picks it off**, and dragging through
 pieces already on the tray shoves them around. A still contact is a press; only
