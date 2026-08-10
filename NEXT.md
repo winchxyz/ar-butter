@@ -201,6 +201,11 @@ the lighting rig stayed studio-lit over somebody's kitchen, and did not restore
 itself on the way back out; and the summoning pose left the caliper armed, so a
 hand relaxing after the gesture crushed the butter on arrival.
 
+The room is also measured back INTO the render, twice over: `estimateRoomLight`
+drives the rig's gain, colour cast and key bearing off the frame, and
+`estimateGrain` mixes the camera's own sensor noise into the object so it is not
+conspicuously cleaner than everything around it.
+
 Still open, and only a camera can close them:
 
 - **Scale.** `AR_DISTANCE` and `AR_HORIZONTAL_FOV` in `render3d/scene.ts` are the
@@ -214,6 +219,10 @@ Still open, and only a camera can close them:
 - **Contact shadow.** There is none in the room, because there is nothing to
   receive one. Correct for an object floating in front of you; worth revisiting
   if it reads as pasted on.
+- **`GRAIN_GAIN`.** The 32x18 downsample averages about 20x20 source pixels per
+  sample, so the measured figure is far below the per-pixel noise a viewer sees,
+  and 14 is a reasoned guess at putting it back rather than a measurement. Judge
+  it against a real sensor.
 
 Still true regardless of room:
 
