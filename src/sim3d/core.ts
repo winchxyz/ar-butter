@@ -2654,6 +2654,13 @@ function invert3(m: Float64Array, out: Float64Array): Float64Array | null {
 }
 
 /**
+ * How near zero a normalised det(Apq) has to be to count as FLAT rather than
+ * inverted. See the call site in polarRotation for the measured gap this sits
+ * in: full-rank pieces score 0.055 and up, coplanar ones score exactly 0.
+ */
+const FLAT_BAND = 1e-3
+
+/**
  * Restore the rank of a normalised, rank-deficient 3x3, in place.
  *
  * A piece whose nodes are COPLANAR has a rank-2 Apq: every node shares one rest
@@ -2790,13 +2797,27 @@ export function polarRotation(a: Float64Array, out: Float64Array): Float64Array 
     // A CLEARLY negative determinant is a different thing and is still refused:
     // the lattice has turned itself inside out, the best fit really is a
     // reflection, and completing one would only hold it inverted. Only the flat
-    // case, det ~ 0, is recoverable.
+    // case is recoverable.
+    //
+    // "Flat" has to be a BAND, not `det > -1e-9`, and a seeded fuzz is what
+    // showed it. Over 120 random action scripts two seeds froze a piece, both
+    // on a negative determinant, and they are not the same animal: one measured
+    // -2.04e-2, a genuine fold, and the other -2.53e-5, which is a coplanar
+    // piece that has numerically tipped a hair past zero. Refusing the second
+    // freezes a piece that is flat, not inverted.
+    //
+    // 1e-3 is the band. It sits in the empty gap either side of zero: measured,
+    // every full-rank piece scores at least 0.055 (the smallest naturally torn
+    // one) and coplanar pieces score exactly 0, so there is nothing real
+    // between 1e-3 and 0.055 to misclassify. 55x clear of the nearest true
+    // value on one side, and wide enough to swallow the numerical tipping on
+    // the other.
     //
     // Note that a mirrored PLANE is accepted, and that is correct rather than a
     // leak in the test: a reflection of a coplanar set is indistinguishable
     // from a 180-degree rotation about the plane's normal, so an exact rotation
-    // does fit it. Its determinant is ~0, not negative, so it takes this path.
-    if (!(det > -1e-9) || !restoreRank(out)) return null
+    // does fit it. Its determinant is ~0, so it takes this path.
+    if (!(det > -FLAT_BAND) || !restoreRank(out)) return null
   }
 
   for (let iter = 0; iter < 12; iter++) {

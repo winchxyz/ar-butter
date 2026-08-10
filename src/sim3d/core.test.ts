@@ -541,6 +541,31 @@ describe('CoreLattice shape matching on a degenerate piece', () => {
     expect(worst).toBeLessThan(1e-12)
   })
 
+  it('tells a flat piece that has tipped from one that is inside out', () => {
+    // "Flat" has to be a band around zero rather than a one-sided test, and a
+    // seeded fuzz is what showed it: over 120 random action scripts two seeds
+    // froze a piece on a negative determinant, one at -2.04e-2 (a genuine fold)
+    // and one at -2.53e-5 (a coplanar piece tipped a hair past zero by
+    // arithmetic). Refusing the second freezes a piece that is flat, not
+    // inverted. Both seeds pass now, and the deepest inversion seen anywhere in
+    // the 120 went from -2.04e-2 to -3.54e-4 — the deep fold was a consequence
+    // of the freeze, not a separate failure.
+    const out = new Float64Array(9)
+    const R = rotation(0.3, -0.7, 0.6, 0.9)
+    // A near-flat piece squashed to nothing along one axis, tipped negative.
+    const tipped = new Float64Array(9)
+    for (const squash of [-1e-5, -1e-4, 1e-5]) {
+      for (let i = 0; i < 3; i++)
+        for (let j = 0; j < 3; j++) tipped[i * 3 + j] = R[i * 3 + j]! * (j === 2 ? squash : 1)
+      expect(polarRotation(tipped, out)).not.toBeNull()
+    }
+    // A genuine inversion — a whole axis mirrored — must still be refused.
+    const inverted = new Float64Array(9)
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++) inverted[i * 3 + j] = R[i * 3 + j]! * (j === 2 ? -1 : 1)
+    expect(polarRotation(inverted, out)).toBeNull()
+  })
+
   it('refuses a piece that genuinely has no orientation', () => {
     // Rank 1 and rank 0. A line of nodes has no rotation about its own axis and
     // a single node has no Apq at all, so these must stay null — completing
