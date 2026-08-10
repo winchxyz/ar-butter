@@ -1840,7 +1840,15 @@ export class CoreLattice {
       cz += this.pos[i * 3 + 2]! * m
       n++
     }
-    if (n === 0) return
+    // Fewer than three nodes has no shape to match, and saying so here is what
+    // keeps `shapeMatchAbortCount` meaning something. A single node has no Apq
+    // at all; a pair is a line segment, so its Apq is rank 1 and its rotation
+    // about its own axis is undefined — there is nothing for a rigid template
+    // to add that the distance constraint has not already done. Measured on a
+    // two-fist pull: the runs that shed a 1- or 2-node crumb logged 3252 and
+    // 3044 "aborts" over 8 s, every one of them a no-op being counted as a
+    // failure, while every run that shed no crumb logged zero.
+    if (n < 3) return
     const invM = 1 / mass
     cx *= invM
     cy *= invM
@@ -2646,15 +2654,114 @@ function invert3(m: Float64Array, out: Float64Array): Float64Array | null {
 }
 
 /**
+ * Restore the rank of a normalised, rank-deficient 3x3, in place.
+ *
+ * A piece whose nodes are COPLANAR has a rank-2 Apq: every node shares one rest
+ * coordinate, so that column of the correlation is identically zero and the
+ * determinant is not small but exactly 0. This is the shape a cut makes — a
+ * one-layer slice off the end of the lattice is a 5x5 plane of 25 nodes — and
+ * it is not a degraded state. The plane has a perfectly good orientation; it is
+ * the MATRIX that is rank-deficient, not the material.
+ *
+ * For A = U S V^T with s3 = 0, the best-fit rotation U V^T is fully determined
+ * on the plane and free only along its normal, and the free part is fixed by
+ * requiring a rotation rather than a reflection. So instead of giving up, put
+ * the missing direction back: v3 spans null(A) and is orthogonal to both rows,
+ * u3 spans null(A^T) and is orthogonal to both columns, and A + u3 v3^T has
+ * singular values (s1, s2, 1) with the same U and V. Higham's iteration then
+ * returns exactly the rotation the plane deserves.
+ *
+ * Returns false when more than one direction is missing — a two-node crumb is
+ * rank 1 and a single node has no Apq at all. Neither has a shape to match.
+ */
+function restoreRank(m: Float64Array): boolean {
+  // Rows and columns of the largest cross product: the pair that spans best.
+  let bestRow = -1
+  let bestCol = -1
+  let rowN = 0
+  let colN = 0
+  const rx = [0, 0, 0]
+  const cx = [0, 0, 0]
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3
+    const k = (i + 2) % 3
+    // Row j x row k.
+    const a1 = m[j * 3 + 1]! * m[k * 3 + 2]! - m[j * 3 + 2]! * m[k * 3 + 1]!
+    const a2 = m[j * 3 + 2]! * m[k * 3]! - m[j * 3]! * m[k * 3 + 2]!
+    const a3 = m[j * 3]! * m[k * 3 + 1]! - m[j * 3 + 1]! * m[k * 3]!
+    const an = Math.hypot(a1, a2, a3)
+    if (an > rowN) {
+      rowN = an
+      bestRow = i
+      rx[0] = a1; rx[1] = a2; rx[2] = a3
+    }
+    // Column j x column k.
+    const b1 = m[3 + j]! * m[6 + k]! - m[6 + j]! * m[3 + k]!
+    const b2 = m[6 + j]! * m[k]! - m[j]! * m[6 + k]!
+    const b3 = m[j]! * m[3 + k]! - m[3 + j]! * m[k]!
+    const bn = Math.hypot(b1, b2, b3)
+    if (bn > colN) {
+      colN = bn
+      bestCol = i
+      cx[0] = b1; cx[1] = b2; cx[2] = b3
+    }
+  }
+  // Rank 1 or 0: every pair of rows (or columns) is parallel, so no plane
+  // survives to complete. Measured cutoff — a genuine rank-2 plane scores
+  // rowN/colN of order 1 here, a 2-node crumb scores below 1e-12.
+  if (bestRow < 0 || bestCol < 0 || rowN < 1e-9 || colN < 1e-9) return false
+
+  const ri = 1 / rowN
+  const ci = 1 / colN
+  // v3 is orthogonal to the row space, u3 to the column space.
+  const v0 = rx[0]! * ri, v1 = rx[1]! * ri, v2 = rx[2]! * ri
+  const u0 = cx[0]! * ci, u1 = cx[1]! * ci, u2 = cx[2]! * ci
+
+  // Sign so that the completion is a rotation, not a reflection: adding
+  // u3 v3^T must leave a positive determinant.
+  const before =
+    m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+    m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+    m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!)
+  let s = 1
+  for (let pass = 0; pass < 2; pass++) {
+    m[0] = m[0]! + s * u0 * v0; m[1] = m[1]! + s * u0 * v1; m[2] = m[2]! + s * u0 * v2
+    m[3] = m[3]! + s * u1 * v0; m[4] = m[4]! + s * u1 * v1; m[5] = m[5]! + s * u1 * v2
+    m[6] = m[6]! + s * u2 * v0; m[7] = m[7]! + s * u2 * v1; m[8] = m[8]! + s * u2 * v2
+    const after =
+      m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+      m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+      m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!)
+    if (after > 0) return true
+    // Undo and try the other sign. `before` is the pre-completion determinant,
+    // which is ~0 by construction; this only ever runs once.
+    m[0] = m[0]! - s * u0 * v0; m[1] = m[1]! - s * u0 * v1; m[2] = m[2]! - s * u0 * v2
+    m[3] = m[3]! - s * u1 * v0; m[4] = m[4]! - s * u1 * v1; m[5] = m[5]! - s * u1 * v2
+    m[6] = m[6]! - s * u2 * v0; m[7] = m[7]! - s * u2 * v1; m[8] = m[8]! - s * u2 * v2
+    s = -s
+  }
+  void before
+  return false
+}
+
+/**
  * Orthogonal factor of a 3x3, by Higham's iteration R <- (R + R^-T) / 2.
  *
  * This is the rotation that best matches the deformed shape to its rest shape.
- * Converges in a handful of steps for anything not badly degenerate, and
- * degenerating is exactly what a fully collapsed or inverted lattice does, so
- * the singular case returns null and the caller skips the constraint rather
- * than propagating NaN through every node.
+ * Converges in a handful of steps for anything not badly degenerate.
+ *
+ * "Degenerate" turned out to mean one specific thing, and the comment that used
+ * to sit here — "a fully collapsed or inverted lattice" — named the wrong one.
+ * Measured across the whole suite and a two-fist pull, the normalised
+ * determinant never goes below 4.8e-3; squashing does not approach the floor.
+ * What does is RANK: a coplanar piece sits at exactly 0, and a slab-thickness
+ * sweep steps 0, 0.2011, 0.5037, 0.7965, 0.9296 as it thickens from one layer
+ * to five. There is no slope down to the floor, only a cliff, so the 1e-9 test
+ * is a rank test in all but name and any threshold in (0, 0.06) behaves
+ * identically. Full-rank pieces measured 0.064 / 0.087 / 0.42 for 50 / 75 / 200
+ * nodes; the smallest naturally torn piece was 199 nodes at 0.055.
  */
-function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null {
+export function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null {
   // NORMALISE FIRST. Apq is a mass-weighted covariance, so at this object's
   // scale its entries are ~1e-5 and its determinant ~1e-16. Starting Higham's
   // iteration from that is catastrophically ill-conditioned — it diverges, and
@@ -2676,7 +2783,21 @@ function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null 
     out[1]! * (out[3]! * out[8]! - out[5]! * out[6]!) +
     out[2]! * (out[3]! * out[7]! - out[4]! * out[6]!)
   if (det < _polarWorstDet) _polarWorstDet = det
-  if (!(det > 1e-9)) return null
+  if (!(det > 1e-9)) {
+    // Rank deficiency, not collapse. Put the missing direction back rather than
+    // abandoning the piece — see restoreRank.
+    //
+    // A CLEARLY negative determinant is a different thing and is still refused:
+    // the lattice has turned itself inside out, the best fit really is a
+    // reflection, and completing one would only hold it inverted. Only the flat
+    // case, det ~ 0, is recoverable.
+    //
+    // Note that a mirrored PLANE is accepted, and that is correct rather than a
+    // leak in the test: a reflection of a coplanar set is indistinguishable
+    // from a 180-degree rotation about the plane's normal, so an exact rotation
+    // does fit it. Its determinant is ~0, not negative, so it takes this path.
+    if (!(det > -1e-9) || !restoreRank(out)) return null
+  }
 
   for (let iter = 0; iter < 12; iter++) {
     const inv = invert3(out, _polarTmp)

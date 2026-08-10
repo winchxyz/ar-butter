@@ -1,7 +1,22 @@
 ﻿import { Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { BUTTER_SQUISHY, HARD_WAX, KINETIC_SAND, REAL_BUTTER } from '../materials/presets'
-import { CoreLattice, DEFAULT_CORE, PHYSICS_DT, type SphereContact } from './core'
+import {
+  BUTTER_PLASTIC,
+  BUTTER_SQUISHY,
+  HARD_WAX,
+  KINETIC_SAND,
+  REAL_BUTTER,
+} from '../materials/presets'
+import {
+  CoreLattice,
+  DEFAULT_CORE,
+  FLOATING_CORE,
+  PHYSICS_DT,
+  polarRotation,
+  resetSolverDiagnostics,
+  shapeMatchAbortCount,
+  type SphereContact,
+} from './core'
 import { Shell } from './shell'
 import { ShellSim } from './shellSim'
 import { DEFAULT_STICK, trayYFor } from './stickGeometry'
@@ -476,6 +491,108 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
   })
 })
 
+describe('CoreLattice shape matching on a degenerate piece', () => {
+  /**
+   * A flat piece must not be dropped out of shape matching.
+   *
+   * `matchComponent` used to do `const r = polarRotation(a, _rot); if (!r)
+   * return` — a bare return, with nothing logged, nothing flagged and nothing
+   * rendered differently. The piece silently stopped being pulled toward its
+   * rest shape and stayed dented for the rest of the session.
+   *
+   * NEXT.md described this as a too-tight threshold rejecting perfectly valid
+   * states, and pointed at the trace-normalisation that fixed `invert3`. That
+   * is not what it is. Measured: the whole 178-test suite and a four-second
+   * two-fist pull never take the normalised determinant below 4.8e-3, six
+   * orders above the 1e-9 floor, so nothing is squeezing past a tight bound.
+   * What actually fires is exact RANK DEFICIENCY — a coplanar piece scores
+   * exactly 0 — and no amount of renormalising restores rank. The precedent
+   * does not transfer, and `polarRotation` already normalises anyway.
+   */
+  it('recovers the exact rotation of a coplanar piece', () => {
+    // The 5x5 plane that a one-layer cut makes. Every node shares a rest x, so
+    // column 0 of Apq is identically zero and det is 0 rather than small.
+    const plane: number[][] = []
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) plane.push([0, i - 2, j - 2])
+
+    const out = new Float64Array(9)
+    let worst = 0
+    for (const axis of [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [0.3, -0.7, 0.6]]) {
+      for (const th of [0.1, 0.7, 1.5, 2.9, -2.0]) {
+        const R0 = rotation(axis[0]!, axis[1]!, axis[2]!, th)
+        const r = polarRotation(apqOf(plane, R0), out)
+        expect(r).not.toBeNull()
+        // It is not enough to be non-null: it has to be the RIGHT rotation, and
+        // it has to be a rotation. Measured worst case over these 25 poses:
+        // 3.6e-16 against the true matrix, 4.4e-16 off orthogonal, det 1.000000000.
+        for (let k = 0; k < 9; k++) worst = Math.max(worst, Math.abs(r![k]! - R0[k]!))
+        expect(det3(r!)).toBeCloseTo(1, 9)
+      }
+    }
+    expect(worst).toBeLessThan(1e-12)
+  })
+
+  it('refuses a piece that genuinely has no orientation', () => {
+    // Rank 1 and rank 0. A line of nodes has no rotation about its own axis and
+    // a single node has no Apq at all, so these must stay null — completing
+    // them would invent an orientation from nothing.
+    const out = new Float64Array(9)
+    const line = [[0, 0, -2], [0, 0, -1], [0, 0, 0], [0, 0, 1], [0, 0, 2]]
+    expect(polarRotation(apqOf(line, rotation(1, 0, 0, 0.5)), out)).toBeNull()
+    expect(polarRotation(apqOf([[0, 0, 0]], rotation(1, 0, 0, 0.5)), out)).toBeNull()
+  })
+
+  it('does not silently drop a sliced-off end', () => {
+    // The behavioural version, and the one that would have caught this. A cut
+    // at layer 1 or layer nx-1 isolates a 25-node plane. Before the fix that
+    // piece aborted on every substep, forever: measured 480 aborts in 120
+    // steps, and 12480 over 20 s, with the count growing linearly and the
+    // piece's node motion at exactly 0. It never came back.
+    for (const layer of [1, DEFAULT_CORE.nx - 1]) {
+      for (const material of [BUTTER_SQUISHY, REAL_BUTTER, KINETIC_SAND]) {
+        const core = new CoreLattice(DEFAULT_STICK, material, FLOATING_CORE)
+        core.cut(layer)
+        resetSolverDiagnostics()
+        for (let i = 0; i < steps(1); i++) core.step(DT, [])
+        expect(core.componentCount).toBe(2)
+        expect(shapeMatchAbortCount()).toBe(0)
+      }
+    }
+  })
+
+  it('does not silently drop anything while being torn in two', () => {
+    // The natural path. Crumbs of one and two nodes are shed at some grip
+    // geometries and they are shapeless by definition, not failures — that is
+    // why matchComponent skips components below three nodes instead of letting
+    // them count. Before that, the runs that shed a crumb logged 3252 and 3044
+    // aborts over 8 s.
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+    const c = core.centroid(new Vector3())
+    const half = DEFAULT_STICK.length / 2
+    core.addGrip(1, c.x - half * 0.95, c.y, c.z, 0.02, 14)
+    core.addGrip(2, c.x + half * 0.95, c.y, c.z, 0.02, 14)
+    let gl = c.x - half * 0.95
+    let gr = c.x + half * 0.95
+    resetSolverDiagnostics()
+    for (let f = 0; f < steps(8); f++) {
+      gl -= 0.12 * DT
+      gr += 0.12 * DT
+      core.moveGrip(1, gl, c.y, c.z)
+      core.moveGrip(2, gr, c.y, c.z)
+      core.beginFrame()
+      core.step(DT, [])
+    }
+    expect(core.componentCount).toBeGreaterThan(1)
+    expect(shapeMatchAbortCount()).toBe(0)
+    // Recorded rather than asserted as a fix: `deformationRms` was never the
+    // symptom. NEXT.md says it "can return Infinity on a perfectly valid
+    // state"; it stayed finite through every abort measured, in the cut rig and
+    // in this one, because it is the whole-body path and structurally cannot
+    // see a per-component degeneracy.
+    expect(Number.isFinite(core.deformationRms)).toBe(true)
+  })
+})
+
 describe('CoreLattice momentum', () => {
   /**
    * An isolated body may not move its own centre of mass.
@@ -672,6 +789,49 @@ function localThickness(core: CoreLattice): number {
     far += core.pos[(midX + iy * nx) * 3 + 2]!
   }
   return (near - far) / ny
+}
+
+/** Rotation matrix about a (not necessarily unit) axis, row-major. */
+function rotation(ax: number, ay: number, az: number, th: number): Float64Array {
+  const n = Math.hypot(ax, ay, az)
+  const x = ax / n
+  const y = ay / n
+  const z = az / n
+  const c = Math.cos(th)
+  const s = Math.sin(th)
+  const t = 1 - c
+  return new Float64Array([
+    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+  ])
+}
+
+/** Apq for a unit-mass point set `q` placed by rotation `R`, as the solver builds it. */
+function apqOf(q: readonly number[][], R: Float64Array): Float64Array {
+  const qc = [0, 0, 0]
+  for (const p of q) for (let k = 0; k < 3; k++) qc[k] = qc[k]! + p[k]! / q.length
+  const a = new Float64Array(9)
+  for (const p of q) {
+    const qx = p[0]! - qc[0]!
+    const qy = p[1]! - qc[1]!
+    const qz = p[2]! - qc[2]!
+    const px = R[0]! * qx + R[1]! * qy + R[2]! * qz
+    const py = R[3]! * qx + R[4]! * qy + R[5]! * qz
+    const pz = R[6]! * qx + R[7]! * qy + R[8]! * qz
+    a[0] += px * qx; a[1] += px * qy; a[2] += px * qz
+    a[3] += py * qx; a[4] += py * qy; a[5] += py * qz
+    a[6] += pz * qx; a[7] += pz * qy; a[8] += pz * qz
+  }
+  return a
+}
+
+function det3(m: Float64Array): number {
+  return (
+    m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+    m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+    m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!)
+  )
 }
 
 /** z of the single node directly under the contact. */
