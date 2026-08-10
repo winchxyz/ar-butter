@@ -12,11 +12,12 @@
  */
 import {
   AmbientLight,
+  BufferAttribute,
   BufferGeometry,
   Color,
   DirectionalLight,
   DoubleSide,
-  Float32BufferAttribute,
+  DynamicDrawUsage,
   Group,
   Mesh,
   MeshBasicMaterial,
@@ -654,7 +655,17 @@ export class ButterScene {
     // that matters — how many triangles the break is made of — honest.
     this.capPositions = new Float32Array(data.vertexCount * 3)
     const geometry = new BufferGeometry()
-    geometry.setAttribute('position', new Float32BufferAttribute(this.capPositions, 3))
+    // BufferAttribute, not Float32BufferAttribute. The typed subclass runs
+    // `new Float32Array(array)` on whatever it is given, so it takes a COPY —
+    // and this buffer is written every frame. With the copy in place the lid was
+    // built correctly, reported 198 triangles and `visible === true`, and every
+    // one of its vertices stayed at the origin inside the butter: measured 0
+    // pixels of difference between lid on and lid off from all seven viewpoints.
+    // Nothing about that is visible from a screenshot, which is why it was found
+    // by differencing frames rather than by looking at one.
+    const position = new BufferAttribute(this.capPositions, 3)
+    position.setUsage(DynamicDrawUsage)
+    geometry.setAttribute('position', position)
     geometry.setIndex(new Uint32BufferAttribute(data.index, 1))
     this.tearCap.geometry.dispose()
     this.tearCap.geometry = geometry
@@ -765,9 +776,50 @@ export class ButterScene {
     this.key.updateMatrixWorld()
   }
 
+  /**
+   * Borrow the camera for a capture, and give it back. DEV only.
+   *
+   * `__butter.angles()` exists because a change that looks right from the front
+   * is routinely wrong from above, and it was silently producing EIGHT COPIES OF
+   * THE FRONT. It moves the camera and then calls `capture()`, which calls
+   * `resize()`, which calls `applyLens()`, which hard-sets the position back to
+   * the locked-off shot before anything is drawn. Measured: the eight files
+   * saved for one tear were byte-identical, and so were their pixel buffers read
+   * straight off the framebuffer. The tool that finds the defects one viewpoint
+   * hides had stopped being able to see them.
+   *
+   * An explicit override rather than making `resize` cheaper, because the camera
+   * being reset on every frame is CORRECT — a locked-off shot is a rule in this
+   * project, and the lens must survive a window that changes shape. What was
+   * missing was a way to say "not right now, I am looking at it".
+   */
+  overrideView(position: Vector3, target: Vector3, fov: number): void {
+    this.lensOverride = true
+    this.camera.position.copy(position)
+    this.camera.lookAt(target)
+    this.camera.fov = fov
+    this.camera.aspect = this.aspect
+    this.camera.updateProjectionMatrix()
+  }
+
+  /** Hand the camera back to the locked-off shot. */
+  clearView(): void {
+    this.lensOverride = false
+    this.applyLens()
+  }
+
+  private lensOverride = false
+
   /** Frame the object for whichever room it is in. */
   private applyLens(): void {
     const cam = this.camera
+    // Held by a capture. The aspect still has to track the viewport, or a
+    // capture taken while the window changes shape comes out stretched.
+    if (this.lensOverride) {
+      cam.aspect = this.aspect
+      cam.updateProjectionMatrix()
+      return
+    }
     if (this.augmented) {
       cam.position.set(0, 0, AR_DISTANCE)
       cam.lookAt(0, 0, 0)

@@ -1378,15 +1378,13 @@ if (import.meta.env.DEV) {
        * looking somewhere else.
        */
       angles: async (name = 'view', w = 720, h = 405) => {
-        const cam = scene.camera
-        const pos = cam.position.clone()
-        const quat = cam.quaternion.clone()
-        const fov = cam.fov
+        const pos = scene.camera.position.clone()
 
         // Radius from the body, not from the origin: the object sits on a tray
         // well below the world centre.
         const target = core.centroid(new Vector3())
         const r = pos.distanceTo(target)
+        const eye = new Vector3()
         const views: Array<[string, number, number, number]> = [
           // label, azimuth deg, elevation deg, fov
           ['front', 0, 12, 16],
@@ -1403,14 +1401,18 @@ if (import.meta.env.DEV) {
         for (const [label, az, el, f] of views) {
           const a = (az * Math.PI) / 180
           const e = (el * Math.PI) / 180
-          cam.fov = f
-          cam.position.set(
+          // Through overrideView, NOT by setting the camera directly. `save`
+          // calls `capture`, which calls `resize`, which calls `applyLens`,
+          // which puts the camera back on the locked-off shot — so the direct
+          // version wrote eight byte-identical copies of the front view, and
+          // the tool for finding what one viewpoint hides could not see past
+          // one viewpoint.
+          eye.set(
             target.x + r * Math.cos(e) * Math.sin(a),
             target.y + r * Math.sin(e),
             target.z + r * Math.cos(e) * Math.cos(a),
           )
-          cam.lookAt(target)
-          cam.updateProjectionMatrix()
+          scene.overrideView(eye, target, f)
           const hook = (window as unknown as {
             __butter: { save: (n: string, w: number, h: number) => Promise<unknown> }
           }).__butter
@@ -1418,10 +1420,7 @@ if (import.meta.env.DEV) {
           saved.push(`${name}-${label}`)
         }
 
-        cam.position.copy(pos)
-        cam.quaternion.copy(quat)
-        cam.fov = fov
-        cam.updateProjectionMatrix()
+        scene.clearView()
         return saved
       },
     },
