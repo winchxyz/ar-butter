@@ -30,7 +30,13 @@ coverage/
 # probe written to measure one thing, kept only until its number is recorded in
 # a real test or a doc. Two of these reached the history via `git add -A` before
 # this rule existed, which is why the rule exists.
-src/**/_*.test.ts
+#
+# ANY leading-underscore file under src/, not only `*.test.ts`. The narrower
+# rule was not enough: seven `_p*.keep` scratch files walked into ffa7904 via
+# `git add -A src` because they did not end in `.test.ts`. This now matches
+# tsconfig's own exclude (`src/**/_*`), so a file invisible to the typechecker
+# is also invisible to git.
+src/**/_*
 
 # Scratch left by background design agents. They prototype in the working tree;
 # none of it is the shipping build, and a stray `process.env` read in one of
