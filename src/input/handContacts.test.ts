@@ -174,4 +174,26 @@ describe('HandContactMapper — the caliper', () => {
     expect(mapper.cursors.length).toBeGreaterThan(0)
     for (const c of mapper.cursors) expect(c.squeeze).toBe(0)
   })
+
+  it('tells the player when the caliper is open around the object', () => {
+    // The latch is an invisible rule without this. A player who cannot see that
+    // their fingers are OPEN AROUND the butter closes them, gets nothing, and
+    // concludes the tracking is broken.
+    const { target, camera } = makeScene()
+    const mapper = new HandContactMapper()
+
+    // Off to the side: the finger line misses entirely.
+    const away = handWithGap(0.05)
+    for (const t of away.fingertips) t.x += 1.4
+    mapper.map(away, camera, target, ASPECT)
+    expect(mapper.cursors.every((c) => c.state === 'off')).toBe(true)
+
+    // Open around it: ready.
+    mapper.map(handWithGap(1.4), camera, target, ASPECT)
+    expect(mapper.cursors.some((c) => c.state === 'ready')).toBe(true)
+
+    // Closing on it: squeezing.
+    mapper.map(handWithGap(0.5), camera, target, ASPECT)
+    expect(mapper.cursors.some((c) => c.state === 'squeeze')).toBe(true)
+  })
 })

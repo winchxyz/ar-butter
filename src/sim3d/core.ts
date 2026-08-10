@@ -117,6 +117,17 @@ export interface SphereContact {
   radius: number
   /** 0..1. Scales how far the contact is allowed to push. */
   strength: number
+  /**
+   * Part of an opposed pair, so the group must not translate the body.
+   *
+   * A pinch pushes inward from both sides; the forces cancel and what is left
+   * is a squeeze. The solver cannot discover that on its own — contacts are
+   * resolved one after another, each acting on material the previous one has
+   * already moved, and the residual is a net shove. Measured on a two-finger
+   * caliper closing on the stick: 16 mm of centre-of-mass drift, most of it
+   * sideways, so squeezing the butter mostly threw it across the scene.
+   */
+  balanced?: boolean
 }
 
 /**
@@ -252,6 +263,15 @@ const TEAR_HEAL = 0.35
  * and runs.
  */
 const TIP_SPEEDUP = 8
+
+/**
+ * Coulomb friction under a fingertip.
+ *
+ * High on purpose: skin on butter does not slide. The ground's numbers are for
+ * wax plates on a tray, which is a different pair of materials entirely.
+ */
+const CONTACT_FRICTION_STATIC = 1.2
+const CONTACT_FRICTION_KINETIC = 0.9
 
 /** Nodes a piece needs before the skin is allowed to follow it. */
 const MIN_SURFACE_NODES = 4
@@ -1859,6 +1879,16 @@ export class CoreLattice {
 
   /** Fingertips are one-sided spheres: nodes get pushed out, never pulled in. */
   private solveContacts(contacts: readonly SphereContact[]): void {
+    // Mass-weighted sum of every correction an opposed contact applied. Divided
+    // by the body's mass at the end it is exactly the centre-of-mass shift those
+    // contacts caused, and subtracting it from every node removes the shove
+    // while leaving the dent untouched. Same trick restoreCentroid uses on the
+    // shape-matching stage.
+    let bx = 0
+    let by = 0
+    let bz = 0
+    let anyBalanced = false
+
     for (const c of contacts) {
       if (c.strength <= 0) continue
       let touching = false
@@ -1880,19 +1910,97 @@ export class CoreLattice {
         this.pos[i3] = this.pos[i3]! + px
         this.pos[i3 + 1] = this.pos[i3 + 1]! + py
         this.pos[i3 + 2] = this.pos[i3 + 2]! + pz
-        // Move the PREVIOUS position by the same amount so finish() derives no
-        // velocity from this correction. Without it the contact injects momentum
-        // every substep, the node accelerates into the body, and a 2 mm press
-        // drives a 7 mm dent — the object behaves as if it were being punched
-        // rather than pressed, and the depth stops tracking the input at all.
-        this.prev[i3] = this.prev[i3]! + px
-        this.prev[i3 + 1] = this.prev[i3 + 1]! + py
-        this.prev[i3 + 2] = this.prev[i3 + 2]! + pz
+
+        // ABSORB the approach, like the ground does — do not simply carry the
+        // whole correction into `prev`.
+        //
+        // Carrying it makes the push velocity-free, which is right for not
+        // punching the object, but it never removes the momentum the material
+        // is arriving with. The elastic constraints pull the node back into the
+        // finger, the finger teleports it out again without cancelling anything,
+        // and the cycle pumps. Measured on a symmetric two-finger pinch of a
+        // free-floating stick: 170 mm/s of centre-of-mass velocity within half a
+        // second and 125 mm of travel in two, from a pinch that by symmetry
+        // should not have moved it at all. Per-stage tracing put 12.6 of the
+        // 13.8 mm net drift in `integrate` — the body was not being pushed, it
+        // had been given real velocity and was coasting.
+        //
+        // Setting the previous position onto the sphere surface zeroes the
+        // INWARD normal velocity and leaves tangential and separating motion
+        // untouched, so the finger still cannot punch.
+        const qx = this.prev[i3]! - c.x
+        const qy = this.prev[i3 + 1]! - c.y
+        const qz = this.prev[i3 + 2]! - c.z
+        const nx = dx / d
+        const ny = dy / d
+        const nz = dz / d
+        const along = qx * nx + qy * ny + qz * nz
+        if (along < c.radius) {
+          const lift = (c.radius - along) * c.strength
+          this.prev[i3] = this.prev[i3]! + nx * lift
+          this.prev[i3 + 1] = this.prev[i3 + 1]! + ny * lift
+          this.prev[i3 + 2] = this.prev[i3 + 2]! + nz * lift
+        }
+
+        // FRICTION, the same position-level Coulomb law the ground uses.
+        //
+        // Without it a fingertip is a frictionless plane, and a soft body
+        // pinched between two frictionless planes has no lateral restoring
+        // force at all: any asymmetry grows and the object squirts out of the
+        // pinch like wet soap. Measured on a perfectly symmetric pinch along y,
+        // held for two seconds — 35 mm of travel in x and z, almost none along
+        // the pinch axis itself. And while it squirted it deformed continuously,
+        // which is what stripped wax uniformly off a stick squeezed only in the
+        // middle: 57/68/58/50/73/77/52/41 per cent lost by eighth of its length.
+        //
+        // The finger is stationary within a step, so the node's own tangential
+        // displacement IS the slip.
+        let tx = this.pos[i3]! - this.prev[i3]!
+        let ty = this.pos[i3 + 1]! - this.prev[i3 + 1]!
+        let tz = this.pos[i3 + 2]! - this.prev[i3 + 2]!
+        const tAlong = tx * nx + ty * ny + tz * nz
+        tx -= tAlong * nx
+        ty -= tAlong * ny
+        tz -= tAlong * nz
+        const slide = Math.sqrt(tx * tx + ty * ty + tz * tz)
+        if (slide > 1e-12) {
+          const depth = c.radius - d
+          const keep =
+            slide < CONTACT_FRICTION_STATIC * depth
+              ? 0
+              : Math.max(0, 1 - (CONTACT_FRICTION_KINETIC * depth) / slide)
+          this.pos[i3] = this.pos[i3]! - tx * (1 - keep)
+          this.pos[i3 + 1] = this.pos[i3 + 1]! - ty * (1 - keep)
+          this.pos[i3 + 2] = this.pos[i3 + 2]! - tz * (1 - keep)
+        }
+
+        if (c.balanced) {
+          const m = this.mass[i]!
+          bx += px * m
+          by += py * m
+          bz += pz * m
+          anyBalanced = true
+        }
       }
       // Once per step, not once per substep: the count is a per-frame answer.
       if (touching && this.contactPass === 0) this._activeContacts++
     }
     this.contactPass++
+
+    if (!anyBalanced) return
+    const inv = 1 / this.totalMass
+    const dx = bx * inv
+    const dy = by * inv
+    const dz = bz * inv
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      this.pos[i3] = this.pos[i3]! - dx
+      this.pos[i3 + 1] = this.pos[i3 + 1]! - dy
+      this.pos[i3 + 2] = this.pos[i3 + 2]! - dz
+      this.prev[i3] = this.prev[i3]! - dx
+      this.prev[i3 + 1] = this.prev[i3 + 1]! - dy
+      this.prev[i3 + 2] = this.prev[i3 + 2]! - dz
+    }
   }
 
   /**
@@ -2099,7 +2207,13 @@ export class CoreLattice {
       const dz = this.pos[i * 3 + 2]! - (cz + r[6]! * qx + r[7]! * qy + r[8]! * qz)
       sum += dx * dx + dy * dy + dz * dz
     }
-    return Math.sqrt(sum / this.count)
+    // `polarRotation` returning an object is not the same as it returning a
+    // usable one: a degenerate Apq yields a matrix full of NaNs, which is
+    // truthy, and the NaN then propagates into whatever gate reads this. Same
+    // class of trap as invert3's determinant floor. Infinity is the sentinel
+    // this getter already uses for "hopelessly deformed".
+    const rms = Math.sqrt(sum / this.count)
+    return Number.isFinite(rms) ? rms : Infinity
   }
 
   /** Peak displacement of any node from rest, metres. For the HUD and tests. */

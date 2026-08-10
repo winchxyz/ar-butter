@@ -103,8 +103,24 @@ export class HandContactMapper {
     this.lastTwoHandQuat = null
   }
 
-  /** Where each tracked fingertip lands on the object, for the on-object markers. */
-  readonly cursors: Array<{ point: Vector3; over: boolean; squeeze: number }> = []
+  /**
+   * Where each tracked fingertip lands on the object, for the on-object markers.
+   *
+   * `state` is the whole point of these now. A caliper that must be opened
+   * around the object before it will close is an invisible rule unless the
+   * player can see when it is ready: without the READY state they close their
+   * fingers, nothing happens, and they conclude the tracking is broken.
+   *
+   * - `off`    the finger line does not cross the object at all
+   * - `over`   on the object, but this caliper has not been opened around it
+   * - `ready`  open around it — close now and it will squeeze
+   * - `squeeze` closing on it
+   */
+  readonly cursors: Array<{
+    point: Vector3
+    state: 'off' | 'over' | 'ready' | 'squeeze'
+    squeeze: number
+  }> = []
 
   /**
    * A CALIPER: two fingertips closing ACROSS the object's silhouette.
@@ -151,8 +167,13 @@ export class HandContactMapper {
       return
     }
 
-    this.cursors.push({ point: pa.clone(), over: true, squeeze: 0 })
-    this.cursors.push({ point: pb.clone(), over: true, squeeze: 0 })
+    const ca = { point: pa.clone(), state: 'off' as const, squeeze: 0 }
+    const cb = { point: pb.clone(), state: 'off' as const, squeeze: 0 }
+    this.cursors.push(ca, cb)
+    const mark = (state: 'off' | 'over' | 'ready' | 'squeeze'): void => {
+      ;(ca as { state: string }).state = state
+      ;(cb as { state: string }).state = state
+    }
 
     _axis.copy(pb).sub(pa)
     const gap = _axis.length()
@@ -201,18 +222,21 @@ export class HandContactMapper {
       this.engaged.delete(latchKey)
       return
     }
+    mark('over')
 
     if (ta <= span.lo + STRADDLE_TOL && tb >= span.hi - STRADDLE_TOL) {
       this.engaged.add(latchKey)
     }
     if (!this.engaged.has(latchKey)) return
+    mark('ready')
 
     const compression = chord - gap
     if (compression <= 0) return
+    mark('squeeze')
 
     const depth = Math.min(MAX_DEPTH * 2, compression * 0.5)
-    this.cursors[this.cursors.length - 2]!.squeeze = depth
-    this.cursors[this.cursors.length - 1]!.squeeze = depth
+    ca.squeeze = depth
+    cb.squeeze = depth
 
     // One sphere per finger, each pushed in along the axis by half the closure.
     for (const [p, sign] of [
@@ -227,6 +251,9 @@ export class HandContactMapper {
         z: local.z,
         radius: FINGER_RADIUS,
         strength: hand.confidence,
+        // The two halves of a caliper push toward each other; between them they
+        // must not move the butter anywhere.
+        balanced: true,
       })
     }
   }

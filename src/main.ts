@@ -505,9 +505,20 @@ function frame(now: number): void {
     const scales: number[] = []
     for (const c of handMapper.cursors) {
       pts.push(c.point)
-      // Amber while hovering, hot orange while actually squeezing.
-      cols.push(c.squeeze > 0.0005 ? 0xff8a3d : 0xffd88a)
-      scales.push(1 + Math.min(0.7, c.squeeze * 60))
+      // The four states have to be told apart at a glance, because the caliper
+      // gesture is otherwise invisible: dim grey off the object, pale over it,
+      // GREEN once the fingers are open around it and a squeeze will register,
+      // hot orange while squeezing.
+      cols.push(
+        c.state === 'squeeze'
+          ? 0xff8a3d
+          : c.state === 'ready'
+            ? 0x7bf5a0
+            : c.state === 'over'
+              ? 0xffd88a
+              : 0x6a6157,
+      )
+      scales.push((c.state === 'off' ? 0.6 : 1) + Math.min(0.7, c.squeeze * 60))
     }
     scene.setCursors(pts, cols, scales)
   } else {
