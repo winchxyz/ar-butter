@@ -158,6 +158,32 @@ Still open, and the first one is a decision rather than a task:
 - **The backdrop is a flat constant colour** meeting a hard tray edge 69 % up
   the frame. Only visible in the studio mode now, which is the debug view.
 
+### The authored model — measured, and it does not ship
+
+324k triangles, 166k vertices, four 2048-square maps, 19 MB, against a core mesh
+that has to be CPU-skinned to the lattice every frame and whose UVs do not
+correspond to the asset's. What it can give, free, is its shape: fitting
+|y/h|^n + |z/d|^n = 1 to 1446 vertices within 2 mm of mid-length gives a corner
+exponent of **5.55**, against the 4 in `stickGeometry.ts`. The half-extents had
+already been taken from it; the corner never had.
+
+Taking it needs plate SEEDING to change first, and the first diagnosis of that
+was wrong and is corrected here. The gate that fails is on the MAXIMUM shard
+extent, not the flattest. Across 150 plates, in mm on a 4 mm coating:
+
+| exponent | min | median | p90 | max |
+|---|---|---|---|---|
+| 4 | 1.23 | 2.32 | 3.80 | 6.14 |
+| 4.5 | 1.23 | 2.20 | 3.83 | 8.23 |
+| 5.55 | 1.23 | ~2.2 | ~3.8 | 9.17 |
+
+The flats do not move at all. A tighter corner concentrates the same turn into a
+narrower arris, so a plate straddling one legitimately wraps more curvature —
+the test's own comment allows "several mm" and caps it at 8. Bias the plate
+sites denser along the four arrises so none spans a whole corner, then take the
+5.55. Real poured wax cracks into smaller facets where the substrate turns
+sharply, so this is the physical answer as well as the numerical one.
+
 ## 3. Audio — where most of the ASMR payload actually lives
 
 Most of this section has landed. Plates make a sound when they are levered off

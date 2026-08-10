@@ -58,11 +58,21 @@ export const DEFAULT_STICK: StickShape = {
   // already came from that same model (17.91 and 14.65 mm plus 0.5 mm of wax
   // clearance, which is exactly 18.4 and 15.2); the corner never did.
   //
-  // Taking it is blocked in the shell generator, and the boundary is sharp: at
-  // 4 every gate passes, and at 4.5, 5 and 5.55 alike the flattest plate's
-  // thickness runs past its bound — 9.17 mm against 8 at 5.55, on a 4 mm
-  // coating. So this number is a generator limit wearing a shape's clothes, and
-  // fixing plate extrusion at tighter corners is what unblocks the asset.
+  // Taking it needs the plate layout to change first, and the reason is
+  // geometric rather than a bug. A tighter corner concentrates the same turn
+  // into a narrower arris, so a plate unlucky enough to straddle one wraps more
+  // curvature and its extent along its own normal grows. Measured across the
+  // 150 plates, extent in mm on a 4 mm coating:
+  //
+  //   exponent  min   median  p90   max
+  //   4         1.23  2.32    3.80  6.14
+  //   4.5       1.23  2.20    3.83  8.23
+  //   5.55      1.23  ~2.2    ~3.8  9.17
+  //
+  // The flats are untouched — min and median do not move at all — and only the
+  // worst plate grows, past the 8 mm cap shell.test.ts puts on it. So the fix is
+  // to seed more plates near the arrises so no single one spans a whole corner,
+  // not to change how plates are extruded.
   cornerExponent: 4,
   // A real stick of butter has flat ends. 7 rounds them off like a capsule,
   // which also makes shell shards near the ends span a lot of curvature — the
