@@ -267,28 +267,33 @@ describe('ShellSim fatigue — working at one spot', () => {
     }
     sim.rebaseline()
 
+    // An opposed SQUEEZE, not a single fingertip. Once solveShapeMatch was
+    // restored for plastic materials a lone finger stopped stripping the shell
+    // at all — 1 to 5 bonds from a 4 mm press, which is right: poking butter
+    // does not shed its coating, squeezing it does. The pacing question this
+    // gate asks only has meaning for a gesture that actually cracks wax.
     const c = core.centroid(new Vector3())
+    const h = DEFAULT_STICK.halfHeight
     const contact = [
-      {
-        x: c.x,
-        y: c.y + DEFAULT_STICK.halfHeight + 0.011 - 0.002,
-        z: c.z,
-        radius: 0.011,
-        strength: 1,
-      },
+      { x: c.x, y: c.y + h + 0.011 - 0.010, z: c.z, radius: 0.011, strength: 1, balanced: true },
+      { x: c.x, y: c.y - h - 0.011 + 0.010, z: c.z, radius: 0.011, strength: 1, balanced: true },
     ]
+
     let atHalfSecond = 0
-    for (let f = 0; f < Math.round(2 / PHYSICS_DT); f++) {
+    for (let f = 0; f < Math.round(4 / PHYSICS_DT); f++) {
       core.step(PHYSICS_DT, contact)
       sim.step(PHYSICS_DT)
       if (f === Math.round(0.5 / PHYSICS_DT)) atHalfSecond = sim.openBondCount
     }
-    // Half a second of pressing may craze a good part of it, but not
-    // essentially all of it: measured 138 of 444 here, against 430 before.
+    // Half a second of squeezing may craze a good part of it, but not
+    // essentially all of it: measured 176 of 444 here, against 430 before.
     expect(atHalfSecond).toBeLessThan(260)
-    // And it must still be fully destructible if you keep going, or the budget
-    // has quietly turned into armour.
-    expect(sim.openBondCount).toBeGreaterThan(300)
+    // And it must keep coming off if you keep going, or the budget has quietly
+    // turned into armour. Four seconds of a hard squeeze reaches about 273 and
+    // is still climbing — it plateaus near 60% because squeezing the MIDDLE does
+    // not strain the ends, which is correct. Stripping the whole shell means
+    // working the whole object, and the dense-sweep test above covers that.
+    expect(sim.openBondCount).toBeGreaterThan(200)
   })
 
   it('leaves a ductile coating alone', () => {

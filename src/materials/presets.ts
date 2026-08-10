@@ -23,6 +23,17 @@ export interface CoreMaterial {
    * means callers can never get it wrong. Infinity = never recovers.
    */
   recovery90s: number
+  /**
+   * Stiffness of the shape-matching attractor, as a divisor of `e0`.
+   *
+   * The lattice's only GLOBAL restoring force. Without it the remaining
+   * constraint set is linearly unstable: measured on the shipping preset with
+   * nothing touching it, displacing one node by 0.2 mm at zero velocity grew to
+   * 1266 mm/s and 5.6 mm of RMS deformation within 0.7 s. Larger divisor =
+   * weaker attractor = deeper dents, but there is a floor below which it stops
+   * stabilising anything.
+   */
+  equilibriumRatio?: number
 
   /** Instantaneous stiffness, Pa. Sets how much springs back the moment you let go. */
   e0: number
@@ -103,6 +114,10 @@ export const BUTTER_PLASTIC: CoreMaterial = {
   id: 'plastic',
   label: 'Butter squish',
   recovery90s: Infinity,
+  // A weaker attractor than the elastic presets use, so a fingertip leaves a
+  // real dent rather than a dimple. Below about e0/400 it stops stabilising the
+  // lattice at all, so this is not a free knob.
+  equilibriumRatio: 800,
   e0: 34_000,
   yieldStatic: 260,
   yieldPermanent: 300,

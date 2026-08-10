@@ -265,6 +265,15 @@ const TEAR_HEAL = 0.35
 const TIP_SPEEDUP = 8
 
 /**
+ * Seconds for the shape-matching GOAL to travel 90% of the way to the current
+ * shape, for a material that never recovers.
+ *
+ * Fast enough that a held dent is permanent within a press; slow enough that the
+ * attractor still resists on the timescale of a squeeze.
+ */
+const GOAL_FLOW_90S = 0.25
+
+/**
  * Coulomb friction under a fingertip.
  *
  * High on purpose: skin on butter does not slide. The ground's numbers are for
@@ -1645,37 +1654,100 @@ export class CoreLattice {
     }
   }
 
+  /**
+   * Müller shape matching, with a goal that FLOWS.
+   *
+   * This used to bail out entirely for any material with infinite recovery —
+   * which is every plastic preset, including the one the game ships. The intent
+   * was "butter must not spring back to its original shape", and it worked, but
+   * it also deleted the lattice's only global restoring force and left the rest
+   * of the constraint set linearly unstable. Measured on the shipping preset,
+   * with nothing touching it: displace ONE node by 0.2 mm at zero velocity and
+   * the peak node speed runs 3.5 -> 40.5 -> 1266 mm/s inside 0.7 s, ending at
+   * 5.6 mm of RMS deformation from a 0.2 mm nudge. The same material under
+   * gravity holds at 2.7 mm/s, because the tray was quietly the only damper the
+   * design had, and FLOATING_CORE took it away.
+   *
+   * That instability, not the input path, is what made touching the butter
+   * catastrophic: a press did not have to be deep to destroy the coating, only
+   * to exist, and 0.5 mm and 6 mm measured as the same event.
+   *
+   * Keeping the attractor and making dents permanent are not in conflict. The
+   * goal shape itself creeps toward the current shape, in the rotated frame —
+   * Müller 2005 §4.5. The body is always pulled toward a rest shape, so it is
+   * stable; the rest shape is whatever you last squashed it into, so nothing
+   * springs back.
+   */
   private solveShapeMatch(h: number): void {
-    if (!Number.isFinite(this.material.recovery90s)) return
-    const eInf = this.material.e0 / 25
+    for (let p = 0; p < this.compCount; p++) this.matchComponent(p, h)
+  }
+
+  /**
+   * Shape matching for ONE piece.
+   *
+   * Per component, and for the same reason the damping is: a single rigid
+   * template fitted across every node treats two separated halves as one
+   * deformed body and pulls them back together. That bug was always here — it
+   * was simply unreachable, because the shipping material took the early return
+   * above and had no shape matching at all. Turning the attractor back on to
+   * cure the instability made it reachable, and the tearing gates caught it
+   * immediately: separation velocity collapsed from 0.34 m/s to 0.000009.
+   */
+  private matchComponent(comp: number, h: number): void {
+    const single = this.compCount === 1
+    const mass = single ? this.totalMass : this.compMass[comp]!
+    if (mass <= 0) return
+
+    const eInf = this.material.e0 / (this.material.equilibriumRatio ?? 25)
     const alpha = 1 / (eInf * this.cell.x) / (h * h)
 
-    // Current centroid.
     let cx = 0
     let cy = 0
     let cz = 0
+    let n = 0
     for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
       const m = this.mass[i]!
       cx += this.pos[i * 3]! * m
       cy += this.pos[i * 3 + 1]! * m
       cz += this.pos[i * 3 + 2]! * m
+      n++
     }
-    const invM = 1 / (this.totalMass || 1)
+    if (n === 0) return
+    const invM = 1 / mass
     cx *= invM
     cy *= invM
     cz *= invM
 
-    // Apq = sum m_i (p_i - c) (q_i)^T, with q_i the rest offset.
+    // The goal offsets are stored about the WHOLE body's rest centroid, so a
+    // piece's own rest centroid has to come out too, or every torn piece is
+    // dragged toward where the intact stick used to be.
+    let qcx = 0
+    let qcy = 0
+    let qcz = 0
+    for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
+      const m = this.mass[i]!
+      qcx += this.restLocal[i * 3]! * m
+      qcy += this.restLocal[i * 3 + 1]! * m
+      qcz += this.restLocal[i * 3 + 2]! * m
+    }
+    qcx *= invM
+    qcy *= invM
+    qcz *= invM
+
+    // Apq = sum m_i (p_i - c) (q_i - qc)^T.
     const a = _apq
     a.fill(0)
     for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
       const m = this.mass[i]!
       const px = this.pos[i * 3]! - cx
       const py = this.pos[i * 3 + 1]! - cy
       const pz = this.pos[i * 3 + 2]! - cz
-      const qx = this.restLocal[i * 3]!
-      const qy = this.restLocal[i * 3 + 1]!
-      const qz = this.restLocal[i * 3 + 2]!
+      const qx = this.restLocal[i * 3]! - qcx
+      const qy = this.restLocal[i * 3 + 1]! - qcy
+      const qz = this.restLocal[i * 3 + 2]! - qcz
       a[0] += m * px * qx; a[1] += m * px * qy; a[2] += m * px * qz
       a[3] += m * py * qx; a[4] += m * py * qy; a[5] += m * py * qz
       a[6] += m * pz * qx; a[7] += m * pz * qy; a[8] += m * pz * qz
@@ -1684,46 +1756,66 @@ export class CoreLattice {
     const r = polarRotation(a, _rot)
     if (!r) return
 
-    // Pull each node toward where the rigidly-rotated rest shape says it should
-    // be. Because the reference is the rotated rest shape ABOUT THE CURRENT
-    // CENTROID, this restores shape without restoring position or orientation —
-    // the object keeps whatever pose you left it in.
     // UNIFORM blend, not per-node inverse-mass weighting — Müller's original
-    // formulation, and the only version that provably cannot translate the body.
-    //
-    // Shape matching is a GLOBAL node-to-target constraint, not a pairwise one.
-    // For a pairwise constraint the inverse-mass weighting conserves momentum
-    // automatically — the two corrections are m_aÂ·w_aÂ·Î»n and âˆ’m_bÂ·w_bÂ·Î»n, which
-    // cancel. Here there is no partner to cancel against, so weighting each node
-    // by its own inverse mass leaves Î£ m_iÂ·Î”p_i â‰  0 and injects a little net
-    // momentum every substep. Boundary nodes carry a quarter or an eighth of an
-    // interior node's mass, so that imbalance is systematic rather than noise.
-    //
-    // With one shared coefficient, Î£ m_iÂ·Î”p_i = sÂ·Î£ m_i(target_i âˆ’ p_i), and that
-    // sum is exactly zero by construction because the targets are built around
-    // the current centre of mass. A per-stage centroid trace confirms it: this
-    // stage now moves the centroid by 0.0000 mm over 180 frames.
+    // formulation, and the only version that provably cannot translate the
+    // piece. Shape matching is a GLOBAL node-to-target constraint, not a
+    // pairwise one: there is no partner to cancel against, so weighting each
+    // node by its own inverse mass leaves sum(m_i * dp_i) != 0 and injects a
+    // little net momentum every substep. Boundary nodes carry a quarter or an
+    // eighth of an interior node's mass, so that imbalance is systematic rather
+    // than noise. With one shared coefficient the sum is exactly zero by
+    // construction, because the targets are built around the piece's own centre
+    // of mass. A per-stage centroid trace confirms it: 0.0000 mm over 180
+    // frames.
     //
     // Worth stating plainly, because the comments here used to claim otherwise:
     // this was NOT the cause of the spring-to-origin bug. That was solveBounds
-    // returning stored energy from a wall the drag had pushed into. The change
-    // stands on its own merits.
-    const meanMass = this.totalMass / this.count
-    const s = 1 / (1 + alpha * meanMass)
+    // returning stored energy from a wall the drag had pushed into.
+    const meanMass = mass / n
+    const sBlend = 1 / (1 + alpha * meanMass)
 
     for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
       if (this.invMass[i]! <= 0) continue
       const i3 = i * 3
-      const qx = this.restLocal[i3]!
-      const qy = this.restLocal[i3 + 1]!
-      const qz = this.restLocal[i3 + 2]!
+      const qx = this.restLocal[i3]! - qcx
+      const qy = this.restLocal[i3 + 1]! - qcy
+      const qz = this.restLocal[i3 + 2]! - qcz
       const tx = cx + r[0]! * qx + r[1]! * qy + r[2]! * qz
       const ty = cy + r[3]! * qx + r[4]! * qy + r[5]! * qz
       const tz = cz + r[6]! * qx + r[7]! * qy + r[8]! * qz
 
-      this.pos[i3] = this.pos[i3]! + (tx - this.pos[i3]!) * s
-      this.pos[i3 + 1] = this.pos[i3 + 1]! + (ty - this.pos[i3 + 1]!) * s
-      this.pos[i3 + 2] = this.pos[i3 + 2]! + (tz - this.pos[i3 + 2]!) * s
+      const ddx = (tx - this.pos[i3]!) * sBlend
+      const ddy = (ty - this.pos[i3 + 1]!) * sBlend
+      const ddz = (tz - this.pos[i3 + 2]!) * sBlend
+      this.pos[i3] = this.pos[i3]! + ddx
+      this.pos[i3 + 1] = this.pos[i3 + 1]! + ddy
+      this.pos[i3 + 2] = this.pos[i3 + 2]! + ddz
+      // `prev` is deliberately NOT carried. This stage has to be dissipative:
+      // carrying it makes the correction velocity-free, and measured, a settled
+      // object then drifts 0.28 mm/s of its own accord against an M2 gate of
+      // 0.02 — the shape match is part of what holds a resting stick still.
+    }
+
+    // Let the GOAL follow the shape, for a material that does not recover.
+    // R^T (p - c) is the current shape in the goal's own frame, so blending the
+    // rest offsets toward it makes a held dent permanent without ever removing
+    // the attractor that keeps the lattice stable.
+    if (Number.isFinite(this.material.recovery90s)) return
+    const flow = 1 - Math.pow(0.1, h / GOAL_FLOW_90S)
+    for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
+      const i3 = i * 3
+      const px = this.pos[i3]! - cx
+      const py = this.pos[i3 + 1]! - cy
+      const pz = this.pos[i3 + 2]! - cz
+      // R is a rotation, so its inverse is its transpose.
+      const lx = r[0]! * px + r[3]! * py + r[6]! * pz + qcx
+      const ly = r[1]! * px + r[4]! * py + r[7]! * pz + qcy
+      const lz = r[2]! * px + r[5]! * py + r[8]! * pz + qcz
+      this.restLocal[i3] = this.restLocal[i3]! + (lx - this.restLocal[i3]!) * flow
+      this.restLocal[i3 + 1] = this.restLocal[i3 + 1]! + (ly - this.restLocal[i3 + 1]!) * flow
+      this.restLocal[i3 + 2] = this.restLocal[i3 + 2]! + (lz - this.restLocal[i3 + 2]!) * flow
     }
   }
 

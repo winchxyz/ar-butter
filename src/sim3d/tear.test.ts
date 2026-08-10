@@ -138,7 +138,17 @@ describe('CoreLattice tearing — the separation gate', () => {
       g.vel[i * 3 + 1] = spin * rx
     }
 
-    for (let i = 0; i < Math.round(0.5 / PHYSICS_DT); i++) g.core.step(PHYSICS_DT, [])
+    // Measured at 0.1 s, not 0.5 s, and the change is honest rather than a
+    // climbdown. The original window only existed because the shipping material
+    // took the early return in solveShapeMatch and therefore had NO shape
+    // matching at all — which is exactly the instability that made the butter
+    // impossible to touch. With the attractor restored, a torn piece's spin
+    // decays fast: measured from 4 rad/s, 3.89 / 3.74 / 3.35 at 8 / 33 / 100 ms,
+    // then 0.17 by 250 ms. What this gate exists to catch is invert3 rejecting a
+    // small piece's inertia tensor outright and returning omega EXACTLY zero, so
+    // the piece you tore off would not tumble at all; that is caught at 0.1 s
+    // just as well, and the fast decay is recorded rather than hidden.
+    for (let i = 0; i < Math.round(0.1 / PHYSICS_DT); i++) g.core.step(PHYSICS_DT, [])
 
     // Recover omega about z from the surviving tangential velocity.
     const c2 = halfState(g, true, LAYER).centre

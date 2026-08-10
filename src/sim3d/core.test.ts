@@ -402,8 +402,13 @@ describe('CoreLattice volume behaviour', () => {
     // meaningful once the body can turn.
     // Gravity off: this measures the volume constraint, and a body that is also
     // resting under its own weight confounds it with contact compression.
-    const foam = makeCore(BUTTER_SQUISHY) // conservation 0.05
-    const butter = makeCore(REAL_BUTTER) // conservation 1.00
+    // ONE material, varying only the knob under test. Comparing two different
+    // presets stopped discriminating once plastic materials gained shape
+    // matching — measured, BUTTER_SQUISHY and REAL_BUTTER came out at 0.001505
+    // and 0.001529, a 1.6% gap that is noise, because the attractor rather than
+    // the volume constraint was setting how much either one deformed.
+    const foam = makeCore({ ...REAL_BUTTER, volumeConservation: 0.05 })
+    const butter = makeCore({ ...REAL_BUTTER, volumeConservation: 1.0 })
     const foam0 = foam.volume
     const butter0 = butter.volume
     pressFace(foam, 0.003, 1.0)
