@@ -40,6 +40,13 @@ import { surfacePoint, type StickShape } from './stickGeometry'
 
 /** Trim in u; endTaper is flat enough here that coverage loss is negligible. */
 const U_PAD = 0.015
+const _n0 = new Vector3()
+const _n1 = new Vector3()
+/** Extra seeding density at a full arris, as a multiple of the flats. */
+const ARRIS_DENSITY = 2.2
+/** Normal turn rate, radians per unit v, treated as a full arris. */
+const ARRIS_TURN_FULL = 9
+
 const LLOYD_PASSES = 6
 /** Subdivisions per Voronoi cell edge when resampling onto the curved surface. */
 const SEGS_PER_EDGE = 2
@@ -139,12 +146,44 @@ export class Shell {
     for (let i = 0; i <= 32; i++) {
       maxArea = Math.max(maxArea, chart.areaElement(U_PAD + (i / 32) * (1 - 2 * U_PAD), 0.125))
     }
+    /**
+     * How much more densely to seed where the section turns sharply.
+     *
+     * Poured wax cracks into smaller facets over an arris than over a flat, and
+     * the generator did the opposite: area weighting plus Lloyd relaxation both
+     * push toward EQUAL cells, so a plate could straddle a whole corner. It
+     * shows up as the one measurement that fails when the section is sharpened
+     * toward the authored model's true shape — across 150 plates on a 4 mm
+     * coating the flats never move (min 1.23 mm, median 2.2-2.3 mm at every
+     * exponent tried) while the worst plate grows 6.14 -> 8.23 -> 9.17 mm at
+     * exponents 4, 4.5 and 5.55.
+     */
+    const density = (u: number, v: number): number => {
+      // Curvature stand-in: how far the surface normal swings across a small
+      // step in v. Free of any assumption about the section's formula, so it
+      // keeps working if the exponent changes — which is the entire point.
+      const d = 0.01
+      const a = surfaceNormal(u, v - d, shape, _n0)
+      const b = surfaceNormal(u, v + d, shape, _n1)
+      const turn = Math.acos(Math.max(-1, Math.min(1, a.dot(b)))) / (2 * d)
+      return 1 + ARRIS_DENSITY * Math.min(1, turn / ARRIS_TURN_FULL)
+    }
+
+    let maxWeight = 0
+    for (let i = 0; i <= 16; i++) {
+      for (let j = 0; j <= 32; j++) {
+        const u = U_PAD + (i / 16) * (1 - 2 * U_PAD)
+        const v = j / 32
+        maxWeight = Math.max(maxWeight, chart.areaElement(u, v) * density(u, v))
+      }
+    }
+
     const seeds: number[][] = []
     let guard = 0
     while (seeds.length < shardCount && guard++ < shardCount * 200) {
       const u = U_PAD + random() * (1 - 2 * U_PAD)
       const v = random()
-      if (random() * maxArea > chart.areaElement(u, v)) continue
+      if (random() * maxWeight > chart.areaElement(u, v) * density(u, v)) continue
       seeds.push([chart.aOfU(u), chart.sOfV(v)])
     }
 
@@ -158,16 +197,20 @@ export class Shell {
       }
       points = cells.map((poly, i) => {
         if (!poly || poly.length < 3) return points[i]!
+        // DENSITY-WEIGHTED centroid. Plain Lloyd drives every cell toward equal
+        // area, which is exactly what erases the extra seeds the arrises were
+        // given — the bias has to survive relaxation, not just precede it.
         let cx = 0
         let cy = 0
+        let w = 0
         for (const p of poly) {
-          cx += p[0]!
-          cy += p[1]!
+          const wi = density(chart.uOfA(p[0]!), chart.vOfS(p[1]!))
+          cx += p[0]! * wi
+          cy += p[1]! * wi
+          w += wi
         }
-        return [
-          Math.min(aHi, Math.max(aLo, cx / poly.length)),
-          cy / poly.length,
-        ]
+        if (w <= 0) return points[i]!
+        return [Math.min(aHi, Math.max(aLo, cx / w)), cy / w]
       })
     }
   }

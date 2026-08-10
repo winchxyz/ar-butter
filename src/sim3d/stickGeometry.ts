@@ -52,28 +52,25 @@ export const DEFAULT_STICK: StickShape = {
   // so the wax sits ON the butter rather than intersecting it.
   halfHeight: 0.0184,
   halfDepth: 0.0152,
-  // 4, and NOT because 4 is right. The authored model's real section was
-  // measured — 1446 vertices within 2 mm of mid-length, least-squares fitting
-  // |y/h|^n + |z/d|^n = 1 — and it comes out at n = 5.55. The half-extents below
-  // already came from that same model (17.91 and 14.65 mm plus 0.5 mm of wax
-  // clearance, which is exactly 18.4 and 15.2); the corner never did.
+  // MEASURED off the authored model, not chosen: 1446 of its vertices within
+  // 2 mm of mid-length, least-squares fitting |y/h|^n + |z/d|^n = 1. The
+  // half-extents below came from the same model (17.91 and 14.65 mm plus 0.5 mm
+  // of wax clearance is exactly 18.4 and 15.2); this is the last of its shape to
+  // arrive, and it is all a 19 MB 324k-triangle asset can usefully give a mesh
+  // that has to be CPU-skinned to a lattice every frame.
   //
-  // Taking it needs the plate layout to change first, and the reason is
-  // geometric rather than a bug. A tighter corner concentrates the same turn
-  // into a narrower arris, so a plate unlucky enough to straddle one wraps more
-  // curvature and its extent along its own normal grows. Measured across the
-  // 150 plates, extent in mm on a 4 mm coating:
+  // It was 4 for a long time, and could not simply be raised: a tighter corner
+  // concentrates the same turn into a narrower arris, so a plate straddling one
+  // wraps more curvature. Extent in mm across the 150 plates on a 4 mm coating,
+  // BEFORE the arris seeding in shell.ts:
   //
   //   exponent  min   median  p90   max
   //   4         1.23  2.32    3.80  6.14
   //   4.5       1.23  2.20    3.83  8.23
   //   5.55      1.23  ~2.2    ~3.8  9.17
   //
-  // The flats are untouched — min and median do not move at all — and only the
-  // worst plate grows, past the 8 mm cap shell.test.ts puts on it. So the fix is
-  // to seed more plates near the arrises so no single one spans a whole corner,
-  // not to change how plates are extruded.
-  cornerExponent: 4,
+  // The flats never moved; only the worst plate grew, past the 8 mm cap.
+  cornerExponent: 5.55,
   // A real stick of butter has flat ends. 7 rounds them off like a capsule,
   // which also makes shell shards near the ends span a lot of curvature — the
   // taper is still at 79% of full radius only 1.5% along the stick. 12 keeps the
