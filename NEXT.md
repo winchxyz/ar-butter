@@ -56,7 +56,29 @@ under load (0.451 ms before fatigue, so +9 %); 0.167 ms to skin 5,883 core verts
 
 ---
 
-## 1. The crack network still cannot produce a big piece
+## 1. Big pieces — the diagnosis was wrong, here is the measured one
+
+**Correction, and it invalidates a lot of what was written below.** A probe that
+reported the largest freed piece as "2 plates at every shell density" was holding
+a reference to the shell taken before `setCoating` rebuilt it, and reading a
+stale simulation. Measured properly on the shipping build: during a 15 s squeeze
+of a 90-plate shell, components of up to **29 plates** form, and multi-plate
+components exist in 3168 of the step-observations against 17241 single-plate
+ones.
+
+So the crack machinery CAN enclose a region — that was never the blocker. What
+stops those regions leaving as one piece has to be in the detach conditions in
+`updateComponents`: a single clinging plate anchors a whole component, and a
+component only goes once its widest boundary gap passes `GAP_TO_FALL`. Measure
+those two before touching anything else.
+
+Also measured, and still true: freeing a 6-plate piece means opening about 18
+boundary bonds while keeping 10 internal ones shut, and for 12 plates 21–30
+against 24–25 (150-plate shell, mean degree 5.92). And making TIP_RELIEF
+directional — full ahead of the crack, none to the flanks — is refuted: open
+bonds fell 147 → 62 and the largest piece 3 → 1.
+
+## 1z. The original notes, kept because parts still hold
 
 Fatigue now exists, so working a patch progresses — see "Just fixed". What is
 still wrong is the *shape* of what comes off.

@@ -34,14 +34,18 @@ import { DEFAULT_STICK, surfacePoint, trayYFor } from './sim3d/stickGeometry'
  * Plate counts, and hard wax's is set by what comes OFF rather than by what the
  * network looks like standing still.
  *
- * Swept against the largest piece a squeeze frees, at 150 / 90 / 60 / 40 plates:
- * the size in PLATES is stubbornly 2 at every one of them, while the area goes
- * 224 -> 404 -> 381 -> 518 mm2. So the crack machinery frees pairs regardless of
- * scale — that invariant is the real signature of what still needs fixing — but
- * how big a piece READS is set here, by how big a plate is.
+ * Swept against the area of the largest piece a squeeze frees, at 150 / 90 / 60
+ * / 40 plates: 224 -> 404 -> 381 -> 518 mm2. 90 nearly doubles a first break
+ * against 150, to 404 mm2 with a median plate of 135, without going so coarse
+ * that the crack network stops being a network.
  *
- * 90 nearly doubles the area of a first break, to 404 mm2 against a median plate
- * of 135, without going so coarse that the crack network stops being a network.
+ * A companion claim from that same sweep — that the piece size in PLATES was
+ * stubbornly 2 at every count — was WRONG, and the correction matters more than
+ * the number did. The probe held a reference to the shell taken BEFORE
+ * `setCoating` rebuilt it, so it was reading a stale simulation. Measured
+ * properly, components of up to 29 plates form during a squeeze. Whatever keeps
+ * them from coming off as one piece is in the detach conditions — cling, or the
+ * gap test — not in the crack machinery's ability to enclose a region.
  */
 const SHARD_COUNT: Record<string, number> = {
   hardwax: 90,
