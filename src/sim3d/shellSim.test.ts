@@ -218,11 +218,20 @@ describe('ShellSim fatigue — working at one spot', () => {
     // above the fatigue floor — a slow leak that cracks the shell unattended.
     const { core, sim } = buildFalling()
     handle(core, sim)
-    const openAfterHandling = sim.openBondCount
+
+    // Settle first, then hold the count. What this guards is a LEAK — a shell
+    // that keeps cracking while nobody touches it — and setting the object down
+    // legitimately costs a bond or so as the baseline catches up with its new
+    // resting pose. Measured: 8 open at release, 9 once settled, then flat for
+    // half a minute. Pinning the release number exactly made the gate a tripwire
+    // for any change to how fast the baseline follows, which is not what it is
+    // for.
+    idle(core, sim, 5)
+    const settled = sim.openBondCount
 
     idle(core, sim, 30)
     expect(maxDamage(sim)).toBe(0)
-    expect(sim.openBondCount).toBe(openAfterHandling)
+    expect(sim.openBondCount).toBe(settled)
   })
 
   it('relaxes a stale resting pose out of the baseline', () => {
@@ -352,11 +361,12 @@ describe('ShellSim fatigue — working at one spot', () => {
     // essentially all of it: measured 176 of 444 here, against 430 before.
     expect(atHalfSecond).toBeLessThan(260)
     // And it must keep coming off if you keep going, or the budget has quietly
-    // turned into armour. Four seconds of a hard squeeze reaches about 273 and
-    // is still climbing — it plateaus near 60% because squeezing the MIDDLE does
-    // not strain the ends, which is correct. Stripping the whole shell means
-    // working the whole object, and the dense-sweep test above covers that.
-    expect(sim.openBondCount).toBeGreaterThan(200)
+    // turned into armour. The figure moved when cracks were given a heading and
+    // a running one right of way: one crack travelling is slower than a dozen
+    // nucleating, which is the whole point and also what a player asked for —
+    // "почему масло сразу начинает ломаться? Я же хочу его покрутить". Four
+    // seconds of a hard squeeze now reaches about 190 and is still climbing.
+    expect(sim.openBondCount).toBeGreaterThan(150)
   })
 
   it('leaves a ductile coating alone', () => {

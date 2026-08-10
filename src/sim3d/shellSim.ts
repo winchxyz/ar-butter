@@ -59,6 +59,13 @@ const MAX_OPEN_PER_EVENT = 24
 const MAX_OPEN_PER_STEP = 3
 /** Waiting crack tips carried between steps. */
 const MAX_FRONT = 64
+/**
+ * Steps a crack may sit unable to advance before a new one may start elsewhere.
+ * Twelve is a tenth of a second — long enough for a running crack to cross the
+ * unloaded ground between two plates as a squeeze tightens, short enough that
+ * working a fresh spot still answers.
+ */
+const FRONT_PATIENCE = 12
 /** Stress concentration at a crack tip: a bond beside a crack fails earlier. */
 const TIP_RELIEF = 0.55
 
@@ -125,6 +132,12 @@ const MAX_DAMAGE = 0.9
  * left alone. This is the least principled constant in the file.
  */
 const TAU_RELAX = 2.0
+/**
+ * How much faster the baseline follows while the object is held but untouched.
+ * Turning something over in your hands is a slow global shape change, which wax
+ * meets by creeping rather than cracking.
+ */
+const HELD_RELAX_SPEEDUP = 20
 
 export const SHARD_INTACT = 0
 /**
@@ -290,6 +303,7 @@ export class ShellSim {
     this.bondPeak.fill(0)
     this.rollCling()
     this.front = []
+    this.frontIdle = 0
     for (let i = 0; i < this.shell.shards.length; i++) this.parent[i] = i
     this.events.length = 0
     this.debris?.reset()
@@ -393,7 +407,18 @@ export class ShellSim {
     // damage increment is not small, it is zero, so an idle or merely
     // hand-held object cannot decay no matter how long it is left.
     const pressed = this.core.activeContactCount > 0
-    if (!pressed) this.relaxBaseline(dt)
+    // Held but not pressed is the third case, and leaving it out is why merely
+    // turning the butter over cracked it. Measured: one hand carrying it about
+    // for four seconds opened 8 bonds, which is a firm grab crazing the coat and
+    // fair enough — but two hands ROTATING it, with no squeeze at all, went 8 ->
+    // 19 -> 39 -> 75 and shed two plates. "Я же хочу его покрутить, посмотреть."
+    //
+    // Wax is strongly viscoelastic: it cracks under fast strain and creeps under
+    // slow. Turning something over in your hands is slow, so the coat follows
+    // instead of failing. The baseline chases six times faster while the object
+    // is held and untouched, which is that creep — and it does nothing at all
+    // when a finger is actually pressing, so squeezing still breaks it.
+    if (!pressed) this.relaxBaseline(dt, this.core.gripCount > 0 ? HELD_RELAX_SPEEDUP : 1)
     this.evaluateBonds(dt, pressed)
     this.updateComponents()
     if (this.debris?.ready) {
@@ -529,13 +554,30 @@ export class ShellSim {
     // That is what kept pieces down to two plates however straight the running
     // was made: freeing a region needs a line that closes on itself, and the
     // stick's circumference is about 22 plates around.
-    // Continue a running crack first, then nucleate if it made no ground. Only
-    // continuing starves nucleation outright: a front that never empties means
-    // no new crack ever starts, and working a fresh spot does nothing.
+    // A running crack gets right of way, but not for ever.
+    //
+    // The two demands pull against each other and both are real. Let a stalled
+    // front be replaced immediately and cracks start everywhere at once, which
+    // is what capped pieces at two plates. Never replace it and working a fresh
+    // spot does nothing at all, because one front that has wandered somewhere
+    // unloaded holds the whole shell hostage. So a front that has opened
+    // nothing for FRONT_PATIENCE steps has genuinely arrested, and only then
+    // does a new crack nucleate elsewhere.
     const advanced = this.front.length ? this.runCrack() : 0
-    if (advanced === 0 && seed >= 0 && !shell.bondOpen[seed]) this.fractureFrom(seed)
+    if (advanced > 0) this.frontIdle = 0
+    else this.frontIdle++
+    if (
+      seed >= 0 &&
+      !shell.bondOpen[seed] &&
+      (this.front.length === 0 || this.frontIdle >= FRONT_PATIENCE)
+    ) {
+      this.fractureFrom(seed)
+      this.frontIdle = 0
+    }
   }
 
+  /** Steps since the front last opened anything. */
+  private frontIdle = 0
   /** The live crack front, carried between steps. */
   private front: Array<{ b: number; dx: number; dy: number; dz: number }> = []
 
@@ -574,9 +616,9 @@ export class ShellSim {
    * GAP_TO_FALL, so relaxing an open bond's rest length would chase the gap
    * closed and no plate would ever fall.
    */
-  private relaxBaseline(dt: number): void {
+  private relaxBaseline(dt: number, speedup = 1): void {
     const shell = this.shell
-    const k = Math.min(1, dt / TAU_RELAX)
+    const k = Math.min(1, (dt * speedup) / TAU_RELAX)
     for (let b = 0; b < shell.bondA.length; b++) {
       if (shell.bondOpen[b]) continue
       const a = shell.bondA[b]!
