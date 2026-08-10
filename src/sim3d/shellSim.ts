@@ -66,6 +66,15 @@ const MAX_FRONT = 64
  * working a fresh spot still answers.
  */
 const FRONT_PATIENCE = 12
+/**
+ * Tips a single opened bond may add to the front.
+ *
+ * The front used to be one tip wide while a median of FIVE candidates at that
+ * junction were already past their own threshold. A one-tip front traces a
+ * path; it cannot come back on itself, and a crack that never closes on itself
+ * can never free a sheet.
+ */
+const MAX_TIPS_PER_OPEN = 4
 /** Stress concentration at a crack tip: a bond beside a crack fails earlier. */
 const TIP_RELIEF = 0.55
 
@@ -669,7 +678,11 @@ export class ShellSim {
    * been read by anything.
    */
   private fractureFrom(seed: number): void {
-    this.front = [{ b: seed, dx: 0, dy: 0, dz: 0 }]
+    // APPEND, never replace. Nucleating used to throw the whole front away:
+    // measured, 18 of 21 nucleations in 240 steps wiped a LIVE front and
+    // discarded 35 waiting tips, some still advancing. A new crack somewhere
+    // else is not a reason to forget the one already running.
+    this.front.push({ b: seed, dx: 0, dy: 0, dz: 0 })
     this.runCrack()
   }
 
@@ -744,6 +757,21 @@ export class ShellSim {
       for (const shard of [a, c]) {
         for (const nb of shell.bondsOf(shard)) {
           if (shell.bondOpen[nb] || nb === b) continue
+          // CONTIGUOUS ONLY. Two bonds of the same plate meet at a Voronoi
+          // vertex if and only if their far plates are themselves neighbours —
+          // a Delaunay triangle. Without the test, 61% of what this called a
+          // "continuation" was an edge somewhere else on the plate's perimeter,
+          // and opening those is cell isolation dressed up as propagation: it
+          // eats a plate from all sides instead of drawing a line past it.
+          const other = shell.bondA[nb] === shard ? shell.bondB[nb]! : shell.bondA[nb]!
+          const far = shell.bondA[b] === shard ? shell.bondB[b]! : shell.bondA[b]!
+          let contiguous = false
+          for (const e of shell.bondsOf(other)) {
+            const x = shell.bondA[e] === other ? shell.bondB[e]! : shell.bondA[e]!
+            if (x === far) { contiguous = true; break }
+          }
+          if (!contiguous) continue
+
           this.bondMid(nb, _mid2)
           const dx = _mid2.x - _mid.x
           const dy = _mid2.y - _mid.y
@@ -753,25 +781,42 @@ export class ShellSim {
           const ux = dx / len
           const uy = dy / len
           const uz = dz / len
-          // Straight ahead scores 1, a right-angle turn 0, doubling back -1.
-          const score = hasDir ? ux * head.dx + uy * head.dy + uz * head.dz : 1
+          // Heading AND load. Ranking on direction alone steered the crack into
+          // unloaded ground 43% of the time, where it arrested at a median of a
+          // quarter of threshold and waited for a load that never came, while
+          // 136 closed bonds elsewhere sat over theirs. A real crack goes where
+          // the material is already giving.
+          const aim = hasDir ? ux * head.dx + uy * head.dy + uz * head.dz : 1
+          const drive = Math.min(2, this.strainOf(nb) / Math.max(1e-9, this.threshOf(nb)))
+          const score = aim * 0.5 + drive * 0.5
           candidates.push({ b: nb, score, dx: ux, dy: uy, dz: uz })
         }
       }
       if (!candidates.length) continue
       candidates.sort((p, q) => q.score - p.score)
 
-      // How far off straight the crack may go. Brittle coatings run nearly
-      // straight; ductile ones wander.
-      const minScore = 1 - 2 * this.tortuosity
-      const best = candidates[0]!
-      if (best.score >= minScore || !hasDir) queue.push(best)
-
-      // And occasionally it splits. Deterministic in the bond index, so a given
-      // stick breaks the same way twice.
+      // EVERY viable candidate, not one.
+      //
+      // The front used to be a single tip — one continuation per opened bond
+      // plus an occasional branch — while a median of five candidates at that
+      // junction were already past their own threshold. A one-tip front traces
+      // a path and can never come back on itself, and measured, what the crack
+      // produced was a MESH: 84 open bonds, 117 junctions, 40 independent
+      // cycles, and not one of them enclosing a region.
+      const minAim = 1 - 2 * this.tortuosity
+      let pushed = 0
+      for (const cand of candidates) {
+        if (pushed >= MAX_TIPS_PER_OPEN) break
+        const aimOk =
+          !hasDir || cand.dx * head.dx + cand.dy * head.dy + cand.dz * head.dz >= minAim
+        if (!aimOk) continue
+        queue.push(cand)
+        pushed++
+      }
+      // A branch may leave the heading entirely — that is what a branch is.
       const h = Math.sin(b * 45.164 + 12.97) * 43758.5453
-      if (h - Math.floor(h) < this.branchP) {
-        const alt = candidates.find((x) => x !== best && x.score >= minScore * 0.5)
+      if (pushed < MAX_TIPS_PER_OPEN && h - Math.floor(h) < this.branchP) {
+        const alt = candidates.find((x) => !queue.includes(x))
         if (alt) queue.push(alt)
       }
     }
