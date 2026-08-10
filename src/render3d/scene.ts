@@ -14,6 +14,7 @@ import {
   AmbientLight,
   Color,
   DirectionalLight,
+  DoubleSide,
   Group,
   Mesh,
   MeshBasicMaterial,
@@ -135,18 +136,29 @@ export class ButterScene {
     // bare butter. Satin, not glossy — the contrast against the coated shell is
     // most of what makes a break legible.
     const coreMaterial = new MeshPhysicalMaterial({
-      // MEASURED off the authored model's own base-colour map rather than
-      // picked: the mean of its brightest quarter, which is the lit butter
-      // rather than the shadowed gutters of its UV layout, is #efe287. The
-      // hand-chosen 0.93/0.76/0.33 was noticeably more orange, and a real
-      // session called the result "похоже на кошачий помёт" — over-saturated
-      // yellow under a dimmed room light goes brown, which is exactly the
-      // failure. Butter is pale and slightly green, not orange.
-      color: new Color().setHex(0xefe287, SRGBColorSpace),
+      // The model's map measures #efe287 across its brightest quarter, and
+      // using that directly was a mistake worth naming: it is a LIT sample, and
+      // a base colour is not. Multiplied by light and tone-mapped it came back
+      // desaturated — "цвет масла до сих пор какой-то серо-жёлтый, а не жёлтый
+      // как в оригинале". The base has to be more saturated than the appearance
+      // it is meant to produce, so this is the same hue carried to a chroma
+      // that survives the trip. Still not the orange 0.93/0.76/0.33 that
+      // preceded it, which under a dimmed room light went brown.
+      color: new Color().setHex(0xf7cf3f, SRGBColorSpace),
       roughness: 0.55,
       metalness: 0,
       sheen: 0.25,
       sheenColor: new Color(0xffe9bb),
+      // DOUBLE-SIDED, so a torn stick is not hollow.
+      //
+      // The core is a closed surface with no geometry across a tear — the
+      // triangles that used to span the gap are deliberately collapsed, because
+      // stretched across it they read as webbing holding the halves together.
+      // With front-face culling that leaves you looking straight through the
+      // cut into nothing: "когда масло порвалось, то внутри все прозрачно".
+      // Rendering the back faces puts the inside of the far wall there instead,
+      // which is what you actually see when you tear something open.
+      side: DoubleSide,
     })
     // Lower tessellation than the shell needs: the core is mostly hidden, and
     // its normals are recomputed on the CPU every frame as the lattice deforms.

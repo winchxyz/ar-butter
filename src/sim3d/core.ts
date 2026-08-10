@@ -346,7 +346,7 @@ const TIP_RELIEF_FLOOR = 0.2
  * design — 9 mm of a requested 20 mm lift — so a rate-limited target reads as
  * the same heavy mass rather than as a new sluggishness.
  */
-const GRIP_MAX_SPEED = 0.6
+const GRIP_MAX_SPEED = 0.18
 
 /** Trilinear binding of an arbitrary point to the lattice. */
 export interface LatticeBinding {
@@ -1924,7 +1924,15 @@ export class CoreLattice {
     // There were also per-node weights here, computed as 1/(d+eps), normalised,
     // stored, and then never read by the solver. Uniform is what actually ran
     // and it measured best, so the dead field is gone rather than wired up.
-    const picked = found.slice(0, 12)
+    // ONE PIECE ONLY, and this is what made a torn object unusable: the grip
+    // took the twelve nearest nodes without asking which piece they were in, so
+    // a hand closing anywhere near the tear bound material on BOTH sides. The
+    // two halves then fought over one target and the object behaved as if the
+    // controls were inverted — reported as "брал левый кусок, а двигался
+    // правый". A hand holds one thing.
+    const piece = this.nodeComponent[found[0]!.i]!
+    const samePiece = found.filter((f) => this.nodeComponent[f.i] === piece)
+    const picked = samePiece.slice(0, 12)
     const nodes = new Int32Array(picked.length)
     const offsets = new Float32Array(picked.length * 3)
     for (let k = 0; k < picked.length; k++) {
@@ -1986,7 +1994,22 @@ export class CoreLattice {
     g.rz = z
   }
 
-  /** Move each grip target toward its request at no more than GRIP_MAX_SPEED. */
+  /**
+   * Move each grip target toward its request at no more than GRIP_MAX_SPEED.
+   *
+   * 0.18 m/s, down from 0.6, and the slowness is the product rather than a
+   * safety margin. At 0.6 the object went wherever the hand went within a frame
+   * or two, which is responsive and completely wrong for this: "почему так всё
+   * резко? Надо медленно, медленно рвать, двигать тоже. Чтобы был АСМР кайф."
+   * The genre lives at 1-10 cm/s — the same band the audio's touchQuality
+   * rewards — and a rate limit an order of magnitude above that means the
+   * physics can never be in it however gently the player moves.
+   *
+   * It is a CEILING, not a speed: move slower than this and nothing is
+   * throttled at all. What it removes is the snap, and with it the tracker's
+   * jitter, which used to arrive as motion because the limit was too loose to
+   * absorb it.
+   */
   private advanceGrips(h: number): void {
     const maxStep = GRIP_MAX_SPEED * h
     for (const g of this.grips.values()) {

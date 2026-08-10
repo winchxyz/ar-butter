@@ -113,7 +113,16 @@ export class HandContactMapper {
         const tip = hand.fingertips[f]
         if (!tip) continue
         const p = this.onPlane(tip.x, tip.y, camera, target, aspect, _pa)
-        if (p) this.cursors.push({ point: p.clone(), state: 'off', squeeze: 0 })
+        if (!p) continue
+        // OVER the object or not, asked properly. These were hardcoded to
+        // 'off', so three of every five markers were grey whatever the player
+        // did — and against that, the two that did change state read as noise.
+        // "Индикаторы пальцев постоянно серые."
+        this.cursors.push({
+          point: p.clone(),
+          state: this.overObject(target, p, camera) ? 'over' : 'off',
+          squeeze: 0,
+        })
       }
       for (const [a, b] of CALIPER_PAIRS) {
         this.squeeze(hand, a, b, camera, target, aspect, contacts)
@@ -400,6 +409,19 @@ export class HandContactMapper {
         balanced: true,
       })
     }
+  }
+
+  /**
+   * Is this point on the object, as the player sees it?
+   *
+   * A ray straight down the view axis through the point: if it hits, the finger
+   * is over the butter on screen, which is the only sense of "over" a single
+   * camera can offer and the same one the caliper's chord test uses.
+   */
+  private overObject(target: Object3D, point: Vector3, camera: Camera): boolean {
+    camera.getWorldDirection(_n)
+    this.raycaster.set(_rayFrom.copy(point).addScaledVector(_n, -CAST_BACKOFF), _n)
+    return this.raycaster.intersectObject(target, false).length > 0
   }
 
   /** The steadiest point on an open hand: midway wrist to middle knuckle. */

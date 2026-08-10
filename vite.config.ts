@@ -76,6 +76,8 @@ export default defineConfig({
      * entirely, which is a different lesson about the same habit.
      */
     include: ['src/**/*.test.ts'],
+    // Agents scribble under src/ too, not only in top-level lab directories.
+    exclude: ['**/node_modules/**', '**/__*/**', '**/__*.test.ts'],
   },
 
   build: {
