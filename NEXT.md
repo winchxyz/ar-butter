@@ -215,14 +215,16 @@ the report suggested:
 
 What is still true and still costs the player:
 
-- **Lifting still crazes the coating badly.** A grip asked for 50 mm reaches
-  32.9 mm floating (was 17.2 before the attractor was restored) and opens 233 of
-  444 bonds on the way; under gravity, 24.0 mm and 301 bonds. Before diagnosing
-  this as a grip problem, note what it is NOT: it was not force-limited — 17.2 mm
-  was IDENTICAL at grip forces of 14, 40 and 120 — and raising the yield stress
-  20x or binding 60 nodes instead of 12 moved it a few millimetres and shredded
-  the shell anyway. It is the material being drawn into a strand rather than
-  lifted.
+- **Lifting is fixed too, and it was never the material.** Traced frame by
+  frame, the object tracked a 50 mm lift PERFECTLY to 30 mm with zero bonds
+  open, then stopped dead — 31.5 mm is exactly `boundYTop` (50 mm) minus the
+  stick's half-height (18.5 mm). It had reached the ceiling of the playfield and
+  the hand kept pulling for 20 mm it could never have, grinding the held nodes
+  into an invisible wall. Grips now freeze their reach at commit, from the whole
+  BODY's extent, and `advanceGrips` clamps the request. Lift: 31.6 mm reached,
+  1 bond of 444. Everything previously blamed on the material — that it was not
+  force-limited (17.2 mm identical at forces 14, 40 and 120), that 20x the yield
+  stress or 60 grip nodes barely helped — was the wall all along.
 - **What "a press destroys everything" actually was, for the record.**
   `solveShapeMatch` bailed out for every plastic material, which deleted the
   lattice's only global restoring force and left the constraint set linearly
