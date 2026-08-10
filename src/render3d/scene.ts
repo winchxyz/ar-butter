@@ -135,11 +135,14 @@ export class ButterScene {
     // bare butter. Satin, not glossy — the contrast against the coated shell is
     // most of what makes a break legible.
     const coreMaterial = new MeshPhysicalMaterial({
-      // A proper saturated butter yellow. The pale cream this started as was
-      // chosen under a dark key and simply blows out to white under a bright
-      // one, which loses the entire shell-versus-core contrast that makes a
-      // break legible.
-      color: new Color().setRGB(0.93, 0.76, 0.33, SRGBColorSpace),
+      // MEASURED off the authored model's own base-colour map rather than
+      // picked: the mean of its brightest quarter, which is the lit butter
+      // rather than the shadowed gutters of its UV layout, is #efe287. The
+      // hand-chosen 0.93/0.76/0.33 was noticeably more orange, and a real
+      // session called the result "похоже на кошачий помёт" — over-saturated
+      // yellow under a dimmed room light goes brown, which is exactly the
+      // failure. Butter is pale and slightly green, not orange.
+      color: new Color().setHex(0xefe287, SRGBColorSpace),
       roughness: 0.55,
       metalness: 0,
       sheen: 0.25,

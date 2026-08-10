@@ -50,6 +50,14 @@ be. The lens does set SIZE, and that part IS an assumption rather than a
 measurement: hands about half a metre out, in a 60-degree view, giving a 577 mm
 frame in which a stick covers a fifth of the width.
 
+**Close your hand into a fist to hold it.** That is the whole grab — a fist
+changes every landmark at once, so it survives the jitter a two-fingertip pinch
+does not, and it is what a hand does when it takes hold of something. A fist in
+each hand gives you both ends: pull them apart to tear it, turn them to twist
+it. A pinch still works if you prefer one.
+
+If it drifts out of reach, hold an open palm up again and it comes back.
+
 To squeeze it, open two fingers **around** the stick and close them — a caliper
 has to be opened around a thing before it can close on it, which is also what
 stops a hand resting anywhere near the butter from crushing it. The on-object

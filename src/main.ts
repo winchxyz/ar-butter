@@ -238,35 +238,56 @@ const MAX_DEPTH = 0.006
 const HAND_GRIP_BASE = 20
 const handGrips = new Map<number, boolean>()
 
+/**
+ * A closed hand, from the same scale-free ratio the summon uses.
+ *
+ * The player's own proposal, and a better one than the pinch that was here:
+ * "хватаешь всеми пальцами и сжимаешь кулаки, а потом поворачиваешь". A fist is
+ * also far more robust to the tracking they actually have — a pinch depends on
+ * two fingertips being located precisely, and the report was that fingers jitter
+ * and drop out, while a whole hand closing changes every landmark at once.
+ *
+ * Open palm measures about 1.6, a relaxed hand about 1.25, a fist about 0.9.
+ */
+const FIST_OPENNESS = 1.05
+
 function updateHandGrab(frame: InputFrame): void {
   for (const hand of frame.hands) {
     const id = HAND_GRIP_BASE + hand.index
     const held = handGrips.get(id) === true
+    const fist = handOpenness(hand.world) < FIST_OPENNESS
+    const wants = hand.grabbing || fist
 
-    if (hand.grabbing && !held) {
-      // Grab at the pinch POINT — midway between thumb and index — which is
-      // where a player's attention is and where they expect the object to be
-      // seized. Raycast it onto the body the same way a fingertip press does.
+    if (wants && !held) {
+      // A fist seizes at the PALM; a pinch at the point between finger and
+      // thumb, which is where the player's attention is either way.
       const thumb = hand.fingertips[0]
       const index = hand.fingertips[1]
       if (!thumb || !index) continue
-      _pinchNdc.set(
-        ((thumb.x + index.x) / 2 / Math.max(scene.aspect, 0.001)),
-        (thumb.y + index.y) / 2,
-      )
+      const px = fist
+        ? (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
+        : (thumb.x + index.x) / 2
+      const py = fist
+        ? (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
+        : (thumb.y + index.y) / 2
+      _pinchNdc.set(px / Math.max(scene.aspect, 0.001), py)
       raycaster.setFromCamera(_pinchNdc, scene.camera)
       const hit = raycaster.intersectObject(scene.pickProxy, false)[0]
       if (!hit) continue
       const local = scene.turntable.worldToLocal(hit.point.clone())
       handPlaneZ.set(id, hit.point.z)
       // Bigger radius and more authority than a fingertip press: this is a whole
-      // hand closing on it, not one finger.
-      if (core.addGrip(id, local.x, local.y, local.z, 0.03, 14)) handGrips.set(id, true)
+      // hand closing on it, not one finger. A fist takes more still, because it
+      // is more of the hand and the player means it.
+      const radius = fist ? 0.042 : 0.03
+      if (core.addGrip(id, local.x, local.y, local.z, radius, fist ? 20 : 14)) {
+        handGrips.set(id, true)
+      }
       continue
     }
 
     if (held) {
-      if (!hand.grabbing || hand.confidence <= 0) {
+      if (!wants || hand.confidence <= 0) {
         core.releaseGrip(id)
         handGrips.set(id, false)
         continue
@@ -274,9 +295,17 @@ function updateHandGrab(frame: InputFrame): void {
       const thumb = hand.fingertips[0]
       const index = hand.fingertips[1]
       if (!thumb || !index) continue
+      // Follow whichever point took hold, or the object jumps between the palm
+      // and the pinch point the moment a fist relaxes into a pinch.
+      const fx = fist
+        ? (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
+        : (thumb.x + index.x) / 2
+      const fy = fist
+        ? (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
+        : (thumb.y + index.y) / 2
       _pinchNdc.set(
-        ((thumb.x + index.x) / 2 / Math.max(scene.aspect, 0.001)),
-        (thumb.y + index.y) / 2,
+        fx / Math.max(scene.aspect, 0.001),
+        fy,
       )
       raycaster.setFromCamera(_pinchNdc, scene.camera)
       _plane.set(_planeNormal, -(handPlaneZ.get(id) ?? 0))
@@ -366,6 +395,7 @@ function updateSummon(frame: InputFrame): void {
     openFor = 0
     return
   }
+  void hand
   openFor += PHYSICS_DT * 1000
   if (openFor < SUMMON_DWELL_MS) return
 
@@ -500,6 +530,45 @@ function sampleRoomLight(now: number): void {
   )
 }
 
+/**
+ * How far the object may drift before an open palm summons it back, metres.
+ * Comfortably outside the frame's 414 mm width, so this only ever fires on a
+ * piece that has genuinely gone.
+ */
+const RECALL_DISTANCE = 0.16
+
+function recallCheck(now: number): boolean {
+  if (!augmented || !spawned || !lastFrame) return false
+  const c = core.centroid(_recallCentre)
+  const away = Math.hypot(c.x, c.y, c.z) > RECALL_DISTANCE
+  if (!away) {
+    recallFor = 0
+    return false
+  }
+  const open = lastFrame.hands.some(
+    (h) => h.confidence > 0.5 && handOpenness(h.world) > SUMMON_OPENNESS,
+  )
+  if (!open) {
+    recallFor = 0
+    return false
+  }
+  recallFor += PHYSICS_DT * 1000
+  cameraHint.textContent = `bringing it back… ${'▮'.repeat(
+    Math.round((recallFor / SUMMON_DWELL_MS) * 8),
+  )}`
+  if (recallFor < SUMMON_DWELL_MS) return true
+  recallFor = 0
+  core.moveTo(0, 0, 0)
+  core.stop()
+  sim.rebaseline()
+  handMapper.reset()
+  void now
+  return true
+}
+
+const _recallCentre = new Vector3()
+let recallFor = 0
+
 function setSceneVisible(on: boolean): void {
   scene.core.visible = on
   scene.shell.batch.visible = on
@@ -531,6 +600,13 @@ function currentContacts(): SphereContact[] {
       }
       return []
     }
+    // RECALL. The same open palm brings it back, because a floating object that
+    // has been shoved out of reach is otherwise gone for good: there is no
+    // gravity to return it and nothing to catch it. Reported from a real
+    // session — "если масло улетает слишком близко, то нельзя его вернуть".
+    // Only when it is actually away, so an open hand near the butter does not
+    // yank it about while the player is working.
+    if (recallCheck(performance.now())) return []
     // MUST be kept in sync with the viewport. The input model multiplies
     // landmark x by this to reach stage space, and the mapper divides by it
     // again to get back to NDC; if it is left at its default of 1 while the

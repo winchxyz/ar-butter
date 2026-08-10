@@ -1168,6 +1168,12 @@ export class CoreLattice {
     c.boundYTop = boundYTop
   }
 
+  /** Bring the body to a dead stop where it is. */
+  stop(): void {
+    this.vel.fill(0)
+    this.prev.set(this.pos)
+  }
+
   /**
    * Put the whole body somewhere else, instantly and without deforming it.
    *
