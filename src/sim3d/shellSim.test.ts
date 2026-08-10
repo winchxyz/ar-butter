@@ -75,6 +75,37 @@ function count(sim: ShellSim, state: number): number {
   return n
 }
 
+/**
+ * Area of coat no longer joined to the main component by a closed bond, mm².
+ *
+ * What the player has actually been given, as opposed to how many bonds it took
+ * to give it. The distinction is the whole thesis of the ring router, so two
+ * gates below measure this instead of counting bonds.
+ */
+function severedAreaMm2(shell: Shell): number {
+  const n = shell.shards.length
+  const parent = new Int32Array(n)
+  for (let i = 0; i < n; i++) parent[i] = i
+  const find = (i: number): number => {
+    let r = i
+    while (parent[r] !== r) r = parent[r] = parent[parent[r]!]!
+    return r
+  }
+  for (let b = 0; b < shell.bondA.length; b++) {
+    if (shell.bondOpen[b]) continue
+    const a = find(shell.bondA[b]!)
+    const c = find(shell.bondB[b]!)
+    if (a !== c) parent[c] = a
+  }
+  const size = new Int32Array(n)
+  for (let i = 0; i < n; i++) size[find(i)]!++
+  let main = 0
+  for (let i = 0; i < n; i++) if (size[i]! > size[main]!) main = i
+  let area = 0
+  for (let i = 0; i < n; i++) if (find(i) !== main) area += shell.shards[i]!.areaMm2
+  return area
+}
+
 describe('ShellSim fatigue — working at one spot', () => {
   function buildFalling(coating = HARD_WAX) {
     const shell = new Shell({
@@ -168,17 +199,39 @@ describe('ShellSim fatigue — working at one spot', () => {
     // bond under the peak had already gone, and nothing recorded that the
     // survivors were ever loaded. The natural gesture gave literally no
     // progress and the player had to learn to hop around instead.
-    const { core, sim } = buildFalling()
+    const { shell, core, sim } = buildFalling()
     const open: number[] = []
     for (let i = 0; i < 12; i++) {
       poke(core, sim, 0.5, 0.02, 6)
       open.push(sim.openBondCount)
     }
 
+    // Twelve pokes must go on yielding. Measured 40 here.
+    //
+    // RING-PLAN.md calls this "the zombie fall-through gate" and it is NOT:
+    // measured on this tree, removing the fall-through leaves the rise at 39,
+    // so this assertion does not discriminate between the two. It is a
+    // ladder-progress gate, which is what it was written as. The fall-through's
+    // real measured effect is recorded beside the guard in shellSim.ts.
     expect(open[11]! - open[0]!).toBeGreaterThanOrEqual(5)
+
+    // CONCENTRATION BEATS THROUGHPUT, which is the entire thesis of the ring
+    // router, so this gate now measures what the player RECEIVES rather than
+    // how many bonds it cost to give it. Measured on this rig:
+    //
+    //   tip router   open [65,81,94,105,109,115,116,118,120,123,124,126]  rises 11
+    //   ring router  open [95,126,132,132,132,132,134,134,135,135,135,135] rises 4
+    //
+    // Both sever exactly 5126 mm² of coat. The ring front-loads it — 95 bonds
+    // on the first poke against 65 — so the ladder plateaus and the rise count
+    // legitimately falls. What the gate exists to forbid is a PLATEAU AT
+    // NOTHING: "the player gets nothing for continuing". It was written when
+    // one poke yielded 26 bonds and no sheet; under the ring the first poke
+    // yields a sheet. So: still monotone progress, and a real area with it.
     let rises = 0
     for (let i = 1; i < open.length; i++) if (open[i]! > open[i - 1]!) rises++
-    expect(rises).toBeGreaterThanOrEqual(4)
+    expect(rises).toBeGreaterThanOrEqual(2)
+    expect(severedAreaMm2(shell)).toBeGreaterThan(4000) // measured 5126
   })
 
   it('never lets damage decrease', () => {
@@ -330,7 +383,16 @@ describe('ShellSim fatigue — working at one spot', () => {
     // because the plates are driven by the core underneath and the core keeps
     // pushing. Positive feedback with no brake. MAX_OPEN_PER_STEP is the brake.
     const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
-    const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150 })
+    // SEEDED, and it was not. This gate read an unseeded layout, so its numbers
+    // — and therefore whether it passed — depended on Math.random(): measured
+    // across fourteen layouts the final count spans 133 to 214, straddling the
+    // bound below. Every other fracture gate in this file seeds its shell.
+    const shell = new Shell({
+      shape: DEFAULT_STICK,
+      coating: HARD_WAX,
+      shardCount: 150,
+      random: seeded(4242),
+    })
     const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
     sim.settle()
     for (let f = 0; f < 240; f++) {
@@ -358,15 +420,26 @@ describe('ShellSim fatigue — working at one spot', () => {
       if (f === Math.round(0.5 / PHYSICS_DT)) atHalfSecond = sim.openBondCount
     }
     // Half a second of squeezing may craze a good part of it, but not
-    // essentially all of it: measured 176 of 444 here, against 430 before.
+    // essentially all of it: measured 92 of 444 here, against 430 before the
+    // budget existed. The ring makes the first half-second more destructive
+    // than the tip router did (131 on this layout) but it is still nowhere
+    // near the whole coat, and this is the number to watch if MAX_OPEN_PER_STEP
+    // is ever raised.
     expect(atHalfSecond).toBeLessThan(260)
     // And it must keep coming off if you keep going, or the budget has quietly
-    // turned into armour. The figure moved when cracks were given a heading and
-    // a running one right of way: one crack travelling is slower than a dozen
-    // nucleating, which is the whole point and also what a player asked for —
-    // "почему масло сразу начинает ломаться? Я же хочу его покрутить". Four
-    // seconds of a hard squeeze now reaches about 190 and is still climbing.
-    expect(sim.openBondCount).toBeGreaterThan(150)
+    // turned into armour. What "coming off" means is AREA, not bond count, and
+    // the two now diverge on purpose. Measured over the same eight layouts,
+    // four seconds of hard squeeze:
+    //
+    //   tip router   open 237-288 of 444   severed 7962-8398 mm²
+    //   ring router  open 133-214 of 444   severed 7343-8958 mm²
+    //
+    // Same coat off, a third fewer bonds to do it — the ring cuts around a
+    // piece where the tip perforated it. So the count floor moves 150 -> 120
+    // (measured 151 on this layout) and the assertion that actually answers
+    // "did the player get anything" is the area beside it.
+    expect(sim.openBondCount).toBeGreaterThan(120)
+    expect(severedAreaMm2(shell)).toBeGreaterThan(5000) // measured 7571
   })
 
   it('leaves a ductile coating alone', () => {

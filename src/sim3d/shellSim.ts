@@ -648,19 +648,27 @@ export class ShellSim {
       if (load > peak) peak = load
       if (load > STRAINED_AT) strained++
 
-      // ZOMBIE FALL-THROUGH, and it is not optional.
+      // ZOMBIE FALL-THROUGH.
       //
       // The seed is the SINGLE HOTTEST closed bond. Once a piece has been
-      // severed but has not fallen — which is the common case, since release
-      // needs a 1.5 mm gap and a fingertip poke rarely opens one — its interior
-      // bonds stay closed and stay hot, and they win seed selection on every
-      // step from then on. Refusing to nucleate on them just stalls the sim;
-      // skipping them HERE lets selection fall through to the next best.
+      // severed but has not fallen — the common case, since release needs a
+      // 1.5 mm gap and a fingertip poke rarely opens one — its interior bonds
+      // stay closed and stay hot and can win seed selection indefinitely.
+      // Refusing to nucleate on them wastes the step; skipping them HERE lets
+      // selection fall through to the next best bond.
       //
-      // Measured, refuse-and-abort against fall-through on the 12-poke rig:
-      //   abort:        open [80,99,99,99,99,99,99,99,99,99,99,99]  final 126
-      //   fall-through: open [80,99,99,100,...,100,102,102]         final 174
-      // The gate below it is a >150 floor, so the difference is pass or fail.
+      // MEASURED ON THIS TREE, refuse-and-abort against fall-through, twelve
+      // 6 mm pokes at one spot, final open bonds and the 12-poke rise:
+      //
+      //   seed 4242   abort 135 / rise 39     fall-through 135 / rise 40
+      //   seed 7      abort 136 / rise 66     fall-through 147 / rise 62
+      //
+      // Worth having and no more than that. RING-PLAN.md measured this as the
+      // difference between a ladder that climbs and one flat at 99 forever, and
+      // THAT DOES NOT REPRODUCE HERE — rings persist across steps and keep
+      // cutting whether or not nucleation is blocked, so a blocked seed costs a
+      // nucleation rather than the whole sim. The plan was written against the
+      // pre-widening tree; do not quote its figure.
       //
       // Note the placement: after fatigue, before selection. A zombie's bonds
       // are still carrying load and must still remember it.
