@@ -436,6 +436,81 @@ describe('tear caps — a torn piece is a solid, not a tube', () => {
     console.log(`rim through the tear\n${lines.join('\n')}`)
   })
 
+  it('MEASURE: what sharing the rim would do to the normals', () => {
+    // Why the lid is its own mesh rather than extra triangles in the core's
+    // index buffer. `computeVertexNormals` averages every triangle touching a
+    // vertex, so a lid built on the core's own rim vertices would have the
+    // break's normal averaged into the wall's, rounding off the one edge in the
+    // object that must stay sharp. This is that effect as an angle, and it is
+    // the number quoted in `tearCap.ts`.
+    const t = tornBody()
+    const { rest, index } = stickMesh()
+    const topo = buildCapTopology(index, rest)
+
+    const wall = new Uint32Array(topo.index.length)
+    const wallCount = splitWallIndex(topo, t.comp, wall)
+    const fan = new Uint32Array(topo.index.length)
+    const fanCount = capRimFanIndex(topo, t.comp, fan)
+    expect(fanCount).toBeGreaterThan(0)
+
+    // Area-weighted vertex normals, exactly as three computes them.
+    const accumulate = (idx: Uint32Array, count: number, into: Float32Array) => {
+      for (let i = 0; i + 2 < count; i += 3) {
+        const a = idx[i]!
+        const b = idx[i + 1]!
+        const c = idx[i + 2]!
+        if (a === b || b === c || c === a) continue
+        const abx = t.positions[b * 3]! - t.positions[a * 3]!
+        const aby = t.positions[b * 3 + 1]! - t.positions[a * 3 + 1]!
+        const abz = t.positions[b * 3 + 2]! - t.positions[a * 3 + 2]!
+        const acx = t.positions[c * 3]! - t.positions[a * 3]!
+        const acy = t.positions[c * 3 + 1]! - t.positions[a * 3 + 1]!
+        const acz = t.positions[c * 3 + 2]! - t.positions[a * 3 + 2]!
+        const nx = aby * acz - abz * acy
+        const ny = abz * acx - abx * acz
+        const nz = abx * acy - aby * acx
+        for (const v of [a, b, c]) {
+          into[v * 3] += nx
+          into[v * 3 + 1] += ny
+          into[v * 3 + 2] += nz
+        }
+      }
+    }
+
+    const wallOnly = new Float32Array(t.coreVertexCount * 3)
+    accumulate(wall, wallCount, wallOnly)
+    const shared = Float32Array.from(wallOnly)
+    accumulate(fan, fanCount, shared)
+
+    // Only the rim moves: those are the vertices the lid would touch.
+    const rim = new Set<number>()
+    for (let i = 0; i < fanCount; i++) rim.add(fan[i]!)
+    let worst = 0
+    let sum = 0
+    let n = 0
+    for (const v of rim) {
+      const al = Math.hypot(wallOnly[v * 3]!, wallOnly[v * 3 + 1]!, wallOnly[v * 3 + 2]!)
+      const bl = Math.hypot(shared[v * 3]!, shared[v * 3 + 1]!, shared[v * 3 + 2]!)
+      if (al === 0 || bl === 0) continue
+      const dot =
+        (wallOnly[v * 3]! * shared[v * 3]! +
+          wallOnly[v * 3 + 1]! * shared[v * 3 + 1]! +
+          wallOnly[v * 3 + 2]! * shared[v * 3 + 2]!) /
+        (al * bl)
+      const deg = (Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI
+      if (deg > worst) worst = deg
+      sum += deg
+      n++
+    }
+    console.log(
+      `shared-rim normals: ${n} rim vertices turn ${(sum / n).toFixed(1)} deg mean, ` +
+        `${worst.toFixed(1)} deg worst, if the lid shares the core's vertices`,
+    )
+    // Not a gate on a number, a gate on the reason the lid is a separate mesh:
+    // sharing the rim visibly moves the shading on the break edge.
+    expect(sum / n).toBeGreaterThan(5)
+  })
+
   it('closes every piece: no edge is left with one triangle', () => {
     // THE gate. An open mesh is the bug, stated as a number: each edge of a
     // solid belongs to exactly two triangles. Measured before the lid, on the
