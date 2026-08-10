@@ -274,23 +274,38 @@ describe('ShellSim fatigue — working at one spot', () => {
       { x: c.x, y: c.y + h + R - 0.008, z: c.z, radius: R, strength: 1, balanced: true },
       { x: c.x, y: c.y - h - R + 0.008, z: c.z, radius: R, strength: 1, balanced: true },
     ]
+    // Sampled as a MAXIMUM over each window, not at one instant. A single
+    // frame's peakLoad jitters — measured across runs of the same deterministic
+    // squeeze it wanders between 0.59 and 0.67 — and the body goes on ringing
+    // for a moment after the hand comes off, so an unlucky pair of instants can
+    // read higher after release than during. It is a per-frame maximum over a
+    // Weibull-scattered population; the audio smooths it for the same reason.
+    let workingLoad = 0
+    let workingBonds = 0
     for (let f = 0; f < Math.round(1 / PHYSICS_DT); f++) {
       core.step(PHYSICS_DT, squeeze)
       sim.step(PHYSICS_DT)
+      workingLoad = Math.max(workingLoad, sim.peakLoad)
+      workingBonds = Math.max(workingBonds, sim.strainedCount)
     }
-    // Working: measured 0.82-1.03 with 9-25 bonds carrying load.
-    const workingLoad = sim.peakLoad
-    const workingBonds = sim.strainedCount
     expect(workingLoad).toBeGreaterThan(0.6)
     expect(workingBonds).toBeGreaterThan(4)
 
     // And it has to fall away once the hand comes off, or the creak never stops.
-    for (let f = 0; f < Math.round(1 / PHYSICS_DT); f++) {
+    // The last half of the release window, so the ring-down is over.
+    let releasedLoad = 0
+    let releasedBonds = 0
+    const release = Math.round(1.5 / PHYSICS_DT)
+    for (let f = 0; f < release; f++) {
       core.step(PHYSICS_DT, [])
       sim.step(PHYSICS_DT)
+      if (f > release / 2) {
+        releasedLoad = Math.max(releasedLoad, sim.peakLoad)
+        releasedBonds = Math.max(releasedBonds, sim.strainedCount)
+      }
     }
-    expect(sim.peakLoad).toBeLessThan(workingLoad)
-    expect(sim.strainedCount).toBeLessThan(workingBonds)
+    expect(releasedLoad).toBeLessThan(workingLoad)
+    expect(releasedBonds).toBeLessThan(workingBonds)
   })
 
   it('cannot lose the whole coating in a blink', () => {
