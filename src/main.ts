@@ -410,6 +410,9 @@ function setAugmented(on: boolean): void {
   }
   if (on) core.setBounds(-Infinity, 0.32, 0.32)
   else core.setBounds(trayYFor(shape), 0.14, 0.05)
+  // Hanging in the air, not coasting through it. Nothing in the player's room
+  // stops a released piece except this.
+  core.rigidDrag = on ? 6 : 1.6
   // Cracked wax has nowhere to land in a room that is not a studio: it falls
   // away out of the bottom of the picture, which is what it would really do.
   debris.setGrounded(!on, on ? 0.4 : undefined, on ? 0.35 : undefined)

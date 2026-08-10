@@ -549,7 +549,13 @@ export class ButterScene {
    * a 16-degree macro at 0.33 m, which frames 165 mm, and against a hand at
    * arm's length that would make a stick of butter look about a metre long.
    *
-   * Alignment needs no calibration and gets none. Hand landmarks arrive in
+   * The lens was 60 degrees and the butter read as too small next to a real hand
+ * — measured against a webcam at a normal sitting distance, hands filled the
+ * frame while the stick covered a fifth of its width. 45 degrees frames 414 mm
+ * instead of 577, so the stick covers 28 per cent. This is the size knob and
+ * the only one: position needs no calibration and must not be touched for it.
+ *
+ * Alignment needs no calibration and gets none. Hand landmarks arrive in
    * normalised image coordinates, the video fills the viewport, and contacts are
    * already placed by raycasting the object's plane through those same
    * coordinates — so a fingertip and the butter under it land on the same pixel
@@ -612,7 +618,12 @@ export class ButterScene {
 
   matchRoomLight(r: number, g: number, b: number, luma: number, dx: number, dy: number): void {
     if (!this.augmented) return
-    const gain = Math.max(0.4, Math.min(1.6, luma / ROOM_REFERENCE_LUMA))
+    // Lifted above the room rather than matched to it. An object rendered at
+    // the scene's own mean sits INSIDE a bright frame and reads as a dark patch,
+    // which is what came back from a real room: "масло какое-то тёмное". Real
+    // objects near a camera are lit more strongly than the wall behind them, so
+    // this is not a cheat.
+    const gain = Math.max(0.6, Math.min(2.0, (luma / ROOM_REFERENCE_LUMA) * ROOM_LIFT))
     this.key.intensity = this.baseKey * gain
     this.above.intensity = this.baseAbove * gain
     this.scene.environmentIntensity = this.baseEnv * gain
@@ -758,12 +769,14 @@ export class ButterScene {
 
 /** Mean frame brightness taken as "normally exposed", 0-1. */
 const ROOM_REFERENCE_LUMA = 0.45
+/** How much brighter than its room the object is lit. */
+const ROOM_LIFT = 1.35
 /** How far the estimated bearing may swing the key light, metres. */
 const KEY_SWING = 0.55
 
 /** Where the player's hands are assumed to be, metres from the lens. */
 const AR_DISTANCE = 0.5
 /** Assumed webcam horizontal field of view, radians. */
-const AR_HORIZONTAL_FOV = (60 * Math.PI) / 180
+const AR_HORIZONTAL_FOV = (45 * Math.PI) / 180
 
 const _v = new Vector3()

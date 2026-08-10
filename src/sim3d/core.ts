@@ -475,6 +475,11 @@ export class CoreLattice {
   motion = 0
 
   private _activeContacts = 0
+  /**
+   * How fast free motion bleeds off, per second. Raised in a room with nothing
+   * to rest on, so a piece stops where the hand left it.
+   */
+  rigidDrag = 1.6
   /** Which substep of the current step solveContacts is on. */
   private contactPass = 0
 
@@ -1415,7 +1420,14 @@ export class CoreLattice {
     // damping, so a throw still carries, but without it a released object coasts
     // forever in a milestone that has no gravity and no ground friction to stop
     // it. Measured: a 45 mm drag ended 289 mm away five seconds later.
-    const rigidDamp = Math.exp(-1.6 * h)
+    // Rigid drag. In a studio the object sits on a tray and friction stops it;
+    // in the player's own room there is no tray and no gravity, so whatever
+    // velocity a pull leaves behind is carried until this alone kills it. At
+    // 1.6/s a released piece coasts for the better part of a second, which
+    // reads as the butter falling away rather than hanging where you left it —
+    // reported from a real session as "масло не зависает в воздухе а падает
+    // после того, как я его растянул".
+    const rigidDamp = Math.exp(-this.rigidDrag * h)
     for (let p = 0; p < this.compCount; p++) this.dampComponent(p, damp, rigidDamp)
   }
 

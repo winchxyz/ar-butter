@@ -57,6 +57,8 @@ const MAX_OPEN_PER_EVENT = 24
  * enough to hear each one.
  */
 const MAX_OPEN_PER_STEP = 3
+/** Waiting crack tips carried between steps. */
+const MAX_FRONT = 64
 /** Stress concentration at a crack tip: a bond beside a crack fails earlier. */
 const TIP_RELIEF = 0.55
 
@@ -527,8 +529,11 @@ export class ShellSim {
     // That is what kept pieces down to two plates however straight the running
     // was made: freeing a region needs a line that closes on itself, and the
     // stick's circumference is about 22 plates around.
-    if (this.front.length) this.runCrack()
-    else if (seed >= 0) this.fractureFrom(seed)
+    // Continue a running crack first, then nucleate if it made no ground. Only
+    // continuing starves nucleation outright: a front that never empties means
+    // no new crack ever starts, and working a fresh spot does nothing.
+    const advanced = this.front.length ? this.runCrack() : 0
+    if (advanced === 0 && seed >= 0 && !shell.bondOpen[seed]) this.fractureFrom(seed)
   }
 
   /** The live crack front, carried between steps. */
@@ -626,9 +631,15 @@ export class ShellSim {
     this.runCrack()
   }
 
-  private runCrack(): void {
+
+  private runCrack(): number {
     const shell = this.shell
     const queue = this.front
+    // Tips that are not loaded enough to advance RIGHT NOW. A crack arrests and
+    // waits; it does not cease to exist. Dropping them was why a front died the
+    // moment it reached a bond below threshold — one unloaded neighbour and the
+    // whole crack was forgotten, however much the squeeze went on tightening.
+    const stalled: typeof queue = []
     let opened = 0
 
     while (queue.length && opened < MAX_OPEN_PER_EVENT && this.openBudget > 0) {
@@ -643,7 +654,10 @@ export class ShellSim {
 
       const strain = this.strainOf(b)
       const thresh = this.threshOf(b)
-      if (strain <= thresh * relief) continue
+      if (strain <= thresh * relief) {
+        stalled.push(head)
+        continue
+      }
 
       shell.bondOpen[b] = 1
       opened++
@@ -706,6 +720,15 @@ export class ShellSim {
         if (alt) queue.push(alt)
       }
     }
+
+    // Carry the waiting tips into the next step, newest first so an advancing
+    // crack keeps priority over one that has been stuck a while. Capped: an
+    // unbounded front on a shell that is being worked all over is a slow leak.
+    for (const tip of stalled) {
+      if (queue.length >= MAX_FRONT) break
+      queue.push(tip)
+    }
+    return opened
   }
 
   private openFraction(shard: number): number {

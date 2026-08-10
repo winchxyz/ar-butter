@@ -100,6 +100,19 @@ export class HandContactMapper {
     this.cursors.length = 0
 
     for (const hand of frame.hands) {
+      // A marker for EVERY fingertip, before the caliper runs. Only the three
+      // fingers a caliper uses used to get one, and the report that came back
+      // was "only the thumb, middle and index are tracked" — all twenty-one
+      // landmarks were tracked all along, but a player can only believe what is
+      // drawn. The caliper then upgrades its own two from `over` to `ready` or
+      // `squeeze`, so the pair that matters still stands out.
+      for (let f = 0; f < hand.fingertips.length; f++) {
+        if (f === 0 || f === 1 || f === 2) continue
+        const tip = hand.fingertips[f]
+        if (!tip) continue
+        const p = this.onPlane(tip.x, tip.y, camera, target, aspect, _pa)
+        if (p) this.cursors.push({ point: p.clone(), state: 'off', squeeze: 0 })
+      }
       for (const [a, b] of CALIPER_PAIRS) {
         this.squeeze(hand, a, b, camera, target, aspect, contacts)
       }
