@@ -19,6 +19,7 @@ import { ShellSim, type FractureEvent } from './sim3d/shellSim'
 import { Camera, CameraError } from './input/camera'
 import { HandContactMapper } from './input/handContacts'
 import { handOpenness } from './input/handPose'
+import { estimateRoomLight } from './input/roomLight'
 import { LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
 import { HandOverlay } from './input/handOverlay'
@@ -408,6 +409,56 @@ function setAugmented(on: boolean): void {
   }
 }
 
+/**
+ * Sample the room's light off the camera frame.
+ *
+ * A 32x18 downsample is plenty — this is estimating one gain and one bearing,
+ * not reading the picture — and it runs a few times a second rather than every
+ * frame, because a lighting rig that chases per-frame sensor noise flickers.
+ * Smoothed on top of that, hard: rooms change slowly and hands crossing the
+ * lens must not swing the key light.
+ */
+const ROOM_SAMPLE_MS = 180
+const ROOM_BLEND = 0.12
+let roomCanvas: HTMLCanvasElement | null = null
+let roomCtx: CanvasRenderingContext2D | null = null
+let roomSampledAt = 0
+const roomLight = { r: 0.5, g: 0.5, b: 0.5, luma: 0.45, dx: 0, dy: 0 }
+
+function sampleRoomLight(now: number): void {
+  if (!augmented || !camera) return
+  const video = camera.video
+  if (video.readyState < 2 || !video.videoWidth) return
+  if (now - roomSampledAt < ROOM_SAMPLE_MS) return
+  roomSampledAt = now
+
+  if (!roomCanvas) {
+    roomCanvas = document.createElement('canvas')
+    roomCanvas.width = 32
+    roomCanvas.height = 18
+    roomCtx = roomCanvas.getContext('2d', { willReadFrequently: true })
+  }
+  if (!roomCtx) return
+  roomCtx.drawImage(video, 0, 0, roomCanvas.width, roomCanvas.height)
+  const px = roomCtx.getImageData(0, 0, roomCanvas.width, roomCanvas.height)
+  const next = estimateRoomLight(px.data, roomCanvas.width, roomCanvas.height, true)
+
+  roomLight.r += (next.r - roomLight.r) * ROOM_BLEND
+  roomLight.g += (next.g - roomLight.g) * ROOM_BLEND
+  roomLight.b += (next.b - roomLight.b) * ROOM_BLEND
+  roomLight.luma += (next.luma - roomLight.luma) * ROOM_BLEND
+  roomLight.dx += (next.dx - roomLight.dx) * ROOM_BLEND
+  roomLight.dy += (next.dy - roomLight.dy) * ROOM_BLEND
+  scene.matchRoomLight(
+    roomLight.r,
+    roomLight.g,
+    roomLight.b,
+    roomLight.luma,
+    roomLight.dx,
+    roomLight.dy,
+  )
+}
+
 function setSceneVisible(on: boolean): void {
   scene.core.visible = on
   scene.shell.batch.visible = on
@@ -598,6 +649,7 @@ function frame(now: number): void {
 
   scene.syncCore(core)
   scene.shell.sync(sim.frames)
+  sampleRoomLight(now)
   scene.resize(canvas.clientWidth, canvas.clientHeight)
   scene.render()
 

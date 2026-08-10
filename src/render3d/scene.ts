@@ -74,6 +74,13 @@ export class ButterScene {
   /** The surface the object rests on. Hidden when the room is a real room. */
   private readonly tray: Mesh
   private augmented = false
+  private key!: DirectionalLight
+  private above!: DirectionalLight
+  private ambient!: AmbientLight
+  /** Studio values, kept so room matching is a factor rather than a one-way trip. */
+  private baseKey = 1
+  private baseAbove = 3
+  private baseEnv = 0.22
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -275,6 +282,7 @@ export class ButterScene {
     key.shadow.bias = -0.00005
     key.shadow.normalBias = 0.0006
     this.scene.add(key)
+    this.key = key
 
     // Overhead softbox, and its real job is the CONTACT SHADOW. The key sits
     // forward of the object, so from the locked-off camera its shadow falls
@@ -312,6 +320,7 @@ export class ButterScene {
     above.shadow.bias = -0.00005
     above.shadow.normalBias = 0.0006
     this.scene.add(above)
+    this.above = above
 
     const fill = new DirectionalLight(0xe8eeff, 0.12)
     fill.position.set(0.6, -0.1, 0.35)
@@ -330,7 +339,8 @@ export class ButterScene {
 
     // Ambient is now a floor under the environment rather than the main source
     // of fill. It was 0.7, which alone was most of why the object had no form.
-    this.scene.add(new AmbientLight(0xa8aab0, 0.03))
+    this.ambient = new AmbientLight(0xa8aab0, 0.03)
+    this.scene.add(this.ambient)
   }
 
   /**
@@ -392,6 +402,9 @@ export class ButterScene {
     // fill and flattened the form back out, holding p5-p95 at 35 levels against
     // a gate of 90. Directional contrast has to come from the key.
     this.scene.environmentIntensity = 0.22
+    this.baseKey = this.key.intensity
+    this.baseAbove = this.above.intensity
+    this.baseEnv = this.scene.environmentIntensity
 
     env.traverse((o) => {
       const mesh = o as Mesh
@@ -538,12 +551,76 @@ export class ButterScene {
    */
   setAugmented(on: boolean): void {
     this.augmented = on
+    if (!on) this.restoreStudioLight()
     this.scene.background = on ? null : new Color(0x9b8f80)
     this.renderer.setClearAlpha(on ? 0 : 1)
     this.tray.visible = !on
     this.core.castShadow = !on
     this.shell.batch.castShadow = !on
     this.applyLens()
+  }
+
+  /**
+   * Light the butter with the room it is standing in.
+   *
+   * A studio rig on an object composited into somebody's kitchen is the single
+   * loudest tell that it is not there: the highlights point the wrong way and
+   * the exposure does not match, and the eye reads "sticker" long before it
+   * reads anything about the physics. The webcam frame is the only measurement
+   * of that room available, and it is enough for the two things that matter —
+   * how bright it is, and roughly where the light is coming from.
+   *
+   * `luma` is the frame's mean brightness against a reference of a normally
+   * exposed one; `dx`/`dy` are its brightness gradient, which is a coarse but
+   * real bearing on the dominant source — a window on your left makes the left
+   * of the frame brighter. `dx` arrives already flipped for the mirrored
+   * display, because the player sees a mirror and the light must agree with what
+   * they see rather than with the raw sensor.
+   *
+   * Deliberately gentle: gain is clamped to 0.4-1.6 and the direction only
+   * swings the key light within a cone. An estimate this crude driving the rig
+   * hard would flicker with every passing shadow.
+   */
+  /**
+   * Put the rig back the way the studio wants it.
+   *
+   * Room matching is a factor applied to the studio values, not a replacement
+   * for them, so leaving the last room's gain and colour behind on the way out
+   * means the studio is lit by somebody's kitchen — measured, switching back
+   * left the key at 1.6 and the ambient at a cool f1f5ff instead of 1.0 and
+   * a8aab0.
+   */
+  private restoreStudioLight(): void {
+    this.key.intensity = this.baseKey
+    this.above.intensity = this.baseAbove
+    this.scene.environmentIntensity = this.baseEnv
+    this.ambient.color.setHex(0xa8aab0)
+    this.ambient.intensity = 0.03
+    this.key.position.set(-0.18, 0.45, 0.62)
+    this.key.updateMatrixWorld()
+  }
+
+  matchRoomLight(r: number, g: number, b: number, luma: number, dx: number, dy: number): void {
+    if (!this.augmented) return
+    const gain = Math.max(0.4, Math.min(1.6, luma / ROOM_REFERENCE_LUMA))
+    this.key.intensity = this.baseKey * gain
+    this.above.intensity = this.baseAbove * gain
+    this.scene.environmentIntensity = this.baseEnv * gain
+    // Ambient carries the room's colour cast, which is what makes the butter
+    // sit in tungsten or daylight rather than in neither.
+    const peak = Math.max(r, g, b, 1e-3)
+    this.ambient.color.setRGB(
+      0.5 + (0.5 * r) / peak,
+      0.5 + (0.5 * g) / peak,
+      0.5 + (0.5 * b) / peak,
+    )
+    this.ambient.intensity = 0.03 + 0.09 * gain
+    this.key.position.set(
+      KEY_SWING * dx,
+      0.45 + KEY_SWING * dy,
+      0.62,
+    )
+    this.key.updateMatrixWorld()
   }
 
   /** Frame the object for whichever room it is in. */
@@ -604,6 +681,11 @@ export class ButterScene {
     void this.canvas
   }
 }
+
+/** Mean frame brightness taken as "normally exposed", 0-1. */
+const ROOM_REFERENCE_LUMA = 0.45
+/** How far the estimated bearing may swing the key light, metres. */
+const KEY_SWING = 0.55
 
 /** Where the player's hands are assumed to be, metres from the lens. */
 const AR_DISTANCE = 0.5
