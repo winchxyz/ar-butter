@@ -26,7 +26,7 @@ import {
 } from 'three'
 import type { InputFrame } from '../core/types'
 import type { SphereContact } from '../sim3d/core'
-import { mat3ToQuat, palmNormal, twoHandFrame } from './handPose'
+import { handOpenness, mat3ToQuat, palmNormal, twoHandFrame } from './handPose'
 import { LM } from './landmarks'
 
 /** Fingertip collider radius, metres. */
@@ -43,6 +43,10 @@ const CAST_BACKOFF = 0.5
 const STRADDLE_TOL = 0.004
 /** cos(30 deg): how far a caliper may turn and still be the same caliper. */
 const AXIS_HOLD_COS = 0.87
+/** How open both hands must be to count as palms rather than fingers. */
+const ROLL_OPENNESS = 1.4
+/** A palm is a wide contact, not a point. Metres. */
+const PALM_RADIUS = 0.028
 /**
  * Opposed fingertip pairs, by index into `fingertips` (thumb, index, middle,
  * ring, pinky). Thumb against index is the pinch everyone reaches for first;
@@ -117,6 +121,8 @@ export class HandContactMapper {
         this.squeeze(hand, a, b, camera, target, aspect, contacts)
       }
     }
+
+    this.roll(frame, camera, target, aspect, contacts)
 
     return { contacts, ...this.rotation(frame) }
   }
@@ -293,6 +299,126 @@ export class HandContactMapper {
   }
 
   /**
+   * Two open palms closing on it from either side, and moving as they close.
+   *
+   * The one gesture the toy was missing, asked for directly: "не смог скатать
+   * его в шарик". The mechanic was already there — 24 caliper squeezes from
+   * rotating directions measured the body from 115x37x30 mm to 77x123x61 and
+   * its roundness from 0.26 to 0.50 — but a caliper closes on ONE axis at a
+   * time, and rounding something needs palms cupping it from several at once
+   * while they turn it.
+   *
+   * A palm is a wide, high-friction contact rather than a point. The friction
+   * is what does the work: solveContacts already carries a position-level
+   * Coulomb law at 1.2/0.9, so a palm sliding across the surface drags it round
+   * rather than skidding over it, and the plastic flow takes care of the rest.
+   * Balanced, like the caliper, so two palms closing cannot throw the object.
+   */
+  private roll(
+    frame: InputFrame,
+    camera: Camera,
+    target: Object3D,
+    aspect: number,
+    out: SphereContact[],
+  ): void {
+    if (frame.hands.length < 2) return
+    const [h1, h2] = frame.hands
+    if (!h1 || !h2) return
+    if (handOpenness(h1.world) < ROLL_OPENNESS || handOpenness(h2.world) < ROLL_OPENNESS) return
+    if (h1.confidence < 0.5 || h2.confidence < 0.5) return
+
+    const p1 = this.palmPoint(h1, camera, target, aspect, _pa)
+    const p2 = this.palmPoint(h2, camera, target, aspect, _pb)
+    if (!p1 || !p2) return
+
+    _axis.copy(p2).sub(p1)
+    const gap = _axis.length()
+    if (gap < 1e-5) return
+    _axis.multiplyScalar(1 / gap)
+
+    const span = this.chordAlong(target, _axis, p1)
+    if (!span) return
+    const chord = span.hi - span.lo
+    const t1 = p1.dot(_axis)
+    const t2 = p2.dot(_axis)
+    // The object has to be BETWEEN the palms, or this is two hands waving.
+    if (t1 >= span.hi || t2 <= span.lo) return
+
+    const compression = chord - gap
+    if (compression <= 0) return
+
+    const depth = Math.min(MAX_DEPTH * 2, compression * 0.5)
+    const strength = Math.min(h1.confidence, h2.confidence)
+    const mid = _mid.copy(p1).add(p2).multiplyScalar(0.5)
+
+    for (const [p, sign] of [
+      [p1, 1],
+      [p2, -1],
+    ] as const) {
+      _hit.copy(p).addScaledVector(_axis, sign * (PALM_RADIUS - depth))
+      const local = _hit.applyMatrix4(this.inverse)
+      out.push({
+        x: local.x,
+        y: local.y,
+        z: local.z,
+        radius: PALM_RADIUS,
+        strength,
+        balanced: true,
+      })
+      this.cursors.push({ point: p.clone(), state: 'squeeze', squeeze: depth })
+    }
+
+    // And a matching pair along the VIEW axis, which is the only way this
+    // gesture can ever make a ball.
+    //
+    // Both palms are necessarily on the camera side, so a screen-plane squeeze
+    // presses x and y and leaves depth free — measured, thirty passes of rolling
+    // took the stick from 115x37x30 mm to 120x125x51, a pancake in the screen
+    // plane rather than a ball, roundness 0.41. One camera cannot see a hand
+    // behind the object and never will.
+    //
+    // The intent is unambiguous though: two open palms working something round
+    // are cupping it, not pressing it flat. So the same closure is applied
+    // through the depth axis as well. That is an interpretation of a gesture
+    // rather than a physical claim, and it is the same bargain the caliper
+    // already makes when it reads screen-space closure as a squeeze.
+    camera.getWorldDirection(_n)
+    const halfDepth = this.chordAlong(target, _n, mid)
+    if (!halfDepth) return
+    const through = halfDepth.hi - halfDepth.lo
+    const wanted = Math.max(0, through - (chord - compression))
+    if (wanted <= 0) return
+    const dz = Math.min(MAX_DEPTH * 2, wanted * 0.5)
+    for (const sign of [1, -1] as const) {
+      _hit
+        .copy(mid)
+        .addScaledVector(_n, sign * ((through / 2) + PALM_RADIUS - dz))
+      const local = _hit.applyMatrix4(this.inverse)
+      out.push({
+        x: local.x,
+        y: local.y,
+        z: local.z,
+        radius: PALM_RADIUS,
+        strength,
+        balanced: true,
+      })
+    }
+  }
+
+  /** The steadiest point on an open hand: midway wrist to middle knuckle. */
+  private palmPoint(
+    hand: InputFrame['hands'][number],
+    camera: Camera,
+    target: Object3D,
+    aspect: number,
+    out: Vector3,
+  ): Vector3 | null {
+    const x = (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
+    const y = (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
+    return this.onPlane(x, y, camera, target, aspect, out)
+  }
+
+  /**
    * Project a stage-space fingertip onto the plane the object sits on.
    *
    * The plane, not the surface: a finger beside the object still has a defined
@@ -413,6 +539,7 @@ const _axis = new Vector3()
 const _hit = new Vector3()
 const _centre = new Vector3()
 const _n = new Vector3()
+const _mid = new Vector3()
 const _rayFrom = new Vector3()
 const _reverse = new Vector3()
 const _plane = new Plane()

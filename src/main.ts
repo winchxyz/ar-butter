@@ -922,6 +922,9 @@ if (import.meta.env.DEV) {
       get debris() {
         return debris
       },
+      /** Run the real mapper on a hand frame built by hand, for two-hand gates. */
+      mapHands: (frame: InputFrame) =>
+        handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect),
       /** Switch rooms from the console, the way pressing `A` would. */
       setRoom: (roomed: boolean) => setAugmented(roomed),
       get core() {

@@ -219,3 +219,89 @@ describe('HandContactMapper — the caliper', () => {
     expect(mapper.cursors.some((c) => c.state === 'squeeze')).toBe(true)
   })
 })
+
+describe('HandContactMapper — rolling it between two palms', () => {
+  const ASPECT = 16 / 9
+
+  /** An open hand whose palm point sits at (cx, cy) in stage space. */
+  function palm(index: number, cx: number, cy: number): HandState {
+    const points = new Float32Array(42)
+    const world = new Float32Array(63)
+    // Real finger proportions, so handOpenness clears the roll threshold.
+    world[9 * 3 + 1] = 1
+    for (const [tip, reach, spread] of [
+      [4, 1.1, -0.6],
+      [8, 1.8, -0.2],
+      [12, 1.9, 0],
+      [16, 1.75, 0.2],
+      [20, 1.5, 0.45],
+    ] as const) {
+      world[tip * 3] = spread * reach
+      world[tip * 3 + 1] = reach
+    }
+    points[0] = cx
+    points[1] = cy - 0.05
+    points[9 * 2] = cx
+    points[9 * 2 + 1] = cy + 0.05
+    const fingertips = [0, 1, 2, 3, 4].map((i) => tip(cx, cy, i))
+    return {
+      index,
+      handedness: index ? 'Left' : 'Right',
+      points,
+      world,
+      fingertips,
+      pinch: 0,
+      grabbing: false,
+      press: 0,
+      confidence: 1,
+    }
+  }
+
+  const frameOf = (hands: HandState[]): InputFrame => ({
+    hands,
+    fingertips: hands.flatMap((h) => h.fingertips),
+    tracking: true,
+    source: 'camera',
+  })
+
+  it('presses from four sides, not two', () => {
+    // Both palms are necessarily on the camera side, so a screen-plane squeeze
+    // presses x and y and leaves depth free — measured, thirty passes of that
+    // took the stick to 120 x 125 x 51 mm, a pancake rather than a ball. The
+    // gesture also drives the view axis, which is an interpretation of intent
+    // rather than a physical claim and the same bargain the caliper makes.
+    const { target, camera } = makeScene()
+    const mapper = new HandContactMapper()
+    const r = mapper.map(frameOf([palm(0, 0, 0.25), palm(1, 0, -0.25)]), camera, target, ASPECT)
+    expect(r.contacts.length).toBe(4)
+    // Every one of them balanced: two palms closing must not throw the object.
+    expect(r.contacts.every((c) => c.balanced)).toBe(true)
+    // And two distinct axes are represented, or it is not cupping anything.
+    const axes = new Set(r.contacts.map((c) => (Math.abs(c.z) > 0.02 ? 'depth' : 'plane')))
+    expect(axes.size).toBe(2)
+  })
+
+  it('needs both hands open, and both of them', () => {
+    const { target, camera } = makeScene()
+    const mapper = new HandContactMapper()
+    // One hand alone is not a roll.
+    expect(mapper.map(frameOf([palm(0, 0, 0.25)]), camera, target, ASPECT).contacts).toHaveLength(0)
+    // Nor is one open palm against a closed hand.
+    const closed = palm(1, 0, -0.25)
+    for (const t of [4, 8, 12, 16, 20]) {
+      closed.world[t * 3 + 1] = 0.6
+      closed.world[t * 3] *= 0.3
+    }
+    expect(
+      mapper.map(frameOf([palm(0, 0, 0.25), closed]), camera, target, ASPECT).contacts,
+    ).toHaveLength(0)
+  })
+
+  it('does nothing when the object is not between the palms', () => {
+    const { target, camera } = makeScene()
+    const mapper = new HandContactMapper()
+    const r = mapper.map(frameOf([palm(0, 0, 1.4), palm(1, 0, 1.2)]), camera, target, ASPECT)
+    expect(r.contacts).toHaveLength(0)
+  })
+})
+

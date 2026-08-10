@@ -56,6 +56,14 @@ does not, and it is what a hand does when it takes hold of something. A fist in
 each hand gives you both ends: pull them apart to tear it, turn them to twist
 it. A pinch still works if you prefer one.
 
+**Two open palms either side of it, closing and sliding, roll it round.** The
+palms press in the screen plane and through the view axis at once — one camera
+can never see a hand behind the object, so the depth half is an interpretation
+of what two open palms working something round obviously mean, the same bargain
+the caliper makes when it reads screen-space closure as a squeeze. Measured, a
+minute of it takes the stick from 115 x 37 x 30 mm to 135 x 80 x 64 and its
+roundness from 0.26 to 0.47.
+
 If it drifts out of reach, hold an open palm up again and it comes back.
 
 To squeeze it, open two fingers **around** the stick and close them — a caliper
