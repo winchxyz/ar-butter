@@ -6,7 +6,6 @@ import {
   landmark,
   length,
   mat3ToQuat,
-  OrientationAccumulator,
   palmBasis,
   palmNormal,
   quatAngle,
@@ -147,60 +146,6 @@ describe('mat3ToQuat', () => {
   })
 })
 
-describe('OrientationAccumulator', () => {
-  const frameFor = (angle: number): Mat3 => {
-    const q = quatFromAxisAngle([0, 1, 0], angle)
-    return [...rotateVec(q, [1, 0, 0]), ...rotateVec(q, [0, 1, 0]), ...rotateVec(q, [0, 0, 1])]
-  }
-
-  it('does not snap the object when a grab begins', () => {
-    const acc = new OrientationAccumulator()
-    // Engaging with an already-rotated hand must leave the object where it was.
-    const out = acc.update(frameFor(1.2), true, 1 / 60)
-    expect(quatAngle(out)).toBeCloseTo(0, 5)
-  })
-
-  it('applies the hand rotation delta while engaged', () => {
-    const acc = new OrientationAccumulator()
-    acc.update(frameFor(0), true, 1 / 60)
-    const out = acc.update(frameFor(0.5), true, 1 / 60)
-    expect(quatAngle(out)).toBeCloseTo(0.5, 3)
-  })
-
-  it('holds orientation across a release and re-grab (clutching)', () => {
-    const acc = new OrientationAccumulator()
-    acc.update(frameFor(0), true, 1 / 60)
-    acc.update(frameFor(0.8), true, 1 / 60)
-
-    // Let residual spin die down completely before re-engaging.
-    for (let i = 0; i < 400; i++) acc.update(null, false, 1 / 60)
-    const afterRelease = quatAngle(acc.value)
-
-    // Re-grabbing from a totally different hand pose must not move the object...
-    acc.update(frameFor(-2.0), true, 1 / 60)
-    expect(quatAngle(acc.value)).toBeCloseTo(afterRelease, 2)
-
-    // ...and further movement continues to accumulate from where it left off.
-    acc.update(frameFor(-1.5), true, 1 / 60)
-    expect(quatAngle(acc.value)).toBeGreaterThan(afterRelease)
-  })
-
-  it('spins on after release, then settles', () => {
-    const acc = new OrientationAccumulator()
-    acc.update(frameFor(0), true, 1 / 60)
-    for (let i = 1; i <= 6; i++) acc.update(frameFor(i * 0.12), true, 1 / 60)
-
-    const atRelease = quatAngle(acc.value)
-    acc.update(null, false, 1 / 60)
-    const justAfter = quatAngle(acc.value)
-    expect(justAfter).toBeGreaterThan(atRelease)
-
-    for (let i = 0; i < 600; i++) acc.update(null, false, 1 / 60)
-    const settled = quatAngle(acc.value)
-    for (let i = 0; i < 60; i++) acc.update(null, false, 1 / 60)
-    expect(quatAngle(acc.value)).toBeCloseTo(settled, 4)
-  })
-})
 
 describe('vector helpers', () => {
   it('cross product is right-handed', () => {

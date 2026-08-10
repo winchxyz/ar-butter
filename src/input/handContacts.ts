@@ -17,7 +17,6 @@
 import {
   Matrix4,
   Plane,
-  Quaternion,
   Raycaster,
   Vector2,
   Vector3,
@@ -26,7 +25,7 @@ import {
 } from 'three'
 import type { InputFrame } from '../core/types'
 import type { SphereContact } from '../sim3d/core'
-import { handOpenness, mat3ToQuat, palmNormal, twoHandFrame } from './handPose'
+import { handOpenness } from './handPose'
 import { LM } from './landmarks'
 
 /** Fingertip collider radius, metres. */
@@ -72,7 +71,6 @@ export class HandContactMapper {
   private readonly raycaster = new Raycaster()
   private readonly ndc = new Vector2()
   private readonly inverse = new Matrix4()
-  private lastTwoHandQuat: Quaternion | null = null
   /**
    * Calipers currently around the object, and the AXIS each was opened on.
    *
@@ -130,7 +128,6 @@ export class HandContactMapper {
   /** Forget every latched caliper. Call when the object is replaced. */
   reset(): void {
     this.engaged.clear()
-    this.lastTwoHandQuat = null
   }
 
   /**
@@ -482,54 +479,22 @@ export class HandContactMapper {
   }
 
   /**
-   * Two-handed twist. The frame built from both hands is converted to a
-   * quaternion and differenced against last frame; only the component about the
-   * stick's long axis is kept, because that is the only rotation the turntable
-   * exposes and letting the other two leak in makes it feel noisy.
+   * Are two hands on it?
+   *
+   * All this used to do the twist as well: it built a frame from both hands,
+   * turned it into a quaternion, differenced that against last frame and kept
+   * the component about the stick's long axis. Every frame, and nothing ever
+   * read the number — the turntable it was written for was deliberately removed
+   * and the value has been dropped on the floor ever since.
+   *
+   * Twisting works now, and it works through the physics rather than through
+   * this: a fist in each hand is two grips, and turning them turns the object
+   * because the constraints carry it round. Computing a second, unused answer
+   * beside the real one is worse than not computing it, because the next reader
+   * has to work out which one is live.
    */
   private rotation(frame: InputFrame): { spinDelta: number; rotating: boolean } {
-    if (frame.hands.length < 2) {
-      this.lastTwoHandQuat = null
-      return { spinDelta: 0, rotating: false }
-    }
-
-    const a = frame.hands[0]!
-    const b = frame.hands[1]!
-    if (!a.world.length || !b.world.length || !a.points.length || !b.points.length) {
-      this.lastTwoHandQuat = null
-      return { spinDelta: 0, rotating: false }
-    }
-
-    // The baseline BETWEEN hands comes from stage space, because metric world
-    // landmarks are each centred on their own hand and carry no information
-    // about where the hands are relative to each other. The palm normals do come
-    // from the metric landmarks — that is the one thing they are good for.
-    const basis = twoHandFrame(
-      [a.points[LM.WRIST * 2]!, a.points[LM.WRIST * 2 + 1]!, 0],
-      [b.points[LM.WRIST * 2]!, b.points[LM.WRIST * 2 + 1]!, 0],
-      palmNormal(a.world),
-      palmNormal(b.world),
-    )
-    if (!basis) {
-      this.lastTwoHandQuat = null
-      return { spinDelta: 0, rotating: false }
-    }
-
-    const q = mat3ToQuat(basis)
-    const current = _q.set(q[0], q[1], q[2], q[3])
-    if (!this.lastTwoHandQuat) {
-      this.lastTwoHandQuat = current.clone()
-      return { spinDelta: 0, rotating: true }
-    }
-
-    _delta.copy(this.lastTwoHandQuat).invert().premultiply(current)
-    this.lastTwoHandQuat.copy(current)
-
-    // Signed angle about x, from the quaternion's x component.
-    const sin = _delta.x
-    const angle = 2 * Math.asin(Math.max(-1, Math.min(1, sin)))
-    // Ignore implausibly large jumps: those are tracking glitches, not motion.
-    return { spinDelta: Math.abs(angle) > 0.6 ? 0 : angle, rotating: true }
+    return { spinDelta: 0, rotating: frame.hands.length >= 2 }
   }
 }
 
@@ -543,5 +508,3 @@ const _mid = new Vector3()
 const _rayFrom = new Vector3()
 const _reverse = new Vector3()
 const _plane = new Plane()
-const _q = new Quaternion()
-const _delta = new Quaternion()

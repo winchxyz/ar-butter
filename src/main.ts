@@ -208,6 +208,8 @@ let started = false
 const FINGER_RADIUS = 0.011
 /** Maximum indentation at full press. */
 const MAX_DEPTH = 0.006
+/** How quickly a mouse press ramps in, seconds to 1/e. */
+const PRESS_TAU = 0.037
 
 /**
  * Turn the pointer into a sphere contact in LATTICE space.
@@ -677,7 +679,13 @@ function currentContacts(): SphereContact[] {
   }
 
   const target = pointerDown && pointerInside ? 1 : 0
-  press += (target - press) * 0.2
+  // Rate, not per-call fraction. This function runs once per SUBSTEP, not once
+  // per frame, so a flat 0.2 made a tap ramp two to four times faster on a slow
+  // machine than a fast one — in a build whose entire fixed-timestep design
+  // exists so behaviour stops being a function of frame rate. PRESS_TAU is the
+  // time constant it was always meant to be: 0.2 per step at 120 Hz is about
+  // 37 ms, so that is what it stays.
+  press += (target - press) * (1 - Math.exp(-PHYSICS_DT / PRESS_TAU))
   if (press < 0.02 || !pointerInside) return []
 
   raycaster.setFromCamera(pointer, scene.camera)
