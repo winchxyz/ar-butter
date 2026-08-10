@@ -232,8 +232,8 @@ export function splitWallIndex(
 }
 
 /**
- * Build the lid for every hole the collapse opened. Returns null while the body
- * is whole, which is almost always.
+ * Every hole in the collapsed surface, as closed rings of welded point ids in
+ * winding order. Null while the body is whole, which is almost always.
  *
  * Orientation is inherited rather than guessed. On a closed, consistently wound
  * mesh every interior edge appears once in each direction; the edges left
@@ -244,10 +244,10 @@ export function splitWallIndex(
  * Runs on partition change only — a tear is rare and this walks the whole index
  * buffer.
  */
-export function buildCapMesh(
+function boundaryLoops(
   topo: CapTopology,
   componentPerVertex: ArrayLike<number>,
-): CapMesh | null {
+): number[][] | null {
   const rest = topo.index
   const weld = topo.weld
   const stride = topo.weldCount
@@ -294,6 +294,47 @@ export function buildCapMesh(
   }
   if (outgoing.size === 0) return null
 
+  const loops: number[][] = []
+  for (const start of Array.from(outgoing.keys())) {
+    for (;;) {
+      const first = outgoing.get(start)
+      if (!first || first.length === 0) break
+
+      // Walk the hole. In-degree equals out-degree at every vertex of a closed
+      // manifold with faces removed, so the walk always returns to its start; it
+      // does not need a visited set and cannot run off the end.
+      const loop: number[] = [start]
+      let at = first.pop()!
+      let guard = outgoing.size * 3 + 8
+      while (at !== start && guard-- > 0) {
+        loop.push(at)
+        const next = outgoing.get(at)
+        if (!next || next.length === 0) break
+        at = next.pop()!
+      }
+      // A walk that did not close, or a loop with no area: no lid, and no
+      // partial lid either. Emitting half a fan would close nothing and would
+      // put stray triangles inside the piece.
+      if (at !== start || loop.length < 3) continue
+      loops.push(loop)
+    }
+  }
+  return loops.length > 0 ? loops : null
+}
+
+/**
+ * The lid, as its own little mesh. Null while the body is whole.
+ *
+ * Its vertices are copies of the rim plus one synthesised centre per loop, so it
+ * carries its own normals — see `CapMesh`.
+ */
+export function buildCapMesh(
+  topo: CapTopology,
+  componentPerVertex: ArrayLike<number>,
+): CapMesh | null {
+  const found = boundaryLoops(topo, componentPerVertex)
+  if (!found) return null
+
   const rep = topo.weldRep
   const gather: number[] = []
   const capOf = new Map<number, number>()
@@ -310,46 +351,22 @@ export function buildCapMesh(
   const ringStart: number[] = [0]
   const ringList: number[] = []
   const tris: number[] = []
-  const loop: number[] = []
 
-  for (const start of Array.from(outgoing.keys())) {
-    for (;;) {
-      const first = outgoing.get(start)
-      if (!first || first.length === 0) break
+  for (let loopId = 0; loopId < found.length; loopId++) {
+    const loop = found[loopId]!
+    const base = ringList.length
+    for (const w of loop) ringList.push(capVertex(w))
+    ringStart.push(ringList.length)
 
-      // Walk the hole. In-degree equals out-degree at every vertex of a closed
-      // manifold with faces removed, so the walk always returns to its start; it
-      // does not need a visited set and cannot run off the end.
-      loop.length = 0
-      loop.push(start)
-      let at = first.pop()!
-      let guard = outgoing.size * 3 + 8
-      while (at !== start && guard-- > 0) {
-        loop.push(at)
-        const next = outgoing.get(at)
-        if (!next || next.length === 0) break
-        at = next.pop()!
-      }
-      // A walk that did not close, or a loop with no area: no lid, and no
-      // partial lid either. Emitting half a fan would close nothing and would
-      // put stray triangles inside the piece.
-      if (at !== start || loop.length < 3) continue
-
-      const base = ringList.length
-      for (const w of loop) ringList.push(capVertex(w))
-      ringStart.push(ringList.length)
-
-      // Triangle (centre, v, u) supplies the reverse of hole edge u -> v, which
-      // is what makes the piece closed and what points the lid outward. The
-      // centre's id is not known until every loop is walked, so it is patched
-      // afterwards; loops are few and this keeps one pass over the edges.
-      const loopId = ringStart.length - 2
-      for (let i = 0; i < loop.length; i++) {
-        const u = ringList[base + i]!
-        const v = ringList[base + ((i + 1) % loop.length)]!
-        if (u === v) continue
-        tris.push(-1 - loopId, v, u)
-      }
+    // Triangle (centre, v, u) supplies the reverse of hole edge u -> v, which
+    // is what makes the piece closed and what points the lid outward. The
+    // centre's id is not known until every loop is walked, so it is written as a
+    // negative placeholder and resolved below.
+    for (let i = 0; i < loop.length; i++) {
+      const u = ringList[base + i]!
+      const v = ringList[base + ((i + 1) % loop.length)]!
+      if (u === v) continue
+      tris.push(-1 - loopId, v, u)
     }
   }
 
@@ -372,6 +389,45 @@ export function buildCapMesh(
     index,
     loops,
   }
+}
+
+/**
+ * The same holes closed WITHOUT any new vertices, anchoring each fan on the
+ * first point of its own rim. Writes into `out` and returns the count.
+ *
+ * This is the design rejected for the visible mesh — it folds 17 of 78 and 13 of
+ * 88 triangles on the reference tear — and it is the right one for the pick
+ * proxy, which is invisible and exists only to be hit by rays. A fold costs a
+ * raycast nothing; a hole costs it a fingertip, which would otherwise sail
+ * through the cut face and land on the inside of the far wall. Using existing
+ * vertices means the proxy needs no second buffer and no second skinning pass.
+ *
+ * The caller must size `out` for the collapsed wall plus this; the bound is
+ * three indices per boundary edge and every boundary edge belongs to a triangle
+ * that collapsed, so `topo.index.length` of headroom can never be overrun.
+ */
+export function capRimFanIndex(
+  topo: CapTopology,
+  componentPerVertex: ArrayLike<number>,
+  out: Uint32Array,
+): number {
+  const found = boundaryLoops(topo, componentPerVertex)
+  if (!found) return 0
+  const rep = topo.weldRep
+  let n = 0
+  for (const loop of found) {
+    const a0 = rep[loop[0]!]!
+    for (let i = 1; i + 1 < loop.length; i++) {
+      const wb = loop[i]!
+      const wc = loop[i + 1]!
+      if (wb === loop[0] || wc === loop[0] || wb === wc) continue
+      if (n + 3 > out.length) return n
+      out[n++] = a0
+      out[n++] = rep[wc]!
+      out[n++] = rep[wb]!
+    }
+  }
+  return n
 }
 
 /**

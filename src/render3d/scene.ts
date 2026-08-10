@@ -12,9 +12,11 @@
  */
 import {
   AmbientLight,
+  BufferGeometry,
   Color,
   DirectionalLight,
   DoubleSide,
+  Float32BufferAttribute,
   Group,
   Mesh,
   MeshBasicMaterial,
@@ -28,6 +30,7 @@ import {
   Scene,
   SphereGeometry,
   SRGBColorSpace,
+  Uint32BufferAttribute,
   Vector3,
   WebGLRenderer,
   type WebGLRenderTarget,
@@ -36,6 +39,15 @@ import type { CoatingMaterial } from '../materials/presets'
 import type { CoreLattice, LatticeBinding } from '../sim3d/core'
 import type { Shell } from '../sim3d/shell'
 import { buildStickGeometry, DEFAULT_STICK, trayYFor, type StickShape } from '../sim3d/stickGeometry'
+import {
+  buildCapMesh,
+  buildCapTopology,
+  capRimFanIndex,
+  splitWallIndex,
+  writeCapPositions,
+  type CapMesh,
+  type CapTopology,
+} from '../sim3d/tearCap'
 import { ShellRenderer } from './shellRenderer'
 
 export class ButterScene {
@@ -61,14 +73,31 @@ export class ButterScene {
 
   aspect = 1
 
+  /**
+   * The break surface. A torn stick of butter is not a tube, and the triangles
+   * that used to span the gap are deliberately gone, so something has to stand
+   * where they were — see `sim3d/tearCap.ts`.
+   *
+   * Its own mesh, not extra triangles in the core's buffer, and that is the
+   * whole reason it works. `computeVertexNormals` averages every triangle
+   * touching a vertex, so a lid sharing the core's rim vertices would have its
+   * normal averaged with the wall's and would round off the one edge in the
+   * object that must stay sharp. Separate geometry, separate normals, hard rim.
+   */
+  readonly tearCap: Mesh
+
   /** Undeformed core vertex positions, and their lattice bindings. */
   private readonly coreRest: Float32Array
   private coreBindings: LatticeBinding[] | null = null
   /** Same, for the invisible pick proxy — it has to follow the body too. */
   private readonly proxyRest: Float32Array
   private proxyBindings: LatticeBinding[] | null = null
-  /** Pristine index buffers, kept so a re-joined body can be restored. */
-  private readonly indexRest = new WeakMap<Mesh, Uint32Array>()
+  /** Which vertices are the same point, per mesh. Built once, at load. */
+  private readonly coreTopo: CapTopology
+  private readonly proxyTopo: CapTopology
+  private capData: CapMesh | null = null
+  /** The lid's own position buffer, aliased by its geometry attribute. */
+  private capPositions: Float32Array | null = null
   private splitGeneration = -1
   /** Pre-filtered studio environment. Owned here so dispose() can free it. */
   private envTarget: WebGLRenderTarget | null = null
@@ -194,11 +223,67 @@ export class ButterScene {
       this.pickProxy.geometry.getAttribute('position').array as Float32Array,
     )
 
+    // Welded topology for both meshes, once. Measured at load on the shipping
+    // tessellations: 5,883 core vertices collapse to 5,670 welded points and 861
+    // proxy vertices to 822 — the difference is the duplicated UV seam and the
+    // two tapered ends, and treating those as holes would make every closure
+    // test report 220 boundary edges on a pristine stick.
+    this.coreTopo = buildCapTopology(
+      this.core.geometry.getIndex()!.array as ArrayLike<number>,
+      this.coreRest,
+    )
+    const proxyIndex = this.pickProxy.geometry.getIndex()!
+    this.proxyTopo = buildCapTopology(
+      proxyIndex.array as ArrayLike<number>,
+      this.proxyRest,
+    )
+
+    // The proxy closes its own tear inside its own index buffer, so that buffer
+    // needs room for the wall plus a fan. Doubling is the proven bound: every
+    // boundary edge belongs to a triangle that collapsed, and the fan emits at
+    // most three indices per boundary edge. drawRange is what hides the slack,
+    // and `Mesh.raycast` honours it.
+    const doubled = new Uint32Array(proxyIndex.count * 2)
+    doubled.set(proxyIndex.array as ArrayLike<number>)
+    this.pickProxy.geometry.setIndex(new Uint32BufferAttribute(doubled, 1))
+    this.pickProxy.geometry.setDrawRange(0, proxyIndex.count)
+
+    // Matte, and FLAT SHADED. Both are the point rather than a preference: the
+    // wax outside is a clearcoat mirror and the butter inside is not, and that
+    // contrast is most of what makes a break legible. Flat shading also means
+    // the lid takes its normals from its own facets in the fragment stage, so
+    // there is no vertex normal to average and the 24%-out-of-plane rim reads as
+    // the ragged thing it measures.
+    this.tearCap = new Mesh(
+      new BufferGeometry(),
+      new MeshStandardMaterial({
+        // The core's own base is 0xf7cf3f, deliberately over-saturated so it
+        // survives tone mapping. A fresh break is paler and duller than the
+        // outside of the same stick, so this is that hue carried down.
+        color: new Color().setHex(0xe6bf51, SRGBColorSpace),
+        roughness: 0.95,
+        metalness: 0,
+        flatShading: true,
+        side: DoubleSide,
+      }),
+    )
+    this.tearCap.visible = false
+    // Same reasoning as the core: once torn, the pieces leave any bounding
+    // sphere computed at rest, and culling them makes the object vanish.
+    this.tearCap.frustumCulled = false
+    this.tearCap.castShadow = true
+    this.tearCap.receiveShadow = true
+    this.turntable.add(this.tearCap)
+
     this.shell = new ShellRenderer(shellData, coating)
     // Both surfaces of the object, so a cracked shell and the butter showing
     // through it carry the same grain.
     this.addGrain(coreMaterial)
     this.addGrain(this.shell.material)
+    // The break carries the room's sensor noise too. A surface that is
+    // conspicuously cleaner than everything around it is the tell that gives
+    // away a composite.
+    this.addGrain(this.tearCap.material as MeshStandardMaterial)
     this.turntable.add(this.shell.batch)
 
     // A tray for fallen pieces to land on and stay.
@@ -513,45 +598,66 @@ export class ButterScene {
     // this walks the whole index buffer.
     if (core.componentGeneration !== this.splitGeneration) {
       this.splitGeneration = core.componentGeneration
-      this.splitIndex(core, this.core, this.coreBindings!)
-      this.splitIndex(core, this.pickProxy, this.proxyBindings!)
+      this.resplit(core)
+    }
+
+    // The lid follows the body every frame, not only when the partition
+    // changes: the halves go on deforming long after they part. It is a gather
+    // over ~170 vertices against the 5,883 the core itself skins.
+    if (this.capData && this.capPositions) {
+      writeCapPositions(this.capData, arr, this.capPositions)
+      const attr = this.tearCap.geometry.getAttribute('position')
+      attr.needsUpdate = true
+      this.tearCap.geometry.computeVertexNormals()
     }
   }
 
-  /** Degenerate every triangle whose corners ended up in different pieces. */
-  private splitIndex(
-    core: CoreLattice,
-    mesh: Mesh,
-    bindings: readonly LatticeBinding[],
-  ): void {
-    const index = mesh.geometry.getIndex()
-    if (!index) return
-    let rest = this.indexRest.get(mesh)
-    if (!rest) {
-      rest = Uint32Array.from(index.array as ArrayLike<number>)
-      this.indexRest.set(mesh, rest)
-    }
-    const live = index.array as Uint32Array
+  /**
+   * Re-cut both meshes for a partition that has just changed.
+   *
+   * The wall loses every triangle spanning two pieces — stretched across the gap
+   * they read as webbing holding the halves together, and on the pick proxy that
+   * webbing is solid to a raycast, so fingers would grab a surface that is not
+   * there. What replaces them is a lid: its own mesh for the core, so the break
+   * can carry its own normals and its own material, and extra triangles in the
+   * proxy's own buffer, because a raycast target needs neither.
+   */
+  private resplit(core: CoreLattice): void {
+    const coreBindings = this.coreBindings!
+    const comp = new Int32Array(coreBindings.length)
+    for (let i = 0; i < comp.length; i++) comp[i] = core.componentAt(coreBindings[i]!)
 
-    // One component means nothing can straddle anything: restore and leave.
-    if (core.componentCount === 1) {
-      live.set(rest)
-      index.needsUpdate = true
-      return
-    }
-
-    const comp = new Int32Array(bindings.length)
-    for (let i = 0; i < bindings.length; i++) comp[i] = core.componentAt(bindings[i]!)
-    for (let t = 0; t < rest.length; t += 3) {
-      const a = rest[t]!
-      const b = rest[t + 1]!
-      const c = rest[t + 2]!
-      const straddles = comp[a] !== comp[b] || comp[b] !== comp[c]
-      live[t] = a
-      live[t + 1] = straddles ? a : b
-      live[t + 2] = straddles ? a : c
-    }
+    const index = this.core.geometry.getIndex()!
+    splitWallIndex(this.coreTopo, comp, index.array as Uint32Array)
     index.needsUpdate = true
+
+    const proxyBindings = this.proxyBindings!
+    const pComp = new Int32Array(proxyBindings.length)
+    for (let i = 0; i < pComp.length; i++) pComp[i] = core.componentAt(proxyBindings[i]!)
+
+    const pIndex = this.pickProxy.geometry.getIndex()!
+    const buffer = pIndex.array as Uint32Array
+    const wall = splitWallIndex(this.proxyTopo, pComp, buffer)
+    const fan = capRimFanIndex(this.proxyTopo, pComp, buffer.subarray(wall))
+    pIndex.needsUpdate = true
+    this.pickProxy.geometry.setDrawRange(0, wall + fan)
+
+    // A body that has re-joined — or never parted — has no holes, and the lid
+    // goes away rather than being drawn empty.
+    const data = buildCapMesh(this.coreTopo, comp)
+    this.capData = data
+    this.tearCap.visible = data !== null
+    if (!data) return
+
+    // A fresh geometry per tear rather than a buffer with headroom: tears are
+    // rare, the lid is ~170 vertices, and sizing it exactly keeps the one number
+    // that matters — how many triangles the break is made of — honest.
+    this.capPositions = new Float32Array(data.vertexCount * 3)
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', new Float32BufferAttribute(this.capPositions, 3))
+    geometry.setIndex(new Uint32BufferAttribute(data.index, 1))
+    this.tearCap.geometry.dispose()
+    this.tearCap.geometry = geometry
   }
 
   /**
@@ -761,9 +867,13 @@ export class ButterScene {
   dispose(): void {
     this.coreBindings = null
     this.proxyBindings = null
+    this.capData = null
+    this.capPositions = null
     this.pickProxy.geometry.dispose()
     this.core.geometry.dispose()
     ;(this.core.material as MeshPhysicalMaterial).dispose()
+    this.tearCap.geometry.dispose()
+    ;(this.tearCap.material as MeshStandardMaterial).dispose()
     this.shell.dispose()
     this.envTarget?.dispose()
     this.envTarget = null

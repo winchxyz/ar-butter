@@ -6,6 +6,7 @@ import { buildStickGeometry, DEFAULT_STICK } from './stickGeometry'
 import {
   buildCapMesh,
   buildCapTopology,
+  capRimFanIndex,
   signedVolumeMm3,
   splitWallIndex,
   weldedEdgeAudit,
@@ -540,6 +541,65 @@ describe('tear caps — a torn piece is a solid, not a tube', () => {
     expect(wallCount).toBe(index.length)
     expect(Array.from(wall)).toEqual(Array.from(index))
     expect(buildCapMesh(topo, whole)).toBeNull()
+  })
+
+  it('closes the pick proxy too, with no vertices it does not already have', () => {
+    // The proxy is invisible and is the thing every fingertip and the mouse grab
+    // actually raycast against. Left open, a finger aimed at the cut face sails
+    // through the mouth and hits the inside of the far wall — the same defect as
+    // the visible one, in the layer where it is felt rather than seen. It gets
+    // the rim-anchored fan because a fold costs a ray nothing.
+    const PROXY = { ...DEFAULT_STICK, segmentsU: 40, segmentsV: 20 }
+    const geometry = buildStickGeometry(PROXY)
+    const rest = Float32Array.from(geometry.getAttribute('position').array as Float32Array)
+    const index = Uint32Array.from(geometry.getIndex()!.array as ArrayLike<number>)
+    const topo = buildCapTopology(index, rest)
+
+    const core = new CoreLattice(CORE_MESH, BUTTER_PLASTIC, FLOATING_CORE)
+    const bindings = buildBindings(core, rest)
+    const nx = core.config.nx
+    core.cut(8)
+    const raw = core as unknown as { vel: Float32Array }
+    for (let i = 0; i < core.count; i++) raw.vel[i * 3] = i % nx >= 8 ? 0.25 : -0.25
+    for (let f = 0; f < 60; f++) core.step(PHYSICS_DT, [])
+
+    const comp = new Int32Array(bindings.length)
+    for (let i = 0; i < bindings.length; i++) comp[i] = core.componentAt(bindings[i]!)
+
+    // Exactly the buffer the renderer allocates: the wall, plus headroom the
+    // fan is proven never to overrun.
+    const buffer = new Uint32Array(topo.index.length * 2)
+    const wallCount = splitWallIndex(topo, comp, buffer)
+    const capCount = capRimFanIndex(topo, comp, buffer.subarray(wallCount))
+    expect(capCount).toBeGreaterThan(0)
+
+    const positions = new Float32Array(rest.length)
+    const v = new Vector3()
+    for (let i = 0; i < bindings.length; i++) {
+      core.sample(bindings[i]!, v)
+      positions[i * 3] = v.x
+      positions[i * 3 + 1] = v.y
+      positions[i * 3 + 2] = v.z
+    }
+
+    for (let p = 0; p < core.componentCount; p++) {
+      const idx: number[] = []
+      for (let i = 0; i + 2 < wallCount + capCount; i += 3) {
+        const a = buffer[i]!
+        const b = buffer[i + 1]!
+        const c = buffer[i + 2]!
+        if (a === b || b === c || c === a) continue
+        if (comp[a] !== p) continue
+        idx.push(a, b, c)
+      }
+      if (idx.length < 3 * 12) continue
+      const audit = weldedEdgeAudit(topo.weld, topo.weldCount, Uint32Array.from(idx), idx.length)
+      console.log(
+        `proxy piece ${p}: ${idx.length / 3} tris, boundary ${audit.boundary}, ` +
+          `volume ${signedVolumeMm3(positions, Uint32Array.from(idx), idx.length).toFixed(0)} mm3`,
+      )
+      expect(audit.boundary).toBe(0)
+    }
   })
 
   it('caps a clean planar cut too, not just a ragged pull', () => {
