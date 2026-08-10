@@ -18,6 +18,8 @@ import { Shell } from './sim3d/shell'
 import { ShellSim, type FractureEvent } from './sim3d/shellSim'
 import { Camera, CameraError } from './input/camera'
 import { HandContactMapper } from './input/handContacts'
+import { handOpenness } from './input/handPose'
+import { LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
 import { HandOverlay } from './input/handOverlay'
 import { HandTracker } from './input/handTracker'
@@ -92,8 +94,10 @@ function rebuild(next: CoatingMaterial): void {
 const handModel = new HandInputModel()
 const handMapper = new HandContactMapper()
 let camera: Camera | null = null
+const cameraPanel = document.getElementById('camera-panel') as HTMLElement
+const cameraHint = document.getElementById('camera-hint') as HTMLElement
 const overlay = new HandOverlay(
-  document.getElementById('camera-panel') as HTMLElement,
+  cameraPanel,
   document.getElementById('camera-video') as HTMLVideoElement,
   document.getElementById('camera-overlay') as HTMLCanvasElement,
   document.getElementById('camera-hint') as HTMLElement,
@@ -113,6 +117,19 @@ let spin = 0
 let grabbing = false
 let muted = false
 let handRotating = false
+/**
+ * Augmented: the butter lives in the player's own room, over the camera image.
+ *
+ * On by default the moment hands are chosen, because it is the whole point of
+ * using hands — squishing something that appears to be in front of you is a
+ * different act from steering an object in a box somewhere else. `A` toggles
+ * back to the studio.
+ */
+let augmented = false
+/** Has the butter been called into the room yet? */
+let spawned = false
+/** How long the summoning gesture has been held, ms. */
+let openFor = 0
 
 canvas.addEventListener('pointermove', (e) => {
   const rect = canvas.getBoundingClientRect()
@@ -145,6 +162,8 @@ window.addEventListener('keydown', (e) => {
     audio.setMuted(muted)
   } else if (key === 'f' && tracker) {
     mode = mode === 'camera' ? 'mouse' : 'camera'
+  } else if (key === 'a' && mode === 'camera') {
+    setAugmented(!augmented)
   } else if (key === 's') {
     // Cycle how much of the shell clings instead of dropping. The coating's own
     // `adhesion` is the default; this overrides it so the same stick can be
@@ -320,8 +339,95 @@ const _hit = new Vector3()
 let mouseGripActive = false
 let grabPlaneZ = 0
 
+/**
+ * Call the butter into the room with an open palm.
+ *
+ * The gesture has to be one the hand does not make by accident while doing
+ * everything else the toy asks of it — pressing, pinching, pulling apart — and a
+ * flat open palm is the only pose in that set that is unambiguously NOT any of
+ * them. It is also the natural thing to do when you are about to be handed
+ * something.
+ *
+ * `handOpenness` is a ratio of two distances within the same hand, so it does
+ * not care how far away the hand is or how big it is: measured on the shipped
+ * tracker, a flat palm sits near 2.4, a relaxed hand near 1.9, a fist near 1.2.
+ * The 0.55 s dwell is what stops a hand PASSING THROUGH open on its way from a
+ * pinch to a fist from summoning anything.
+ */
+const SUMMON_OPENNESS = 2.15
+const SUMMON_DWELL_MS = 550
+
+function updateSummon(frame: InputFrame): void {
+  const hand = frame.hands.find((h) => h.confidence > 0.5 && handOpenness(h.world) > SUMMON_OPENNESS)
+  if (!hand) {
+    openFor = 0
+    return
+  }
+  openFor += PHYSICS_DT * 1000
+  if (openFor < SUMMON_DWELL_MS) return
+
+  // In the palm, not at a fingertip: the middle knuckle is the steadiest point
+  // on an open hand and it is where you would expect something to be put.
+  const px = (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
+  const py = (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
+  _summonNdc.set(px / Math.max(scene.aspect, 0.001), py)
+  raycaster.setFromCamera(_summonNdc, scene.camera)
+  _plane.set(_planeNormal, 0)
+  if (!raycaster.ray.intersectPlane(_plane, _hitPoint)) return
+
+  const local = scene.turntable.worldToLocal(_hitPoint.clone())
+  core.moveTo(local.x, local.y, local.z)
+  // The shell rides the lattice, so it arrives too — but its zero-strain
+  // reference was captured somewhere else and a teleport is not a strain.
+  sim.rebaseline()
+  spawned = true
+  openFor = 0
+  setSceneVisible(true)
+}
+
+function setAugmented(on: boolean): void {
+  augmented = on
+  scene.setAugmented(on)
+  cameraPanel.classList.toggle('ar', on)
+  // No floor and much wider walls: the room is the player's, and the visible
+  // frame is 577 mm across rather than the studio's 165 mm.
+  if (on) core.setBounds(-Infinity, 0.32, 0.32)
+  else core.setBounds(trayYFor(shape), 0.14, 0.05)
+  if (on) {
+    // Called in by gesture, not present from the start. A stick of butter
+    // already hanging in the room before the player has done anything reads as
+    // a bug in the compositing rather than as an invitation.
+    spawned = false
+    openFor = 0
+    setSceneVisible(false)
+  } else {
+    spawned = true
+    setSceneVisible(true)
+    core.moveTo(0, 0, 0)
+    sim.rebaseline()
+  }
+}
+
+function setSceneVisible(on: boolean): void {
+  scene.core.visible = on
+  scene.shell.batch.visible = on
+}
+
+const _summonNdc = new Vector2()
+
 function currentContacts(): SphereContact[] {
   if (mode === 'camera') {
+    // Nothing to touch until it has been called in. Contacts are skipped rather
+    // than merely hidden: an invisible object that still dents is worse than no
+    // object, and the pick proxy would happily answer raycasts.
+    if (augmented && !spawned) {
+      handModel.aspect = scene.aspect
+      const frame = handModel.sample(performance.now())
+      tracking = frame.tracking
+      lastFrame = frame
+      updateSummon(frame)
+      return []
+    }
     // MUST be kept in sync with the viewport. The input model multiplies
     // landmark x by this to reach stage space, and the mapper divides by it
     // again to get back to NDC; if it is left at its default of 1 while the
@@ -497,6 +603,16 @@ function frame(now: number): void {
 
   if (mode === 'camera' && lastFrame) {
     overlay.draw(lastFrame.hands, tracking, scene.aspect)
+    // The gesture is only discoverable if it is written down. Progress rather
+    // than a static line, so a hand that is open but not open ENOUGH — or that
+    // keeps drifting closed — tells the player which of the two it is.
+    if (augmented && !spawned) {
+      cameraHint.textContent = tracking
+        ? openFor > 0
+          ? `hold it… ${'▮'.repeat(Math.round((openFor / SUMMON_DWELL_MS) * 8))}`
+          : 'open your palm to the camera'
+        : 'looking for a hand…'
+    }
     // Markers ON the object. The preview proves the fingers are tracked; only
     // these say what that means for the butter, which is the difference between
     // aiming and guessing.
@@ -593,6 +709,7 @@ async function startCamera(): Promise<void> {
   // "hand out of frame" and "tracking fine but aimed elsewhere" are the same
   // experience: nothing happens and there is no way to tell why.
   overlay.attach(camera.video)
+  setAugmented(true)
   begin()
 }
 

@@ -1141,6 +1141,53 @@ export class CoreLattice {
     this.motion = 0
   }
 
+  /**
+   * Swap the playfield the body lives in.
+   *
+   * The studio has a tray to rest on and walls a few centimetres out, both
+   * sized for a 165 mm macro frame. A player's own room has neither: an
+   * invisible floor halfway up the picture is a bug you can see — measured, a
+   * body summoned 30 mm below centre was shoved back up to -1 mm by a tray that
+   * was no longer being drawn — and walls at 140 mm would stop the butter dead
+   * a third of the way across a 577 mm view.
+   *
+   * `trayY` of -Infinity is how the ground is switched off: solveGround's own
+   * `depth <= 0` test then skips every node, with no branch added to the loop.
+   * Call before any grip is taken, since a grip freezes its reach against these
+   * numbers at commit.
+   */
+  setBounds(trayY: number, boundX: number, boundYTop: number): void {
+    const c = this.config as { trayY: number; boundX: number; boundYTop: number }
+    c.trayY = trayY
+    c.boundX = boundX
+    c.boundYTop = boundYTop
+  }
+
+  /**
+   * Put the whole body somewhere else, instantly and without deforming it.
+   *
+   * `prev` travels with `pos`, so this is a teleport rather than a shove: no
+   * velocity is created and nothing is strained. Shape matching is built around
+   * the current centroid, and the shell samples the lattice, so both follow for
+   * free. The rest shape is deliberately NOT moved — it is stored as offsets
+   * about the body's own centre and has no opinion about where that centre is.
+   */
+  moveTo(x: number, y: number, z: number): void {
+    const c = this.centroid(_moveTmp)
+    const dx = x - c.x
+    const dy = y - c.y
+    const dz = z - c.z
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3
+      this.pos[i3] = this.pos[i3]! + dx
+      this.pos[i3 + 1] = this.pos[i3 + 1]! + dy
+      this.pos[i3 + 2] = this.pos[i3 + 2]! + dz
+      this.prev[i3] = this.prev[i3]! + dx
+      this.prev[i3 + 1] = this.prev[i3 + 1]! + dy
+      this.prev[i3 + 2] = this.prev[i3 + 2]! + dz
+    }
+  }
+
   /** Bind an arbitrary rest-space point to the lattice, once, at load. */
   bind(x: number, y: number, z: number): LatticeBinding {
     const gx = (x - this.origin.x) / this.cell.x
@@ -2550,6 +2597,7 @@ function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null 
   return Number.isFinite(out[0]!) ? out : null
 }
 
+const _moveTmp = new Vector3()
 const _apq = new Float64Array(9)
 const _rot = new Float64Array(9)
 const _polarTmp = new Float64Array(9)

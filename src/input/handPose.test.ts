@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   cross,
+  handOpenness,
   dot,
   landmark,
   length,
@@ -17,7 +18,7 @@ import {
   type Mat3,
   type Vec3,
 } from './handPose'
-import { LM } from './landmarks'
+import { LANDMARK_COUNT, LM } from './landmarks'
 import { makeHand } from './testing'
 
 const RIGHT = (m: Mat3): Vec3 => [m[0]!, m[1]!, m[2]!]
@@ -213,3 +214,54 @@ describe('vector helpers', () => {
     expect(middle[1]).toBeGreaterThan(wrist[1])
   })
 })
+
+describe('handOpenness', () => {
+  /** A hand whose fingers are extended by `reach` times the palm span. */
+  function poseWorld(reach: number): Float32Array {
+    const w = new Float32Array(LANDMARK_COUNT * 3)
+    // Wrist at the origin, middle knuckle one unit along +y: the palm span the
+    // ratio normalises by.
+    w[LM.MIDDLE_MCP * 3 + 1] = 1
+    for (const [tip, spread] of [
+      [LM.THUMB_TIP, -0.6],
+      [LM.INDEX_TIP, -0.2],
+      [LM.MIDDLE_TIP, 0],
+      [LM.RING_TIP, 0.2],
+      [LM.PINKY_TIP, 0.45],
+    ] as const) {
+      w[tip * 3] = spread * reach
+      w[tip * 3 + 1] = reach
+    }
+    return w
+  }
+
+  it('separates a spread palm from a curled hand', () => {
+    // The summoning gesture must not fire on any pose the toy already asks for.
+    // Both terms come from the same hand, so the ratio is free of scale and of
+    // distance from the lens — which is the whole reason it reads `world` and
+    // not the pixel positions.
+    const fist = handOpenness(poseWorld(0.75))
+    const relaxed = handOpenness(poseWorld(1.6))
+    const open = handOpenness(poseWorld(2.3))
+    expect(fist).toBeLessThan(relaxed)
+    expect(relaxed).toBeLessThan(open)
+    // The shipped threshold is 2.15. A curled hand and a relaxed one must both
+    // sit clear of it, or the butter appears while the player is squeezing.
+    expect(fist).toBeLessThan(2.15)
+    expect(relaxed).toBeLessThan(2.15)
+    expect(open).toBeGreaterThan(2.15)
+  })
+
+  it('does not care how big the hand is', () => {
+    const small = poseWorld(2.3)
+    const large = new Float32Array(small.length)
+    for (let i = 0; i < small.length; i++) large[i] = small[i]! * 3.7
+    expect(handOpenness(large)).toBeCloseTo(handOpenness(small), 6)
+  })
+
+  it('returns 0 rather than NaN when there are no world landmarks', () => {
+    expect(handOpenness(new Float32Array(0))).toBe(0)
+    expect(handOpenness(new Float32Array(LANDMARK_COUNT * 3))).toBe(0)
+  })
+})
+

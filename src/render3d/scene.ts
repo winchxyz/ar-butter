@@ -71,6 +71,9 @@ export class ButterScene {
   private splitGeneration = -1
   /** Pre-filtered studio environment. Owned here so dispose() can free it. */
   private envTarget: WebGLRenderTarget | null = null
+  /** The surface the object rests on. Hidden when the room is a real room. */
+  private readonly tray: Mesh
+  private augmented = false
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -82,6 +85,8 @@ export class ButterScene {
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
+      // For the augmented mode, where the webcam image shows through.
+      alpha: true,
     })
     this.renderer.outputColorSpace = SRGBColorSpace
     // NEUTRAL, not ACESFilmic. ACES pre-multiplies by exposure/0.6, so the old
@@ -177,6 +182,7 @@ export class ButterScene {
     // under it before this: 1 level out of 255.
     tray.receiveShadow = true
     this.scene.add(tray)
+    this.tray = tray
 
     this.core.castShadow = true
     this.core.receiveShadow = true
@@ -510,13 +516,65 @@ export class ButterScene {
     index.needsUpdate = true
   }
 
+  /**
+   * Put the object in the player's own room instead of a studio.
+   *
+   * Three things have to change together or it reads as a sticker. The backdrop
+   * and the tray go, because the real room already has both and a painted
+   * horizon behind a live camera image is instantly wrong. The clear alpha goes
+   * to zero so the webcam shows through. And the lens widens: the studio rig is
+   * a 16-degree macro at 0.33 m, which frames 165 mm, and against a hand at
+   * arm's length that would make a stick of butter look about a metre long.
+   *
+   * Alignment needs no calibration and gets none. Hand landmarks arrive in
+   * normalised image coordinates, the video fills the viewport, and contacts are
+   * already placed by raycasting the object's plane through those same
+   * coordinates — so a fingertip and the butter under it land on the same pixel
+   * whatever the webcam's real field of view is. What the lens choice sets is
+   * SIZE, not position, and it is an assumption about the player rather than a
+   * measurement: hands about half a metre out, in a frame about 580 mm across,
+   * which is a 60-degree horizontal view. A stick then covers a fifth of the
+   * width, which is what it does in the reference footage.
+   */
+  setAugmented(on: boolean): void {
+    this.augmented = on
+    this.scene.background = on ? null : new Color(0x9b8f80)
+    this.renderer.setClearAlpha(on ? 0 : 1)
+    this.tray.visible = !on
+    this.core.castShadow = !on
+    this.shell.batch.castShadow = !on
+    this.applyLens()
+  }
+
+  /** Frame the object for whichever room it is in. */
+  private applyLens(): void {
+    const cam = this.camera
+    if (this.augmented) {
+      cam.position.set(0, 0, AR_DISTANCE)
+      cam.lookAt(0, 0, 0)
+      // Horizontal field first, then convert: the frame width is what sets how
+      // big the butter looks next to a hand, and the viewport aspect varies.
+      const halfW = Math.tan(AR_HORIZONTAL_FOV / 2) * AR_DISTANCE
+      const halfH = halfW / Math.max(this.aspect, 0.001)
+      cam.fov = 2 * Math.atan(halfH / AR_DISTANCE) * (180 / Math.PI)
+    } else {
+      cam.position.set(0, 0.075, 0.33)
+      cam.lookAt(0, -0.004, 0)
+      cam.fov = 16
+    }
+    cam.aspect = this.aspect
+    cam.updateProjectionMatrix()
+  }
+
   resize(width: number, height: number): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     this.renderer.setPixelRatio(dpr)
     this.renderer.setSize(width, height, false)
     this.aspect = height > 0 ? width / height : 1
-    this.camera.aspect = this.aspect
-    this.camera.updateProjectionMatrix()
+    // Through applyLens, not straight onto the camera: in the augmented mode the
+    // vertical field is DERIVED from the horizontal one, so a window that
+    // changes shape must not silently change how big the butter looks.
+    this.applyLens()
   }
 
   render(): void {
@@ -546,5 +604,10 @@ export class ButterScene {
     void this.canvas
   }
 }
+
+/** Where the player's hands are assumed to be, metres from the lens. */
+const AR_DISTANCE = 0.5
+/** Assumed webcam horizontal field of view, radians. */
+const AR_HORIZONTAL_FOV = (60 * Math.PI) / 180
 
 const _v = new Vector3()

@@ -320,3 +320,25 @@ export class OrientationAccumulator {
     this.momentum = [0, 0, 0]
   }
 }
+
+/**
+ * How open a hand is, from the metric landmarks: 1 at rest, larger when spread.
+ *
+ * Mean fingertip-to-wrist distance over the wrist-to-middle-knuckle distance.
+ * Both terms come from the SAME hand, so the ratio is free of scale and of how
+ * far the hand is from the lens — which the raw pixel positions are not, and
+ * which is the whole reason this reads `world` rather than `points`.
+ *
+ * Measured on the shipped tracker: a flat open palm sits around 2.4, a relaxed
+ * hand around 1.9, a closed fist around 1.2.
+ */
+export function handOpenness(world: Float32Array): number {
+  if (world.length < 63) return 0
+  const wrist = landmark(world, LM.WRIST)
+  const span = length(sub(landmark(world, LM.MIDDLE_MCP), wrist))
+  if (span < EPS) return 0
+  const tips = [LM.THUMB_TIP, LM.INDEX_TIP, LM.MIDDLE_TIP, LM.RING_TIP, LM.PINKY_TIP]
+  let sum = 0
+  for (const t of tips) sum += length(sub(landmark(world, t), wrist))
+  return sum / tips.length / span
+}

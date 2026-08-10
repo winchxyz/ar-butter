@@ -24,6 +24,8 @@
 
       #stage { position: fixed; inset: 0; }
       #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+      /* The butter is drawn OVER the room, so the canvas has to sit above it. */
+      #scene { z-index: 2; }
 
       /*
        * Camera preview. The whole point is that the player can SEE what is
@@ -48,6 +50,35 @@
         pointer-events: none;
       }
       #camera-panel[hidden] { display: none; }
+
+      /*
+       * Augmented: the preview stops being a preview and becomes the room. Full
+       * bleed, behind the canvas, and the skeleton overlay comes off — you are
+       * looking at your own hands, and a wireframe drawn over them is noise
+       * rather than reassurance. The corner panel earns its keep only while the
+       * butter lives in a studio somewhere else.
+       */
+      #camera-panel.ar {
+        inset: 0;
+        right: auto;
+        bottom: auto;
+        width: 100%;
+        height: 100%;
+        aspect-ratio: auto;
+        border-radius: 0;
+        opacity: 1;
+        box-shadow: none;
+        background: #000;
+        z-index: 1;
+      }
+      #camera-panel.ar #camera-overlay { display: none; }
+      #camera-panel.ar #camera-hint {
+        background: none;
+        bottom: 1.2rem;
+        font-size: 13px;
+        color: rgba(255, 255, 255, 0.75);
+        text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+      }
       #camera-panel video,
       #camera-panel canvas {
         position: absolute;
@@ -70,6 +101,7 @@
       }
 
       #hud {
+        z-index: 3;
         position: absolute;
         left: 1.25rem;
         top: 1.1rem;
