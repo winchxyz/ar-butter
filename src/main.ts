@@ -640,8 +640,9 @@ async function toggleRecording(): Promise<void> {
 const recordHint = document.getElementById('record-hint') as HTMLElement
 
 function setSceneVisible(on: boolean): void {
-  scene.core.visible = on
-  scene.shell.batch.visible = on
+  // One call, because the object is more than two meshes now — the break lid
+  // was left behind by the two-line version and hung in the room on its own.
+  scene.setObjectVisible(on)
 }
 
 const _summonNdc = new Vector2()
@@ -1176,7 +1177,9 @@ if (import.meta.env.DEV) {
         root.scale.setScalar(scaleTo)
         root.position.copy(centre).multiplyScalar(-scaleTo)
 
-        scene.core.visible = false
+        // The authored model stands in for the core, so the break lid goes with
+        // the core rather than being left floating inside someone else's mesh.
+        scene.setObjectVisible(false)
         scene.shell.batch.visible = showShell
         scene.turntable.add(root)
         Object.assign(window, { __model: root })

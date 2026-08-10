@@ -647,7 +647,7 @@ export class ButterScene {
     // goes away rather than being drawn empty.
     const data = buildCapMesh(this.coreTopo, comp)
     this.capData = data
-    this.tearCap.visible = data !== null
+    this.syncCapVisibility()
     if (!data) return
 
     // A fresh geometry per tear rather than a buffer with headroom: tears are
@@ -697,6 +697,34 @@ export class ButterScene {
    * which is a 60-degree horizontal view. A stick then covers a fifth of the
    * width, which is what it does in the reference footage.
    */
+  /**
+   * Show or hide the object — ALL of it.
+   *
+   * In the room the butter is not present until the player calls it in, because
+   * a stick already hanging in the kitchen reads as a bug in the compositing
+   * rather than as an invitation. That gate used to be two lines in `main.ts`
+   * naming the core and the shell, and adding a third mesh to the object
+   * silently escaped it: measured in the room before summoning, the object drew
+   * 0 pixels and the break lid drew 3,727 of them, hanging alone in the player's
+   * room with nothing attached to it.
+   *
+   * One owner, so the next mesh added to the object cannot repeat it. The lid's
+   * visibility is DERIVED — it is drawn only when the object is shown and there
+   * is actually a tear to cover.
+   */
+  setObjectVisible(on: boolean): void {
+    this.objectVisible = on
+    this.core.visible = on
+    this.shell.batch.visible = on
+    this.syncCapVisibility()
+  }
+
+  private objectVisible = true
+
+  private syncCapVisibility(): void {
+    this.tearCap.visible = this.objectVisible && this.capData !== null
+  }
+
   setAugmented(on: boolean): void {
     this.augmented = on
     if (!on) this.restoreStudioLight()
