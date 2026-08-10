@@ -856,12 +856,12 @@ export class ShellSim {
     // clings. One clinging plate anchors the whole sheet, which is what makes
     // the sticky modes read as wax that has cracked all over and stayed put.
     const widest = new Float64Array(n)
-    const clings = new Uint8Array(n)
+    const clings = new Int32Array(n)
     const cracked = new Uint8Array(n)
     for (let i = 0; i < n; i++) {
       if (this.shardState[i] === SHARD_FALLING) continue
       const root = this.findRoot(i)
-      if (this.cling[i]) clings[root] = 1
+      if (this.cling[i]) clings[root]!++
       if (this.shardState[i] === SHARD_CRACKED) cracked[root] = 1
       for (const b of shell.bondsOf(i)) {
         if (!shell.bondOpen[b]) continue
@@ -881,7 +881,22 @@ export class ShellSim {
       if (this.shardState[i] !== SHARD_CRACKED) continue
       const root = this.findRoot(i)
       if (root === mainRoot) continue
-      if (clings[root]) continue
+      // Adhesion holds a piece in PROPORTION, not absolutely.
+      //
+      // One clinging plate used to anchor a whole component, and that is why
+      // sheets never came off however well the crack enclosed them. It is
+      // arithmetic: hard wax clings at 0.35, so the chance a 24-plate component
+      // contains no clinging plate at all is 0.65^24, about two in ten thousand.
+      // Measured on the shipping build, the largest component of a squeeze was
+      // 24 plates with a widest boundary gap of 4.25 mm against a GAP_TO_FALL of
+      // 1.5 — long past ready to leave — and held by six of its own plates.
+      //
+      // Real adhesion fails progressively, and a big sheet has leverage a single
+      // plate does not: the parted majority peels the stuck minority off. A
+      // component goes when fewer than half of it is still stuck. At full
+      // stickiness every plate clings, the fraction is 1, and nothing leaves
+      // unaided — which is what that mode is for.
+      if (clings[root]! * 2 >= size[root]!) continue
       if (!cracked[root]) continue
       // A piece of one plate with no closed bonds left is held by adhesion
       // alone and goes as soon as the core stops supporting it; a piece with
