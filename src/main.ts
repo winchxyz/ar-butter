@@ -646,6 +646,52 @@ if (import.meta.env.DEV) {
           massG: +(core.totalMass * 1000).toFixed(2),
         }
       },
+      /**
+       * Grab both ends and pull, from the console — the tearing counterpart of
+       * dragTest. Hands cannot be relied on to reproduce a tear on demand, and
+       * judging whether a tear LOOKS right needs one on screen to look at.
+       */
+      tearTest: (seconds = 6, speed = 0.06, stopAtSplit = true) => {
+        const c = core.centroid(new Vector3())
+        const gx = (DEFAULT_STICK.length / 2) * 0.75
+        core.addGrip(101, c.x - gx, c.y, c.z, 0.03, 14)
+        core.addGrip(102, c.x + gx, c.y, c.z, 0.03, 14)
+        let gl = c.x - gx
+        let gr = c.x + gx
+        const trace: Array<{ t: number; pieces: number; live: number }> = []
+        const frames = Math.round(seconds / PHYSICS_DT)
+        for (let f = 0; f < frames; f++) {
+          // Stopping AT the split leaves the pieces where the tear put them.
+          // Keep pulling and the hands carry them clean out of a 165 mm frame
+          // within a second, which is why the first look at this showed an
+          // empty shot and a lot of loose wax.
+          if (stopAtSplit && core.componentCount > 1) {
+            core.releaseGrip(101)
+            core.releaseGrip(102)
+            break
+          }
+          gl -= speed * PHYSICS_DT
+          gr += speed * PHYSICS_DT
+          core.moveGrip(101, gl, c.y, c.z)
+          core.moveGrip(102, gr, c.y, c.z)
+          core.beginFrame()
+          core.step(PHYSICS_DT, [])
+          sim.step(PHYSICS_DT)
+          if (f % 60 === 0) {
+            trace.push({
+              t: +(f * PHYSICS_DT).toFixed(2),
+              pieces: core.componentCount,
+              live: core.liveEdgeCount,
+            })
+          }
+        }
+        return { trace, pieces: core.componentCount, live: core.liveEdgeCount }
+      },
+      /** Let go of whatever tearTest grabbed, so the pieces are free. */
+      release: () => {
+        core.releaseGrip(101)
+        core.releaseGrip(102)
+      },
       setCoating: (id: string) => rebuild(COATINGS.find((c) => c.id === id) ?? HARD_WAX),
       /**
        * Drop the authored butter model into the scene in place of the

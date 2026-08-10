@@ -38,6 +38,15 @@ const MAX_AWAKE = 32
 const MAX_NUDGE_SPEED = 1.2
 const MAX_NUDGE_SPIN = 25
 
+/**
+ * Height above the tray below which a resting plate counts as grounded.
+ *
+ * A plate is about 2 mm thick and lands at a tilt, so a few millimetres of
+ * clearance is ordinary; 8 mm is comfortably above that and far below the
+ * ~20 mm at which a plate would be sitting on top of the stick.
+ */
+const ALOFT = 0.008
+
 /** Half-width of the area a piece may end up in before it counts as lost. */
 const PLAY_HALF = 0.2
 
@@ -72,8 +81,9 @@ export class Debris {
   private trayY = 0
   private lastSpeed = new Map<number, number>()
   /** Kinematic stand-in for the stick, so debris does not fall through it. */
-  private obstacle: RigidBody | null = null
-  private readonly obstacleHalf = new Vector3()
+  /** One kinematic box per PIECE of the object. See syncObstacles. */
+  private readonly obstacles: RigidBody[] = []
+  private obstacleGeneration = -1
 
   readonly landings: DebrisLanding[] = []
 
@@ -125,19 +135,26 @@ export class Debris {
    * in mid-air beside the object. Measured, shedding the whole shell left 86 of
    * 150 plates hanging at up to +7 mm with the tray at -31 mm.
    *
-   * Retiring the oldest is the right trade: it has been settling longest, so it
-   * is the one most likely to already be at rest.
+   * Retiring the oldest GROUNDED body is the right trade: it has been settling
+   * longest, so it is the one most likely to be at rest, and the ground is the
+   * one support that cannot walk away. Retiring by age alone freezes plates that
+   * are still in the air or perched on the stick, and a perch moves — measured
+   * after a tear, 33 plates hung 50 mm over the tray with nothing beneath them.
+   * If every body is aloft there is nothing safe to freeze, so the spawn is
+   * refused instead and the caller leaves the plate attached.
    */
-  private makeRoom(): void {
+  private makeRoom(): boolean {
     const world = this.world
-    if (!world) return
-    const oldest = this.bodies.keys().next()
-    if (oldest.done) return
-    const body = this.bodies.get(oldest.value)!
-    world.removeRigidBody(body)
-    this.bodies.delete(oldest.value)
-    this.lastSpeed.delete(oldest.value)
-    this.retired.add(oldest.value)
+    if (!world) return false
+    for (const [shardIndex, body] of this.bodies) {
+      if (body.translation().y >= this.trayY + ALOFT) continue
+      world.removeRigidBody(body)
+      this.bodies.delete(shardIndex)
+      this.lastSpeed.delete(shardIndex)
+      this.retired.add(shardIndex)
+      return true
+    }
+    return false
   }
 
   spawn(s: DebrisSpawn): boolean {
@@ -145,7 +162,7 @@ export class Debris {
     const rapier = this.rapier
     if (!world || !rapier) return false
     if (this.bodies.has(s.shardIndex) || this.retired.has(s.shardIndex)) return false
-    if (this.bodies.size >= MAX_AWAKE) this.makeRoom()
+    if (this.bodies.size >= MAX_AWAKE && !this.makeRoom()) return false
 
     const collider = rapier.ColliderDesc.convexHull(s.hull)
     if (!collider) return false
@@ -215,7 +232,15 @@ export class Debris {
         continue
       }
 
-      if (body.isSleeping() || this.bodies.size > MAX_AWAKE * 2) {
+      // Retiring freezes a plate's matrix where it lies, forever. That is only
+      // safe once it is lying on the GROUND, which is the one support that
+      // cannot walk away. A plate that came to rest on the butter is resting on
+      // a kinematic box that moves — and measured after a tear, 21 detached
+      // plates hung 50 mm above the tray, asleep, because the butter they were
+      // sitting on had been pulled out from under them and nothing was left in
+      // the world to notice.
+      const grounded = t.y < this.trayY + ALOFT
+      if (grounded && (body.isSleeping() || this.bodies.size > MAX_AWAKE * 2)) {
         world.removeRigidBody(body)
         this.bodies.delete(shardIndex)
         this.retired.add(shardIndex)
@@ -303,27 +328,78 @@ export class Debris {
   }
 
   /**
-   * Track the stick itself as a kinematic box, so debris rests against it and
-   * can be swept off it instead of falling straight through the object it came
-   * from. An axis-aligned box is a coarse stand-in for a deforming lofted
-   * superellipse, but the alternative on offer was no collider at all.
+   * Track the object as one kinematic box PER PIECE, so debris rests against it
+   * and can be swept off it instead of falling through what it came from.
+   *
+   * Per piece, not per body, and that distinction is load-bearing. A single box
+   * fitted to every node spans the gap the instant the butter is torn in two,
+   * and debris happily settles on the middle of it: measured after a tear, 22
+   * plates lay in a row across empty air between halves 270 mm apart.
+   *
+   * Rapier cannot resize a collider, so the set is rebuilt whenever the
+   * partition changes — rare, and it is the only moment the sizes are wrong.
    */
-  syncObstacle(centre: Vector3, half: Vector3): void {
+  syncObstacles(
+    boxes: ReadonlyArray<{ centre: Vector3; half: Vector3 }>,
+    generation: number,
+  ): void {
     const world = this.world
     const rapier = this.rapier
     if (!world || !rapier) return
-    if (!this.obstacle) {
-      this.obstacle = world.createRigidBody(
-        rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(centre.x, centre.y, centre.z),
-      )
-      world.createCollider(
-        rapier.ColliderDesc.cuboid(half.x, half.y, half.z).setFriction(0.8).setRestitution(0.05),
-        this.obstacle,
-      )
-      this.obstacleHalf.copy(half)
+
+    if (generation !== this.obstacleGeneration || this.obstacles.length !== boxes.length) {
+      this.obstacleGeneration = generation
+      for (const body of this.obstacles) world.removeRigidBody(body)
+      this.obstacles.length = 0
+      for (const box of boxes) {
+        const body = world.createRigidBody(
+          rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(
+            box.centre.x,
+            box.centre.y,
+            box.centre.z,
+          ),
+        )
+        world.createCollider(
+          rapier.ColliderDesc.cuboid(box.half.x, box.half.y, box.half.z)
+            .setFriction(0.8)
+            .setRestitution(0.05),
+          body,
+        )
+        this.obstacles.push(body)
+      }
+      // Whatever was resting on the old boxes has just lost them.
+      this.wakeAloft()
       return
     }
-    this.obstacle.setNextKinematicTranslation({ x: centre.x, y: centre.y, z: centre.z })
+
+    let shifted = false
+    for (let i = 0; i < boxes.length; i++) {
+      const body = this.obstacles[i]!
+      const box = boxes[i]!
+      const at = body.translation()
+      if (
+        Math.hypot(at.x - box.centre.x, at.y - box.centre.y, at.z - box.centre.z) > 0.002
+      ) {
+        shifted = true
+      }
+      body.setNextKinematicTranslation({
+        x: box.centre.x,
+        y: box.centre.y,
+        z: box.centre.z,
+      })
+    }
+    // A sleeping body is not re-simulated just because the collider it was
+    // touching moved away, so a plate perched on the stick would stay asleep in
+    // the air while the stick walked out from under it.
+    if (shifted) this.wakeAloft()
+  }
+
+  private wakeAloft(): void {
+    for (const body of this.bodies.values()) {
+      if (!body.isSleeping()) continue
+      if (body.translation().y < this.trayY + ALOFT) continue
+      body.wakeUp()
+    }
   }
 
   get atCapacity(): boolean {
@@ -333,8 +409,9 @@ export class Debris {
   reset(): void {
     const world = this.world
     if (world) for (const body of this.bodies.values()) world.removeRigidBody(body)
-    if (world && this.obstacle) world.removeRigidBody(this.obstacle)
-    this.obstacle = null
+    if (world) for (const body of this.obstacles) world.removeRigidBody(body)
+    this.obstacles.length = 0
+    this.obstacleGeneration = -1
     this.bodies.clear()
     this.retired.clear()
     this.lost.clear()

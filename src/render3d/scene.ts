@@ -66,6 +66,9 @@ export class ButterScene {
   /** Same, for the invisible pick proxy — it has to follow the body too. */
   private readonly proxyRest: Float32Array
   private proxyBindings: LatticeBinding[] | null = null
+  /** Pristine index buffers, kept so a re-joined body can be restored. */
+  private readonly indexRest = new WeakMap<Mesh, Uint32Array>()
+  private splitGeneration = -1
   /** Pre-filtered studio environment. Owned here so dispose() can free it. */
   private envTarget: WebGLRenderTarget | null = null
 
@@ -132,6 +135,12 @@ export class ButterScene {
     )
     // Shrunk a hair so it never z-fights the inner faces of the shell plates.
     this.core.scale.setScalar(0.998)
+    // The bounding sphere is computed once, at the analytic rest pose, and the
+    // skinned vertices leave it the moment the body is torn in half and the
+    // pieces are carried apart — at which point the whole object is culled and
+    // vanishes. Recomputing it every frame costs more than never culling one
+    // mesh that is always on screen anyway.
+    this.core.frustumCulled = false
     this.turntable.add(this.core)
 
     this.coreRest = Float32Array.from(
@@ -244,12 +253,14 @@ export class ButterScene {
     key.shadow.mapSize.set(2048, 2048)
     // The object is 115 mm across, so the shadow camera is a few centimetres of
     // world, not the default 10 m. Leaving the default put the entire stick
-    // inside one texel.
+    // inside one texel. Sized for 115 mm PULLED APART, though: two halves
+    // carried off by two hands cover far more ground than the intact stick, and
+    // anything outside these bounds simply stops casting.
     const cam = key.shadow.camera
-    cam.left = -0.12
-    cam.right = 0.12
-    cam.top = 0.12
-    cam.bottom = -0.12
+    cam.left = -0.2
+    cam.right = 0.2
+    cam.top = 0.2
+    cam.bottom = -0.2
     cam.near = 0.2
     cam.far = 1.2
     cam.updateProjectionMatrix()
@@ -285,10 +296,10 @@ export class ButterScene {
     // decal; the spread beyond the footprint is what sells the contact.
     above.shadow.radius = 6
     const acam = above.shadow.camera
-    acam.left = -0.1
-    acam.right = 0.1
-    acam.top = 0.1
-    acam.bottom = -0.1
+    acam.left = -0.2
+    acam.right = 0.2
+    acam.top = 0.2
+    acam.bottom = -0.2
     acam.near = 0.5
     acam.far = 1.5
     acam.updateProjectionMatrix()
@@ -446,6 +457,57 @@ export class ButterScene {
     // Raycaster early-outs on the bounding sphere; without this the proxy keeps
     // the bounds it had at load and picks fail outside them.
     this.pickProxy.geometry.computeBoundingSphere()
+
+    // Skinning each vertex to its own piece is only half of a visible tear. The
+    // triangles BETWEEN the pieces still exist, and they stretch across the gap
+    // into a sheet of webbing that reads as "the butter is still attached" —
+    // and on the pick proxy that webbing is solid to a raycast, so fingers
+    // would grab a surface that is not there. Collapsing such a triangle to a
+    // point makes the rasteriser and the raycaster both drop it.
+    //
+    // Only on frames where the partition actually changed. Tears are rare and
+    // this walks the whole index buffer.
+    if (core.componentGeneration !== this.splitGeneration) {
+      this.splitGeneration = core.componentGeneration
+      this.splitIndex(core, this.core, this.coreBindings!)
+      this.splitIndex(core, this.pickProxy, this.proxyBindings!)
+    }
+  }
+
+  /** Degenerate every triangle whose corners ended up in different pieces. */
+  private splitIndex(
+    core: CoreLattice,
+    mesh: Mesh,
+    bindings: readonly LatticeBinding[],
+  ): void {
+    const index = mesh.geometry.getIndex()
+    if (!index) return
+    let rest = this.indexRest.get(mesh)
+    if (!rest) {
+      rest = Uint32Array.from(index.array as ArrayLike<number>)
+      this.indexRest.set(mesh, rest)
+    }
+    const live = index.array as Uint32Array
+
+    // One component means nothing can straddle anything: restore and leave.
+    if (core.componentCount === 1) {
+      live.set(rest)
+      index.needsUpdate = true
+      return
+    }
+
+    const comp = new Int32Array(bindings.length)
+    for (let i = 0; i < bindings.length; i++) comp[i] = core.componentAt(bindings[i]!)
+    for (let t = 0; t < rest.length; t += 3) {
+      const a = rest[t]!
+      const b = rest[t + 1]!
+      const c = rest[t + 2]!
+      const straddles = comp[a] !== comp[b] || comp[b] !== comp[c]
+      live[t] = a
+      live[t + 1] = straddles ? a : b
+      live[t + 2] = straddles ? a : c
+    }
+    index.needsUpdate = true
   }
 
   resize(width: number, height: number): void {

@@ -201,6 +201,9 @@ export class ShellSim {
   private readonly fatigueFloor: number
 
   readonly events: FractureEvent[] = []
+  /** Reused every frame; one entry per live piece of the core. */
+  private readonly boxPool: Array<{ centre: Vector3; half: Vector3 }> = []
+  private readonly obstacleBoxes: Array<{ centre: Vector3; half: Vector3 }> = []
 
   constructor(
     private readonly shell: Shell,
@@ -364,11 +367,22 @@ export class ShellSim {
     this.evaluateBonds(dt, pressed)
     this.updateComponents()
     if (this.debris?.ready) {
-      // Keep the stick's stand-in collider under the object so debris can rest
-      // against it rather than sinking through.
-      this.core.centroid(_v)
-      _v2.set(this.core.halfExtent(0), this.core.halfExtent(1), this.core.halfExtent(2))
-      this.debris.syncObstacle(_v, _v2)
+      // Keep a stand-in collider under each PIECE of the object so debris can
+      // rest against it rather than sinking through — or, once the butter has
+      // been torn, resting on a box stretched across the gap between halves.
+      this.obstacleBoxes.length = 0
+      for (let comp = 0; comp < this.core.componentCount; comp++) {
+        const slot =
+          this.boxPool[this.obstacleBoxes.length] ??
+          (this.boxPool[this.obstacleBoxes.length] = {
+            centre: new Vector3(),
+            half: new Vector3(),
+          })
+        if (this.core.componentBox(comp, slot.centre, slot.half)) {
+          this.obstacleBoxes.push(slot)
+        }
+      }
+      this.debris.syncObstacles(this.obstacleBoxes, this.core.componentGeneration)
       this.debris.step(dt, (shardIndex, p, q) => {
         _m.compose(p, q, _one).toArray(this.frames, shardIndex * 16)
         // Remember where physics last had it. THE fix for pieces that landed on
@@ -850,6 +864,5 @@ const _q = new Quaternion()
 const _m = new Matrix4()
 const _one = new Vector3(1, 1, 1)
 const _v = new Vector3()
-const _v2 = new Vector3()
 /** Shared, so a quiet frame allocates nothing. Never mutated. */
 const EMPTY_EVENTS: FractureEvent[] = []

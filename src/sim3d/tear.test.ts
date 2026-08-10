@@ -164,6 +164,19 @@ describe('CoreLattice tearing — the separation gate', () => {
     let gr = c.x + half * 0.75
     let firstBreak = -1
     let maxPerFrame = 0
+    let stretchAtSplit = Infinity
+    let stretchAtFirst = Infinity
+    let splitSeconds = Infinity
+    const extent = (): number => {
+      let lo = Infinity
+      let hi = -Infinity
+      for (let i = 0; i < g.core.count; i++) {
+        const x = g.pos[i * 3]!
+        if (x < lo) lo = x
+        if (x > hi) hi = x
+      }
+      return (hi - lo) / DEFAULT_STICK.length
+    }
     let alive = g.core.liveEdgeCount
     const frames = Math.round(seconds / PHYSICS_DT)
     for (let f = 0; f < frames; f++) {
@@ -176,10 +189,23 @@ describe('CoreLattice tearing — the separation gate', () => {
       const now = g.core.liveEdgeCount
       const broke = alive - now
       if (broke > maxPerFrame) maxPerFrame = broke
-      if (broke > 0 && firstBreak < 0) firstBreak = f
+      if (broke > 0 && firstBreak < 0) {
+        firstBreak = f
+        stretchAtFirst = extent()
+      }
       alive = now
+      if (stretchAtSplit === Infinity && g.core.componentCount > 1) {
+        stretchAtSplit = extent()
+        splitSeconds = f * PHYSICS_DT
+      }
     }
-    return { firstBreakSeconds: firstBreak < 0 ? Infinity : firstBreak * PHYSICS_DT, maxPerFrame }
+    return {
+      firstBreakSeconds: firstBreak < 0 ? Infinity : firstBreak * PHYSICS_DT,
+      maxPerFrame,
+      stretchAtSplit,
+      stretchAtFirst,
+      splitSeconds,
+    }
   }
 
   it('tears in two when you pull it apart with both hands', () => {
@@ -187,8 +213,20 @@ describe('CoreLattice tearing — the separation gate', () => {
     // stretched the stick from 115 mm to 258 mm — 124% body strain, with
     // individual edges at 390% of their rest length — and it simply sprang back.
     const g = makeCore()
-    const { firstBreakSeconds } = pull(g, 6)
+    const r = pull(g, 6)
+    const { firstBreakSeconds } = r
+    console.log(
+      `nucleate t=${firstBreakSeconds.toFixed(2)}s stretch=${r.stretchAtFirst.toFixed(2)}x` +
+        ` | split t=${r.splitSeconds.toFixed(2)}s stretch=${r.stretchAtSplit.toFixed(2)}x`,
+    )
     expect(firstBreakSeconds).toBeGreaterThan(0.6)
+    // Taffy guard. The stick must part while it is still recognisably a stick,
+    // not after being drawn out to three times its length and well outside a
+    // 165 mm frame. Measured 1.53x at nucleation and 2.19x at separation, the
+    // latter mostly the halves snapping apart in the 0.27 s after they part
+    // rather than anything the hands did.
+    expect(r.stretchAtFirst).toBeLessThan(1.8)
+    expect(r.stretchAtSplit).toBeLessThan(2.6)
     expect(firstBreakSeconds).toBeLessThan(4.5)
     expect(g.core.componentCount).toBeGreaterThanOrEqual(2)
   })
@@ -228,10 +266,23 @@ describe('CoreLattice tearing — the separation gate', () => {
     // single clear peak.
     const g = makeCore()
     pull(g, 6)
+    //
+    // Asked as "how much of the damage sits in three adjacent layers", not as
+    // "is the peak twice the median". The latter was the first attempt and it
+    // is not a localisation test at all: it fails on a clean bell, because a
+    // bell's median is close to its peak by construction. Measured here —
+    // 0,0,0,0,3,26,90,130,109,72,35,14,0,... — is exactly the shape wanted, and
+    // it scored 130 against a required 144. A flat 17-layer mush puts 18% in
+    // its best three; this puts 69%.
     const hist = g.core.deadEdgeHistogram()
-    const sorted = [...hist].filter((n) => n > 0).sort((a, b) => a - b)
-    const median = sorted[sorted.length >> 1] ?? 0
-    expect(Math.max(...hist)).toBeGreaterThan(median * 2)
+    const total = hist.reduce((a, b) => a + b, 0)
+    expect(total).toBeGreaterThan(100)
+    let best = 0
+    for (let i = 0; i + 3 <= hist.length; i++) {
+      const run = hist[i]! + hist[i + 1]! + hist[i + 2]!
+      if (run > best) best = run
+    }
+    expect(best / total).toBeGreaterThan(0.55)
   })
 
   it('does not tear under an ordinary fingertip press', () => {
@@ -273,6 +324,79 @@ describe('CoreLattice tearing — the separation gate', () => {
     g.core.beginFrame()
     for (let k = 0; k < 8; k++) g.core.step(PHYSICS_DT, [], true)
     expect(g.core.liveEdgeCount).toBe(before)
+  })
+
+  it('skins the surface onto one side of a tear, not across it', () => {
+    // Without this the sim tears and the picture does not. A cell straddling the
+    // cut still has corners on both sides, so a plain trilinear blend parks the
+    // surface vertex exactly halfway across the opening gap and the skin becomes
+    // webbing between the halves.
+    const g = makeCore()
+    const nx = g.core.config.nx
+    // A rest point inside the cell the cut runs through.
+    const spacing = DEFAULT_STICK.length / (nx - 1)
+    const x = -DEFAULT_STICK.length / 2 + (LAYER - 0.5) * spacing
+    const binding = g.core.bind(x, 0, 0)
+
+    g.core.cut(LAYER)
+    for (let i = 0; i < g.core.count; i++) {
+      g.vel[i * 3] = i % nx >= LAYER ? 0.25 : -0.25
+    }
+    for (let f = 0; f < 60; f++) g.core.step(PHYSICS_DT, [])
+    expect(g.core.componentCount).toBe(2)
+
+    const left = halfState(g, false, LAYER).centre
+    const right = halfState(g, true, LAYER).centre
+    const p = g.core.sample(binding, new Vector3())
+
+    // It must sit with one half, not between them. "Between" is the failure,
+    // and with a 25 cm/s separation for a quarter second the gap is wide enough
+    // that the two answers cannot be confused.
+    const gap = right.x - left.x
+    expect(gap).toBeGreaterThan(0.05)
+    const nearer = Math.min(Math.abs(p.x - left.x), Math.abs(p.x - right.x))
+    const middle = Math.abs(p.x - (left.x + right.x) / 2)
+    expect(nearer).toBeLessThan(middle)
+
+    // And it must agree with itself about which piece that is.
+    const comp = g.core.componentAt(binding)
+    const side = Math.abs(p.x - left.x) < Math.abs(p.x - right.x) ? 0 : LAYER
+    expect(g.core.nodeComponent[side]).toBe(comp)
+  })
+
+  it('gives each piece its own collider box instead of one spanning the gap', () => {
+    // What debris rests on. One box fitted to every node is correct exactly
+    // until the body comes apart, and then it is a phantom slab bridging the
+    // opening — measured in the running game, 22 wax plates lay in a row across
+    // empty air between halves 270 mm apart, every one of them a live body
+    // resting on a collider with nothing inside it.
+    const g = makeCore()
+    g.core.cut(LAYER)
+    const nx = g.core.config.nx
+    for (let i = 0; i < g.core.count; i++) {
+      g.vel[i * 3] = i % nx >= LAYER ? 0.3 : -0.3
+    }
+    for (let f = 0; f < 120; f++) g.core.step(PHYSICS_DT, [])
+    expect(g.core.componentCount).toBe(2)
+
+    const boxes: Array<{ centre: Vector3; half: Vector3 }> = []
+    for (let comp = 0; comp < g.core.componentCount; comp++) {
+      const centre = new Vector3()
+      const half = new Vector3()
+      if (g.core.componentBox(comp, centre, half)) boxes.push({ centre, half })
+    }
+    expect(boxes).toHaveLength(2)
+
+    // Sorted along the pull, the two boxes must not touch: the gap between them
+    // is the tear, and nothing may be solid there.
+    boxes.sort((a, b) => a.centre.x - b.centre.x)
+    const leftEdge = boxes[0]!.centre.x + boxes[0]!.half.x
+    const rightEdge = boxes[1]!.centre.x - boxes[1]!.half.x
+    expect(rightEdge).toBeGreaterThan(leftEdge)
+
+    // And neither may quietly have grown to span the whole thing.
+    const span = boxes[1]!.centre.x + boxes[1]!.half.x - (boxes[0]!.centre.x - boxes[0]!.half.x)
+    for (const b of boxes) expect(b.half.x * 2).toBeLessThan(span * 0.7)
   })
 
   it('changes nothing at all while the lattice is whole', () => {

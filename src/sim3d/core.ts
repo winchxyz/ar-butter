@@ -163,7 +163,7 @@ interface Grip {
  * pinned at the +-50% clamp, so a restLen0 criterion fires on plasticity and
  * reads as a timer rather than as effort.
  */
-const EPS_BREAK = 0.45
+const EPS_BREAK = 0.35
 /** Weibull modulus. Low, so the tear line wanders instead of being a plane. */
 const TEAR_WEIBULL_M = 5
 
@@ -239,8 +239,44 @@ const PROCESS_ZONE = 3
  */
 const TEAR_HOLD = 0.22
 const TEAR_HEAL = 0.35
-const TIP_RELIEF_FLOOR = 0.4
-const TIP_RELIEF_SLOPE = 0.45
+
+/**
+ * How much faster material AT a crack tip gives way than intact material.
+ *
+ * Nucleating and propagating are not the same event and must not share a clock.
+ * With one hold time for both, the stick nucleated at 0.5 s and did not part
+ * until 2.25 s, and hands pulling at 60 mm/s through that gap stretched it to
+ * 2.43x its rest length before it came apart — 280 mm of rubber, most of it
+ * outside a 92 mm macro frame. Real fracture is the other way round: getting a
+ * crack started is the hard part, and once started the tip concentrates stress
+ * and runs.
+ */
+const TIP_SPEEDUP = 8
+
+/** Nodes a piece needs before the skin is allowed to follow it. */
+const MIN_SURFACE_NODES = 4
+
+
+/**
+ * Threshold multiplier AT a crack tip, rising back to 1 at the zone edge.
+ *
+ * The stand-in for a stress-intensity field: material right at the tip gives
+ * way at a fifth of its intact threshold. Do not expect much from this knob.
+ * Swept 0.40 down to 0.08, it moved stretch-at-separation 2.43 -> 2.35 and
+ * stretch-at-nucleation not at all, so it is a shaping term, not a rate one.
+ *
+ * On which: the stick stretches to 1.53x its length before it nucleates, and
+ * that figure barely moves for anything. EPS_BREAK from 0.45 down to 0.20 took
+ * it 1.59 -> 1.49. TIP_SPEEDUP did nothing measurable. Binding more material
+ * per hand made it WORSE — 1.68x at 40 nodes against 1.53x at 12 — because a
+ * bigger hand carries more of the body rigidly and the extent grows without
+ * anything straining. That insensitivity is the model being self-consistent
+ * rather than a knob being broken: edges part at EPS_BREAK, the body carries
+ * that strain unevenly, and getting there costs about half its length again.
+ * The 2.19x at SEPARATION is mostly the halves snapping apart in the 0.27 s
+ * afterwards, far faster than hands at 60 mm/s could have pulled them.
+ */
+const TIP_RELIEF_FLOOR = 0.2
 
 /**
  * Ceiling on how fast a grip target may travel, m/s.
@@ -345,6 +381,7 @@ export class CoreLattice {
   componentGeneration = 0
   private compCount = 1
   private readonly compMass: Float64Array
+  private readonly compNodes: Int32Array
   private readonly ufParent: Int32Array
   private partitionDirty = false
 
@@ -525,6 +562,7 @@ export class CoreLattice {
 
     this.nodeComponent = new Int32Array(this.count)
     this.compMass = new Float64Array(this.count)
+    this.compNodes = new Int32Array(this.count)
     this.ufParent = new Int32Array(this.count)
 
     // Weibull thresholds, median-normalised, deterministic in the edge index —
@@ -775,7 +813,7 @@ export class CoreLattice {
       // is weakened.
       const relief =
         hops <= PROCESS_ZONE
-          ? Math.max(TIP_RELIEF_FLOOR, 1 - TIP_RELIEF_SLOPE * (1 - hops / (PROCESS_ZONE + 1)))
+          ? TIP_RELIEF_FLOOR + (1 - TIP_RELIEF_FLOOR) * (hops / (PROCESS_ZONE + 1))
           : 1
       const thresh = this.edgeThresh[e]! * this.nodeHalo[a]! * this.nodeHalo[b]! * relief
       const load = strain / thresh
@@ -783,7 +821,8 @@ export class CoreLattice {
         if (this.edgeDamage[e]! > 0) this.edgeDamage[e]! *= Math.exp(-dt / TEAR_HEAL)
         continue
       }
-      const dmg = (this.edgeDamage[e]! += ((load - 1) * dt) / TEAR_HOLD)
+      const hold = hops <= PROCESS_ZONE ? TEAR_HOLD / TIP_SPEEDUP : TEAR_HOLD
+      const dmg = (this.edgeDamage[e]! += ((load - 1) * dt) / hold)
       if (dmg < 1) continue
 
       if (hops <= PROCESS_ZONE) {
@@ -955,6 +994,7 @@ export class CoreLattice {
 
     const label = new Map<number, number>()
     this.compMass.fill(0)
+    this.compNodes.fill(0)
     for (let i = 0; i < this.count; i++) {
       const r = find(i)
       let id = label.get(r)
@@ -964,6 +1004,7 @@ export class CoreLattice {
       }
       this.nodeComponent[i] = id
       this.compMass[id] += this.mass[i]!
+      this.compNodes[id]++
     }
     this.compCount = label.size
     this.componentGeneration++
@@ -1079,28 +1120,131 @@ export class CoreLattice {
     }
   }
 
-  /** Trilinear blend of the deformed lattice at a bound point. */
+  /**
+   * Trilinear blend of the deformed lattice at a bound point.
+   *
+   * Once the lattice is in pieces the plain blend is wrong, and wrong in the
+   * most visible way there is: a cell straddling the tear has corners on both
+   * sides, so a surface vertex bound to it averages the two and the skin spans
+   * the gap like a rubber sheet, hiding the very thing the player just did. The
+   * masked path restricts the blend to the corners of whichever component owns
+   * most of the weight, so the surface commits to one side of the tear.
+   *
+   * The whole lattice is one component almost all of the time, so that case
+   * keeps its own untouched loop rather than paying for the mask.
+   */
   sample(binding: LatticeBinding, out: Vector3): Vector3 {
     const { base, fx, fy, fz } = binding
     const sx = 1
     const sy = this.nx
     const sz = this.nx * this.ny
+
+    if (this.compCount === 1) {
+      let x = 0
+      let y = 0
+      let z = 0
+      for (let k = 0; k < 8; k++) {
+        const bx = k & 1
+        const by = (k >> 1) & 1
+        const bz = (k >> 2) & 1
+        const w = (bx ? fx : 1 - fx) * (by ? fy : 1 - fy) * (bz ? fz : 1 - fz)
+        if (w === 0) continue
+        const n = base + bx * sx + by * sy + bz * sz
+        x += this.pos[n * 3]! * w
+        y += this.pos[n * 3 + 1]! * w
+        z += this.pos[n * 3 + 2]! * w
+      }
+      return out.set(x, y, z)
+    }
+
+    let owner = -1
+    let ownerWeight = 0
+    for (let k = 0; k < 8; k++) {
+      const w =
+        ((k & 1) ? fx : 1 - fx) * (((k >> 1) & 1) ? fy : 1 - fy) * (((k >> 2) & 1) ? fz : 1 - fz)
+      if (w <= 0) continue
+      const comp = this.nodeComponent[base + (k & 1) * sx + ((k >> 1) & 1) * sy + ((k >> 2) & 1) * sz]!
+      // A crumb of one or two nodes has no volume, but it will happily win the
+      // ownership vote for a cell it touches and then drag that cell's surface
+      // vertices onto itself — seen on screen as a long ribbon of butter
+      // trailing off a torn piece toward a speck. Surface belongs to pieces big
+      // enough to have an inside.
+      if (this.compNodes[comp]! < MIN_SURFACE_NODES) continue
+      let total = 0
+      for (let m = 0; m < 8; m++) {
+        const wm =
+          ((m & 1) ? fx : 1 - fx) * (((m >> 1) & 1) ? fy : 1 - fy) * (((m >> 2) & 1) ? fz : 1 - fz)
+        if (wm <= 0) continue
+        const n = base + (m & 1) * sx + ((m >> 1) & 1) * sy + ((m >> 2) & 1) * sz
+        if (this.nodeComponent[n]! === comp) total += wm
+      }
+      if (total > ownerWeight) {
+        ownerWeight = total
+        owner = comp
+      }
+    }
+
     let x = 0
     let y = 0
     let z = 0
+    // Every corner belongs to a crumb: no piece is big enough to own this cell,
+    // so blend them all rather than renormalising by a zero weight, which would
+    // fling the vertex to the world origin.
+    const unowned = owner < 0
     for (let k = 0; k < 8; k++) {
-      const bx = k & 1
-      const by = (k >> 1) & 1
-      const bz = (k >> 2) & 1
       const w =
-        (bx ? fx : 1 - fx) * (by ? fy : 1 - fy) * (bz ? fz : 1 - fz)
-      if (w === 0) continue
-      const n = base + bx * sx + by * sy + bz * sz
+        ((k & 1) ? fx : 1 - fx) * (((k >> 1) & 1) ? fy : 1 - fy) * (((k >> 2) & 1) ? fz : 1 - fz)
+      if (w <= 0) continue
+      const n = base + (k & 1) * sx + ((k >> 1) & 1) * sy + ((k >> 2) & 1) * sz
+      if (!unowned && this.nodeComponent[n]! !== owner) continue
       x += this.pos[n * 3]! * w
       y += this.pos[n * 3 + 1]! * w
       z += this.pos[n * 3 + 2]! * w
+      if (unowned) ownerWeight += w
     }
-    return out.set(x, y, z)
+    const inv = ownerWeight > 0 ? 1 / ownerWeight : 0
+    return out.set(x * inv, y * inv, z * inv)
+  }
+
+  /**
+   * Which piece a bound point belongs to — the same dominant component
+   * `sample` commits to. The renderer needs it to spot surface triangles that
+   * straddle the tear.
+   */
+  componentAt(binding: LatticeBinding): number {
+    const { base, fx, fy, fz } = binding
+    const sx = 1
+    const sy = this.nx
+    const sz = this.nx * this.ny
+    let owner = -1
+    let ownerWeight = 0
+    let fallback = 0
+    let fallbackWeight = 0
+    for (let k = 0; k < 8; k++) {
+      const w =
+        ((k & 1) ? fx : 1 - fx) * (((k >> 1) & 1) ? fy : 1 - fy) * (((k >> 2) & 1) ? fz : 1 - fz)
+      if (w <= 0) continue
+      const comp = this.nodeComponent[base + (k & 1) * sx + ((k >> 1) & 1) * sy + ((k >> 2) & 1) * sz]!
+      if (w > fallbackWeight) {
+        fallbackWeight = w
+        fallback = comp
+      }
+      // See sample(): a crumb must not own surface.
+      if (this.compNodes[comp]! < MIN_SURFACE_NODES) continue
+      let total = 0
+      for (let m = 0; m < 8; m++) {
+        const wm =
+          ((m & 1) ? fx : 1 - fx) * (((m >> 1) & 1) ? fy : 1 - fy) * (((m >> 2) & 1) ? fz : 1 - fz)
+        if (wm <= 0) continue
+        const n = base + (m & 1) * sx + ((m >> 1) & 1) * sy + ((m >> 2) & 1) * sz
+        if (this.nodeComponent[n]! === comp) total += wm
+      }
+      if (total > ownerWeight) {
+        ownerWeight = total
+        owner = comp
+      }
+    }
+    return owner < 0 ? fallback : owner
   }
 
   step(dt: number, contacts: readonly SphereContact[], catchUp = false): void {
@@ -2000,6 +2144,39 @@ export class CoreLattice {
       if (v > hi) hi = v
     }
     return (hi - lo) / 2
+  }
+
+  /**
+   * Axis-aligned box around one piece.
+   *
+   * One box fitted to the whole node set is a lie the moment the body is in
+   * pieces: after a tear the halves sit 270 mm apart and a single box becomes a
+   * phantom slab bridging the gap, which debris then rests on. Measured, 22 wax
+   * plates lay in a neat row across empty air between the two halves — all of
+   * them live bodies resting on a collider that had nothing inside it.
+   *
+   * Returns false for a crumb too small to be worth a collider.
+   */
+  componentBox(comp: number, centre: Vector3, half: Vector3): boolean {
+    if (this.compNodes[comp]! < MIN_SURFACE_NODES) return false
+    let lox = Infinity, loy = Infinity, loz = Infinity
+    let hix = -Infinity, hiy = -Infinity, hiz = -Infinity
+    for (let i = 0; i < this.count; i++) {
+      if (this.compCount > 1 && this.nodeComponent[i] !== comp) continue
+      const x = this.pos[i * 3]!
+      const y = this.pos[i * 3 + 1]!
+      const z = this.pos[i * 3 + 2]!
+      if (x < lox) lox = x
+      if (x > hix) hix = x
+      if (y < loy) loy = y
+      if (y > hiy) hiy = y
+      if (z < loz) loz = z
+      if (z > hiz) hiz = z
+    }
+    if (hix < lox) return false
+    centre.set((lox + hix) / 2, (loy + hiy) / 2, (loz + hiz) / 2)
+    half.set((hix - lox) / 2, (hiy - loy) / 2, (hiz - loz) / 2)
+    return true
   }
 
   get shapeRef(): StickShape {
