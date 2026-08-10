@@ -233,31 +233,72 @@ makes hands worth using instead of a mouse:
   stand-in for a deforming lofted superellipse, and it will read wrong once the
   object is routinely picked up and turned.
 
-## 6. Tearing (M5)
+## 6. Tearing (M5) — DONE, and here is what it actually cost
 
-The payoff mechanic, and a genuine week-plus. Unstarted in every part. The core
-does not merely lack it — the design actively prevents it:
+Shipped in three stages, twelve gates in `src/sim3d/tear.test.ts`. Pull the stick
+apart with two hands and it nucleates a crack at 1.7 s, about 24 mm clear of the
+hands, runs it along a line, and parts into two spinning pieces 0.27 s later.
+`__butter.tearTest()` reproduces it from the console.
 
-- Edge and cell arrays are `readonly`, built once at construction. No break flag,
-  no constraint removal, no node duplication, no component tracking.
-- The plastic branch clamps rest length to ±50 %, an explicit anti-separation
-  clamp. Measured: two grips at the shipping force stretch the 115 mm stick to
-  200.6 mm (74 % strain) with zero breakage and it recovers to 0.001 µm RMS.
-- Shape matching would actively **re-fuse** torn pieces: it builds one rigid
-  template about the whole-body centroid. The same whole-body assumption runs
-  through `restoreCentroid`, the rigid-velocity split, `totalMass` and every
-  diagnostic. Per-component shape matching has to go in from the start — the plan
-  is explicit that retrofitting it is the expensive ordering.
-- Skinning cannot represent a crack surface: `sample()` blends 8 nodes of one
-  continuous lattice and every binding is made once at load, so a vertex
-  straddling a tear interpolates across the gap. Without split-aware skinning the
-  tear is invisible no matter how correct the solver is.
-- 17×5×5 is too coarse. Cells are 7.2 × 9.2 × 7.6 mm and the cross-section is
-  4×4, so a tear face is a 16-quad staircase and there is no room across the
-  section for a neck to form — butter's stringy pull-apart cannot appear.
-  Measured cost of raising it: 25×7×7 → 2.37 ms/frame, 33×9×9 → 5.26 ms/frame.
-- Nothing in the input path can drive it: `addGrip` is called from exactly one
-  place, the mouse. Hands emit only contacts, so there is no two-grip gesture.
+The four things that made it hard were not the four things the plan predicted.
+
+- **Per-component rigid damping was the whole ballgame**, as the plan said. One
+  rigid (v_cm, omega) fitted over the whole node set makes two halves separating
+  symmetrically look like pure deformation — v_cm and L are identically zero — so
+  100% of the separation velocity was damped at tau = 71 ms instead of the rigid
+  625 ms. The halves stopped 35 mm apart and two seconds later had fallen back
+  THROUGH each other. Also `invert3` rejected a quarter-piece's inertia outright
+  (det 2.1e-20 against a 1e-18 floor), so torn pieces would not tumble; the
+  tensor is normalised by its trace before inversion now, det 0.032-0.036 at
+  every piece size.
+- **The crack front rule everyone writes first is self-extinguishing.** Defining
+  a candidate as "shares a node with an edge that already broke" cannot work:
+  severing an edge frees its endpoints to drift apart, which relieves everything
+  still attached to them. Traced mid-pull, 57 edges stood over threshold and
+  exactly 0 touched the front. The loaded material is 1-4 hops AHEAD, peaking at
+  2-3 — the process zone — so the front is a BFS distance field over live edges.
+- **Guards have to be anchored to material, not to space.** The grip halo was
+  centred on the grip TARGET, which walks away from the body every frame during a
+  pull, sliding the protection off the very material it protects. And the
+  "never tears inside your own hand" gate was asked in world space, where it
+  measured the parted halves being carried off rather than where anything broke.
+- **An instantaneous criterion has no feel.** One frame over the line and the
+  edge was gone, so a fingertip that grazed the threshold broke the lattice as
+  surely as a hard pull (25 edges under an ordinary press). Damage now accrues
+  Miner-linearly at (load - 1)/0.22 s and heals over 0.35 s, and crack tips give
+  way 8x faster than intact material.
+
+Things the plan expected that turned out not to matter:
+
+- **Node duplication was never needed.** Constraint removal on a regular lattice
+  plus union-find over live edges is enough; there is no splitting code.
+- **17x5x5 was not too coarse.** The plan predicted a 16-quad staircase with no
+  room for a neck. The measured break histogram is a clean bell centred on the
+  middle layer — 3,26,90,130,109,72,35,14 — with 69% of the damage in three
+  adjacent layers. The lattice was never refined and the tear does not read as
+  a staircase.
+- **Shell coupling is unnecessary.** The plan called for a core-edge to
+  shell-bond map so the wax would crack along the tear. Measured: at the moment
+  the core nucleates, 0 of 150 plates are still intact and 98 have already
+  fallen. You cannot stretch a wax-coated stick to 1.5x its length and keep the
+  wax on it, so the map would be dead code. The shell follows the tear anyway,
+  through `sample()` being split-aware.
+
+**The one number to watch:** the stick parts at 1.53x its rest length, and that
+is stubbornly insensitive to everything that looks like it should own it —
+EPS_BREAK across 0.45 to 0.20 moved it 1.59 to 1.49, tip relief across 5x moved
+it not at all, and binding more material per hand made it *worse* (1.68x at 40
+nodes). It is the model being self-consistent, not a knob being broken. A gate
+holds it under 1.8x, because a 165 mm frame cannot contain a stick drawn out to
+three times its length.
+
+**Reachable with two real hands today.** `updateHandGrab` already opens one grip
+per tracked hand (`HAND_GRIP_BASE + hand.index`) and the tracker runs at
+`numHands = 2`, so two pinches pulling apart is the tear. What has NOT been
+verified is the ergonomics: whether a player's hands can travel far enough, in
+the plane the grab commits to, to reach 1.53x — the grab deliberately refuses
+MediaPipe's z, so the pull is across the screen plane only. That wants a session
+with a real camera, not another measurement in the console.
 
 ## 7. Nothing produces the artifact the product exists to produce
 
