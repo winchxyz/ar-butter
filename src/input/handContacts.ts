@@ -102,6 +102,50 @@ const PALM_RADIUS = 0.028
  */
 const PALM_FACE_RADIUS = 0.4
 /**
+ * Time constant on the closure signal, ms. See `HandContactMapper.settle` for
+ * the measurement that says why it exists; this is why it is this number.
+ *
+ * SWEPT, not chosen. Over the owner's own `hold` window at the lens that ships
+ * — the player's hand as still as they could hold it — against the two
+ * quantities that trade against each other. Depth step per 120 Hz substep, in
+ * mm, and the onset of a gesture from a step change:
+ *
+ * | tau    | p99 step | worst step | relax onset | roll onset |
+ * |--------|----------|------------|-------------|------------|
+ * | 0      | 3.56     | **16.05**  | 83 ms       | 283 ms     |
+ * | 30     | 1.27     | 3.76       | 117         | 317        |
+ * | 60     | 1.08     | 1.71       | 150         | 350        |
+ * | **90** | **0.92** | **1.01**   | **183**     | **400**    |
+ * | 150    | 0.67     | 0.81       | 233         | 517        |
+ * | 250    | 0.49     | 0.59       | 300         | 717        |
+ *
+ * The player's own rate is 0.125 mm per substep — 12 mm of finger travel over
+ * 0.4 s. Unfiltered, the tracker's worst single step is 16 mm, which is more
+ * than the entire depth cap arriving inside one 8.3 ms substep, and 128x the
+ * player.
+ *
+ * 90 ms is the knee. Almost all of the suppression is bought by it — worst step
+ * 16.05 to 1.01 — and past it the curve flattens while the onset keeps
+ * growing, so 250 ms buys another 0.4 mm for another 300 ms of lag on top of a
+ * webcam pipeline that is already 50-100 ms. It also lands where the mechanism
+ * says it should: the noise arrives at the tracker's own rate, about 10 Hz, and
+ * a filter has to be at least that slow to see it as noise rather than as
+ * motion.
+ */
+export const CLOSURE_TAU_MS = 90
+/**
+ * Older than this and the smoothed closure is not continuous with now, ms.
+ *
+ * Three tracker periods. Anything longer is the hand having left the object and
+ * come back, and blending across it drags a stale squeeze into a new one.
+ */
+const STALE_MS = 300
+/**
+ * Smoothing key for the roll. Out of the caliper's range, which is
+ * `handIndex * 100 + ia * 10 + ib` and so never negative.
+ */
+const ROLL_KEY = -1
+/**
  * Opposed fingertip pairs, by index into `fingertips` (thumb, index, middle,
  * ring, pinky). Thumb against index is the pinch everyone reaches for first;
  * thumb against middle is the wider one people use for a bigger object.
@@ -153,6 +197,8 @@ export class HandContactMapper {
   graceMs = CALIPER_GRACE_MS
   /** Straddle slack, metres. See `STRADDLE_TOL` — the units are the question. */
   straddleTolM: number = STRADDLE_TOL
+  /** Closure smoothing, ms. Settable so a sweep can choose it. See `settle`. */
+  closureTauMs: number = CLOSURE_TAU_MS
   /** How many times a latch had to be earned again after being lost. */
   reEarned = 0
 
@@ -281,6 +327,72 @@ export class HandContactMapper {
     this.engaged.clear()
     this.everLatched.clear()
     this.wasSqueezing.clear()
+    this.settled.clear()
+  }
+
+  /** Smoothed finger gap per caliper, and when it was last advanced. */
+  private readonly settled = new Map<number, { value: number; at: number }>()
+
+  /**
+   * The finger gap, moving at the speed a HAND moves rather than the speed an
+   * inference arrives at.
+   *
+   * THE MEASUREMENT. `compression = chord - gap` is a DIFFERENCE of two tracked
+   * fingertips, so it carries about root-two of each one's noise while the
+   * signal in it — how far the fingers have closed — is small. Then it is
+   * halved into a penetration depth and handed to a solver running at 120 Hz,
+   * while MediaPipe delivers at about 10. Replaying the owner's own landmarks
+   * through the shipped model at the rate the live tracker achieved, and
+   * sampling at the physics rate, the step in depth from one substep to the
+   * next at the 817 mm lens:
+   *
+   * | window  | median | p99  | max   |
+   * |---------|--------|------|-------|
+   * | hold    | 0.06   | 3.56 | 16.05 |
+   * | squeeze | 0.03   | 1.91 | 34.82 |
+   * | flicker | 0.06   | 6.49 | 13.13 |
+   *
+   * all in mm, against a DELIBERATE squeeze — 12 mm of finger travel over
+   * 0.4 s — which is 0.125 mm per substep. So the tracker's own p99 step is
+   * 28-52x the player's, and its worst is more than the entire 12 mm depth cap
+   * arriving inside one 8.3 ms step. A hand the player believes is holding
+   * still hammers the object ten times a second. `wax-economy` found the other
+   * half of this on the picking path and cured it by judging speed averaged
+   * over 0.35 s; this is the same disease and gets the same kind of cure.
+   *
+   * SMOOTH THE DERIVED QUANTITY, NOT THE LANDMARKS. The One Euro filter in
+   * `handModel.ts` already smooths positions and has to stay light, because
+   * position lag is aiming lag and aiming is the complaint. Depth is where the
+   * noise is amplified and where lag is cheap — a squeeze that arrives 60 ms
+   * late still feels like a squeeze.
+   *
+   * TIME-BASED, never per-call. `map` runs once per SUBSTEP, so a flat fraction
+   * would smooth two to eight times harder per frame depending on how far
+   * behind the physics is — the exact bug `PRESS_TAU` exists to have fixed on
+   * the mouse path.
+   *
+   * Smoothed BEFORE the `<= 0` test, which matters and is not cosmetic: that
+   * clamp rectifies, so symmetric noise on the gap only ever pushes closure UP
+   * once the negative half is thrown away. Filtering first removes the bias as
+   * well as the wobble.
+   *
+   * Only the DEPTH driver. The contacts are still placed at the raw fingertip
+   * positions, because where the finger is on screen is the aiming signal and
+   * lagging it is the complaint itself.
+   */
+  private settle(key: number, raw: number): number {
+    const held = this.settled.get(key)
+    const dt = held ? this.nowMs - held.at : 0
+    // A gap longer than a few inference periods is the hand having left and
+    // come back. Blending across it would drag a stale squeeze into a new one.
+    if (!held || dt < 0 || dt > STALE_MS) {
+      this.settled.set(key, { value: raw, at: this.nowMs })
+      return raw
+    }
+    const value = held.value + (raw - held.value) * (1 - Math.exp(-dt / this.closureTauMs))
+    held.value = value
+    held.at = this.nowMs
+    return value
   }
 
   /**
@@ -534,7 +646,15 @@ export class HandContactMapper {
     engaged.failingSince = 0
     mark('ready')
 
-    const compression = chord - gap
+    // The GAP is what gets smoothed, not the closure computed from it. Two
+    // fingers cannot separate faster than fingers move, which is a statement
+    // about a distance; `chord - gap` is that distance minus an object width
+    // and spends most of its range far below zero, where a filter would burn
+    // its whole response climbing through ground the clamp throws away.
+    // Measured: filtering the closure took an ordinary open-then-relax from
+    // contact on 55 of 60 frames to 0, because it had to travel -60 mm to
+    // +15 mm before anything happened.
+    const compression = chord - this.settle(latchKey, gap)
     if (compression <= 0) {
       if (this.wasSqueezing.delete(latchKey)) {
         this.drops.compressionLost!++
@@ -643,7 +763,11 @@ export class HandContactMapper {
     // The object has to be BETWEEN the palms, or this is two hands waving.
     if (t1 >= span.hi || t2 <= span.lo) return
 
-    const compression = chord - gap
+    // Same filter as the caliper's, on its own key. The palm point is the
+    // steadiest pair of landmarks on a hand — wrist to middle knuckle — so it
+    // carries less of this than two fingertips do, but it is the same
+    // difference-of-two-noisy-points and it becomes the same penetration depth.
+    const compression = chord - this.settle(ROLL_KEY, gap)
     if (compression <= 0) return
 
     const depth = Math.min(MAX_DEPTH * 2, compression * 0.5)

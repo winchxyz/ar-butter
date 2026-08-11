@@ -59,6 +59,30 @@ beforeEach(() => {
   clock = 0
 })
 
+/**
+ * Hold a pose for `ms` of real time, and answer the last result.
+ *
+ * Every test in this file used to close the hand in ONE 16 ms frame, from a
+ * finger gap of 65 mm to 2 mm. That is 3.8 m/s of fingertip travel and no hand
+ * does it — it was only ever expressible because contact depth followed the
+ * landmarks with no filter at all, which is the defect `settle` exists to fix
+ * (see `CLOSURE_TAU_MS`, and the 16 mm-per-substep worst case it was measured
+ * at). Held for 250 ms, which is a fast but human close, the same poses assert
+ * exactly what they asserted before.
+ */
+function hold(
+  mapper: HandContactMapper,
+  frame: InputFrame,
+  camera: PerspectiveCamera,
+  target: Mesh,
+  aspect: number,
+  ms = 250,
+): ReturnType<HandContactMapper['map']> {
+  let r = mapper.map(frame, camera, target, aspect, tick())
+  for (let t = 1000 / 60; t < ms; t += 1000 / 60) r = mapper.map(frame, camera, target, aspect, tick())
+  return r
+}
+
 describe('HandContactMapper — the caliper', () => {
   const ASPECT = 16 / 9
 
@@ -81,7 +105,7 @@ describe('HandContactMapper — the caliper', () => {
     // latch in handContacts.ts, which exists because without it two fingers laid
     // 25 mm apart along a 115 mm stick read as 90 mm of crush.
     mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-    const closed = mapper.map(handWithGap(0.05), camera, target, ASPECT, tick())
+    const closed = hold(mapper, handWithGap(0.05), camera, target, ASPECT)
     expect(closed.contacts.length).toBeGreaterThan(0)
   })
 
@@ -100,7 +124,7 @@ describe('HandContactMapper — the caliper', () => {
     const { target, camera } = makeScene()
     const mapper = new HandContactMapper()
     mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-    expect(mapper.map(handWithGap(0.05), camera, target, ASPECT, tick()).contacts.length).toBeGreaterThan(0)
+    expect(hold(mapper, handWithGap(0.05), camera, target, ASPECT).contacts.length).toBeGreaterThan(0)
 
     // Hand moves well off to the side, still pinched, for longer than the
     // grace window — a caliper survives ONE bad inference, not a hand that has
@@ -109,8 +133,9 @@ describe('HandContactMapper — the caliper', () => {
     for (const t of away.fingertips) t.x += 1.4
     for (let i = 0; i < 12; i++) mapper.map(away, camera, target, ASPECT, tick())
 
-    // Back over the object, still pinched, never re-opened: inert.
-    expect(mapper.map(handWithGap(0.05), camera, target, ASPECT, tick()).contacts).toHaveLength(0)
+    // Back over the object, still pinched, never re-opened: inert. Held for a
+    // quarter of a second, so this cannot pass merely by being early.
+    expect(hold(mapper, handWithGap(0.05), camera, target, ASPECT).contacts).toHaveLength(0)
   })
 
   it('squeezes harder the further the fingers close', () => {
@@ -119,7 +144,7 @@ describe('HandContactMapper — the caliper', () => {
 
     const depthAt = (gap: number): number => {
       mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-      mapper.map(handWithGap(gap), camera, target, ASPECT, tick())
+      hold(mapper, handWithGap(gap), camera, target, ASPECT, 500)
       let d = 0
       for (const c of mapper.cursors) if (c.squeeze > d) d = c.squeeze
       return d
@@ -195,7 +220,7 @@ describe('HandContactMapper — the caliper', () => {
     const { target, camera } = makeScene()
     const mapper = new HandContactMapper()
     mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-    expect(mapper.map(handWithGap(0.5), camera, target, ASPECT, tick()).contacts.length).toBeGreaterThan(0)
+    expect(hold(mapper, handWithGap(0.5), camera, target, ASPECT).contacts.length).toBeGreaterThan(0)
 
     // Same fingers, turned 90 degrees: along the stick, 20 mm apart.
     const along = handWithGap(0.05)
@@ -237,7 +262,7 @@ describe('HandContactMapper — the caliper', () => {
     expect(mapper.cursors.some((c) => c.state === 'ready')).toBe(true)
 
     // Closing on it: squeezing.
-    mapper.map(handWithGap(0.5), camera, target, ASPECT, tick())
+    hold(mapper, handWithGap(0.5), camera, target, ASPECT)
     expect(mapper.cursors.some((c) => c.state === 'squeeze')).toBe(true)
   })
 })

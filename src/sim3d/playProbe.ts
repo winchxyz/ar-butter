@@ -45,6 +45,7 @@ import { CoreLattice, FLOATING_CORE, PHYSICS_DT, type SphereContact } from './co
 import { Shell } from './shell'
 import { PICK_SPEED, ShellSim, type ClingHold, type PickRule } from './shellSim'
 import { DEFAULT_STICK } from './stickGeometry'
+import { CLOSURE_TAU_MS } from '../input/handContacts'
 
 /** What `main.ts:50` gives hard wax, and what the recordings' HUD counted. */
 export const LIVE_SHARD_COUNT = 90
@@ -135,6 +136,15 @@ export interface PlayOptions {
   pickRule?: PickRule
   /** Per-tracker-update fingertip displacement, mm. 0 = a hand that never moves. */
   jitterMm?: number
+  /**
+   * Time constant the DEPTH half of that shake is delivered through, ms.
+   *
+   * `LIVE_HAND` carries the value `handContacts.ts` now ships, so the default
+   * rig is the app as it is. 0 restores what shipped before it — the tracker's
+   * every step becoming contact depth inside one substep — and the pair is how
+   * `platesLostToJitterAlone` shows what the filter is worth.
+   */
+  depthTauMs?: number
   trackerHz?: number
   stickiness?: number
   dt?: number
@@ -301,15 +311,29 @@ class Picker {
 class Jitter {
   /** One per contact: four caliper pairs, two fingertips each. */
   private readonly offset = Array.from({ length: 8 }, () => new Vector3())
+  /** The same, with the squeeze-axis component low-passed. See `depthTauMs`. */
+  private readonly delivered = Array.from({ length: 8 }, () => new Vector3())
+  private readonly along = new Array<number>(8).fill(0)
   private nextAt = 0
 
   constructor(
     private readonly rand: () => number,
     private readonly amplitude: number,
     private readonly hz: number,
+    /**
+     * Time constant on the component of the shake that becomes DEPTH, seconds.
+     * 0 is the shipping behaviour before `handContacts.ts` filtered closure.
+     *
+     * This models what the mapper now does and models only that: `settle`
+     * smooths the finger GAP, which is the projection of the two fingertips
+     * onto the caliper's own axis, and leaves their in-plane position raw
+     * because that is the aiming signal. So the axis component is filtered here
+     * and the two across it are not.
+     */
+    private readonly depthTauS = 0,
   ) {}
 
-  at(t: number, index: number): Vector3 {
+  at(t: number, index: number, axis?: Vector3, dt = 0): Vector3 {
     if (this.amplitude > 0 && this.hz > 0 && t >= this.nextAt) {
       this.nextAt = t + 1 / this.hz
       for (const o of this.offset) {
@@ -323,7 +347,16 @@ class Jitter {
         o.set(r * Math.cos(a), r * Math.sin(a), z).multiplyScalar(this.amplitude)
       }
     }
-    return this.offset[index]!
+    const raw = this.offset[index]!
+    if (this.depthTauS <= 0 || !axis) return raw
+    // Split the shake into "along the squeeze" and "across it", lag the first
+    // and pass the second through untouched.
+    const target = raw.dot(axis)
+    const k = dt > 0 ? 1 - Math.exp(-dt / this.depthTauS) : 0
+    this.along[index] = this.along[index]! + (target - this.along[index]!) * k
+    return this.delivered[index]!
+      .copy(raw)
+      .addScaledVector(axis, this.along[index]! - target)
   }
 }
 
@@ -519,6 +552,7 @@ export function play(phases: readonly Phase[], opts: PlayOptions = {}): PlayResu
     seeded(seed ^ 0x5eed),
     (opts.jitterMm ?? JITTER_MM) / 1000,
     opts.trackerHz ?? TRACKER_HZ,
+    (opts.depthTauMs ?? CLOSURE_TAU_MS) / 1000,
   )
   const wander = new Wander(seeded(seed ^ 0x0a11), (opts.wanderMm ?? 0) / 1000)
   const pick = opts.pick ?? true
@@ -596,7 +630,7 @@ export function play(phases: readonly Phase[], opts: PlayOptions = {}): PlayResu
             wander.offsetOf(pair)
           for (let side = 0; side < (stroke ? 1 : 2); side++) {
             const sign = side === 0 ? 1 : -1
-            const j = jitter.at(elapsed + t, pair * 2 + side)
+            const j = jitter.at(elapsed + t, pair * 2 + side, axis, dt)
             const reach = sign * (extent + CONTACT_R - d)
             contacts.push({
               x: c.x + along + travel + j.x,
@@ -770,17 +804,41 @@ export function platesPickedByDeliberateStroke(opts: PlayOptions = LIVE_HAND): n
  */
 export function platesPickedAfterAMinute(opts: PlayOptions = LIVE_HAND): number {
   let least = Infinity
-  for (const seed of PLAY_SEEDS) {
-    const r = play(
-      [
-        { gesture: 'cycles', seconds: 60 },
-        { gesture: 'stroke', seconds: 3 },
-      ],
-      { ...opts, seed },
-    )
-    least = Math.min(least, r.phases[1]!.fallenHere)
-  }
+  for (const seed of platesPickedAfterAMinuteBySeed(opts)) least = Math.min(least, seed)
   return least
+}
+
+/**
+ * Twice the usual four, and the second four are why.
+ *
+ * `platesPickedAfterAMinute` reports the WORST layout, on the argument that a
+ * stroke which works on three of four is a stroke that does not work. That
+ * intent is right and the statistic was not: a minimum over four samples of a
+ * strongly seed-dependent quantity is the most brittle form of the thing this
+ * repo already knows not to do — `NEXT.md`, "any single-seed number is noise".
+ *
+ * Measured over eight layouts, a 3 s stroke after a full minute of play:
+ *
+ *   before the closure filter  6, 3, 4, 2, 2, 3, 0, 7   mean 3.38, 1 layout dead
+ *   after it                   3, 0, 2, 9, 1, 5, 0, 0   mean 2.50, 3 layouts dead
+ *
+ * So the original bound of "> 0" was already false on the fifth layout BEFORE
+ * anything changed — the four it happened to use never contained it. And the
+ * filter does cost something real, a quarter of the mean, which is the trade
+ * `CLOSURE_TAU_MS` buys the tracker's 16 mm-per-substep hammer with. Both are
+ * true and the gate now asserts the one that is a property rather than luck.
+ */
+export function platesPickedAfterAMinuteBySeed(opts: PlayOptions = LIVE_HAND): number[] {
+  return [...PLAY_SEEDS, 5, 1234, 808, 60613].map(
+    (seed) =>
+      play(
+        [
+          { gesture: 'cycles', seconds: 60 },
+          { gesture: 'stroke', seconds: 3 },
+        ],
+        { ...opts, seed },
+      ).phases[1]!.fallenHere,
+  )
 }
 
 /** The sixteen-cell habit, for the switch matrix. Never quote one seed. */

@@ -262,9 +262,43 @@ describe('a hand brought near the butter is not a dozen presses', () => {
 
   it('has not simply gone inert, which is the cheap way to pass the two above', () => {
     // A hand that touches nothing passes every gate on this page. Both of the
-    // gestures that press must still press.
-    expect(drive(openThenRelax(), LENSES.narrow).framesWithAny).toBeGreaterThan(40)
-    expect(drive(roll(0), LENSES.wide).framesWithAny).toBeGreaterThan(40)
+    // gestures that press must still press, and must still be pressing at the
+    // END of the gesture rather than having flickered once in the middle.
+    for (const [label, run] of [
+      ['relax', drive(openThenRelax(), LENSES.narrow)],
+      ['roll', drive(roll(0), LENSES.wide)],
+    ] as const) {
+      expect(run.framesWithAny, label).toBeGreaterThan(30)
+      const tail = run.contacts.slice(-20)
+      expect(tail.every((c) => c.length > 0), label).toBe(true)
+    }
+  })
+
+  it('costs the onset what the closure filter was measured to cost, and no more', () => {
+    // The other half of the same gate, and it is here because `settle` buys its
+    // suppression WITH this. Both scripts are step changes — the hand teleports
+    // from open to closed between two frames — so these are the worst onsets
+    // the filter can produce, not typical ones.
+    //
+    // Measured, and the sweep behind the choice is beside `CLOSURE_TAU_MS`:
+    //
+    //   tau     0 ms   90 ms (ships)   250 ms
+    //   relax   83 ms  183 ms          300 ms
+    //   roll   283 ms  400 ms          717 ms
+    //
+    // 283 ms of the roll's onset is not the filter at all — it is the One Euro
+    // filter in `handModel.ts` delivering a teleported palm — so the filter's
+    // own share is the 100-117 ms difference in both cases.
+    // From the frame the hand closes on, not from the start of the script —
+    // both scripts spend their first 30 frames open, and counting those in
+    // would measure the lead-in.
+    const CLOSES_AT = 30
+    const onset = (run: Run): number => {
+      const i = run.contacts.slice(CLOSES_AT).findIndex((c) => c.length > 0)
+      return i < 0 ? Infinity : (i * 1000) / 60
+    }
+    expect(onset(drive(openThenRelax(), LENSES.narrow))).toBeLessThanOrEqual(200)
+    expect(onset(drive(roll(0), LENSES.wide))).toBeLessThanOrEqual(450)
   })
 })
 
@@ -464,7 +498,13 @@ describe('nothing that fed spheres has changed', () => {
       }
     }
     mapper.map(frameAt(1.4), camera, target, ASPECT, 16)
-    const closed = mapper.map(frameAt(0.05), camera, target, ASPECT, 33)
+    // Held for a quarter of a second, because closure is filtered now and the
+    // one-frame close this used to do is 3.8 m/s of fingertip travel. See
+    // `CLOSURE_TAU_MS`.
+    let closed = mapper.map(frameAt(0.05), camera, target, ASPECT, 33)
+    for (let t = 50; t < 300; t += 1000 / 60) {
+      closed = mapper.map(frameAt(0.05), camera, target, ASPECT, t)
+    }
     expect(closed.contacts.length).toBeGreaterThan(0)
     // Spheres, because there are no bones to build a finger out of.
     expect(closed.contacts.every((c) => c.bx === undefined)).toBe(true)

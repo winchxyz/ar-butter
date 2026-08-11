@@ -488,6 +488,49 @@ Depth is invented and the code says where: every bone is flattened onto the
 object's mid-depth plane and MediaPipe's z is ignored, exactly as the grab
 already ignores it. Not a VR hand, and it cannot be one from one camera.
 
+**The other half of the aliasing, handed over by `wax-economy` and closed
+here.** That chat found the tracker harvesting the coat through the PICKING
+path — contact velocity divided by one 120 Hz step while landmarks arrive at
+10 — and cured it by judging speed averaged over 0.35 s. It published the half
+it could not reach: the same landmark step is contact DEPTH as well as contact
+travel, because `compression = chord - gap` is a difference of two tracked
+fingertips and then becomes a penetration.
+
+Measured on the owner's own landmarks, fed at the rate the live tracker managed
+and sampled at the physics rate, the step in depth from one substep to the next
+at the lens that ships:
+
+| window | median | p99 | worst |
+|---|---|---|---|
+| hold | 0.06 mm | 3.56 | **16.05** |
+| squeeze | 0.03 | 1.91 | **34.82** |
+| flicker | 0.06 | 6.49 | 13.13 |
+
+against a DELIBERATE squeeze — 12 mm of finger travel over 0.4 s — at
+**0.125 mm** per substep. So the tracker's p99 is 28–52× the player's and its
+worst is more than the entire 12 mm depth cap arriving inside one 8.3 ms step.
+Worse than the 6 mm the rig assumed, because a difference of two noisy points
+carries about root-two of each one's noise while its signal is small.
+
+The cure is a first-order filter on the finger GAP, `CLOSURE_TAU_MS = 90`,
+swept rather than chosen — the sweep is beside the constant. It smooths the
+DERIVED quantity and leaves fingertip positions raw, because position lag is
+aiming lag and aiming is the complaint; it is time-based, not per-call, because
+`map` runs once per substep and a flat fraction would be the frame-rate bug
+`PRESS_TAU` already exists to have fixed. Results: worst step 16.05 → 1.01 mm;
+`platesLostToJitterAlone` **2 → 0**; coat at sixty seconds **39.75 → 42.25**;
+onset of a gesture from a step change +100 ms, which is what it costs.
+
+**Two things that measuring this corrected, and neither was in the brief.**
+Filtering `chord - gap` instead of `gap` took an ordinary open-then-relax from
+contact on 55 frames of 60 to 0 — the filter burned its whole response climbing
+from −60 mm to +15 mm through ground the clamp throws away. And
+`platesPickedAfterAMinute`, a MINIMUM over four layouts, was already 0 on the
+fifth layout before any of this: 6, 3, 4, 2, 2, 3, 0, 7 over eight seeds. The
+old bound passed by luck of the seed list. It now gates the mean and the count
+of layouts that answer, and the filter's real cost is recorded there — mean
+3.38 → 2.50.
+
 **What this deliberately did NOT do, and what should go next.** The gestures are
 untouched — caliper, fist, summon, roll all decide exactly what they decided
 before. That means the biggest thing between the owner and the toy at the
