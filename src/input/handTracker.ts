@@ -31,6 +31,23 @@ function assetUrl(path: string): string {
   return new URL(path, base).href
 }
 
+/**
+ * Where MediaPipe's runtime and weights live, for anything that needs its own
+ * landmarker — the offline video scan does, and it must ask for the same files
+ * as the worker or it is measuring a different tracker.
+ */
+export function landmarkerPaths(numHands = 2): {
+  wasmBase: string
+  modelPath: string
+  numHands: number
+} {
+  return {
+    wasmBase: assetUrl('mediapipe/wasm'),
+    modelPath: assetUrl('mediapipe/models/hand_landmarker.task'),
+    numHands,
+  }
+}
+
 interface VideoFrameCallbackHost {
   requestVideoFrameCallback?: (cb: () => void) => number
 }
@@ -42,6 +59,8 @@ export class HandTracker {
   private frameHandle = 0
   private frameCount = 0
   private windowStart = 0
+  /** Media time of the last frame handed to the worker, for the rAF fallback. */
+  private lastFrameTime = -1
 
   readonly stats: TrackerStats = {
     delegate: 'unknown',
@@ -115,8 +134,20 @@ export class HandTracker {
 
   /**
    * requestVideoFrameCallback fires once per decoded camera frame, so we never
-   * hand the worker the same image twice. rAF is the fallback and will
-   * occasionally duplicate a frame — harmless, just wasted inference.
+   * hand the worker the same image twice. rAF is the fallback — Firefox has no
+   * rVFC — and it fires on the RENDER's clock, not the camera's, so at 60 fps
+   * against a 30 fps camera every second frame is the same image.
+   *
+   * That was written off as "harmless, just wasted inference". It is not
+   * harmless here: MediaPipe runs on the GPU delegate and so does the renderer,
+   * they are the same device, and the tracker in the owner's own session
+   * measured 15 Hz with the shell intact falling to 9 Hz with 77 plates on the
+   * floor (`docs/CAMERA-01.md` Q2). Half of every inference budget spent
+   * re-deriving landmarks from a frame already answered is the cheapest thing
+   * in this file to stop spending.
+   *
+   * `currentTime` is the honest test: it only advances when the element has a
+   * new frame to show, on any source, including a file being replayed.
    */
   private pump = (): void => {
     if (!this.running) return
@@ -135,6 +166,11 @@ export class HandTracker {
       this.frameHandle = schedule()
       return
     }
+    if (!host.requestVideoFrameCallback && this.video.currentTime === this.lastFrameTime) {
+      this.frameHandle = schedule()
+      return
+    }
+    this.lastFrameTime = this.video.currentTime
 
     this.pending = true
     createImageBitmap(this.video)

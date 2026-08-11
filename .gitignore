@@ -15,6 +15,11 @@ public/mediapipe/
 # cleared, at which point it belongs in Git LFS rather than in the object store.
 public/models/
 
+# Screen recordings fed to `__butter.replay()`. 33 MB of the owner's room, and
+# the fixture distilled from them (src/input/fixtures/*.json) is the part worth
+# keeping — a few hundred KB of landmarks rather than the video they came from.
+public/clips/
+
 # Editor and OS noise
 .DS_Store
 Thumbs.db

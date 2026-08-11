@@ -43,8 +43,52 @@ const assignedPort = Number(
   (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.PORT,
 )
 
+/**
+ * Dev-only: POST JSON to /__json and it lands under `.captures/`.
+ *
+ * The sibling of `captureToDisk` for measurements rather than pixels. A landmark
+ * scan of a two-minute recording is a few megabytes — far past what a console
+ * return value can carry — and the whole point of taking it is to distil a
+ * fixture out of it and commit that. `x-json-name` may contain forward slashes
+ * so a scan can be filed in a subdirectory; anything climbing out of the
+ * capture directory is refused.
+ */
+function jsonToDisk(): Plugin {
+  return {
+    name: 'json-to-disk',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__json', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.end()
+          return
+        }
+        const chunks: Buffer[] = []
+        req.on('data', (c: Buffer) => chunks.push(c))
+        req.on('end', () => {
+          void (async () => {
+            const name = ((req.headers['x-json-name'] as string) || 'data').replace(/\\/g, '/')
+            const root = resolve(process.cwd(), '.captures')
+            const out = resolve(root, `${name}.json`)
+            if (!out.startsWith(root)) {
+              res.statusCode = 400
+              res.end('name escapes .captures')
+              return
+            }
+            await mkdir(dirname(out), { recursive: true })
+            await writeFile(out, Buffer.concat(chunks))
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify({ ok: true, path: out, bytes: Buffer.concat(chunks).length }))
+          })()
+        })
+      })
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [captureToDisk()],
+  plugins: [captureToDisk(), jsonToDisk()],
 
   // Relative base is what lets the exact same build load from a file:// URL
   // inside an Electron/Tauri shell for the Steam release. Do not change to '/'.

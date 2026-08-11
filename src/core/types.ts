@@ -39,11 +39,33 @@ export interface HandState {
   fingertips: Fingertip[]
   /** 0 = open, 1 = thumb and index touching. */
   pinch: number
-  /** Latched with hysteresis so a grab does not flicker at the threshold. */
+  /**
+   * Latched: this hand is holding the object, whether by pinch or by fist.
+   *
+   * Both halves are latched HERE now. `main.ts` used to OR this with its own
+   * bare `handOpenness(...) < FIST_OPENNESS`, so the half the owner actually
+   * uses had no hysteresis and no debounce at all.
+   */
   grabbing: boolean
+  /** Which pose earned the latch: a closed hand rather than a pinch. */
+  fist: boolean
+  /** Smoothed `handOpenness`. Closed hand about 1.1, flat palm about 1.7. */
+  openness: number
   press: number
   /** Fades 1 -> 0 over a few frames when tracking drops, so nothing snaps. */
   confidence: number
+  /**
+   * Largest raw landmark step on the last inference, normalized image units.
+   * Diagnostic only — multiply by video width for the pixel figure the HUD and
+   * `docs/CAMERA-01.md` both quote.
+   */
+  jump: number
+  /**
+   * Age of the tracked pose this sample was extrapolated from, ms. At a 10 Hz
+   * tracker this runs 0 -> 100 between updates, and `maxExtrapolationMs` caps
+   * the extrapolation well before the top of that range.
+   */
+  sinceUpdateMs: number
 }
 
 export interface InputFrame {

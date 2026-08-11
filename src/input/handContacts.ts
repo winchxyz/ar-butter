@@ -25,7 +25,7 @@ import {
 } from 'three'
 import type { InputFrame } from '../core/types'
 import type { SphereContact } from '../sim3d/core'
-import { handOpenness } from './handPose'
+import { handOpenness, OPENNESS } from './handPose'
 import { LM } from './landmarks'
 
 /** Fingertip collider radius, metres. */
@@ -42,8 +42,27 @@ const CAST_BACKOFF = 0.5
 const STRADDLE_TOL = 0.004
 /** cos(30 deg): how far a caliper may turn and still be the same caliper. */
 const AXIS_HOLD_COS = 0.87
+/**
+ * How long an earned caliper survives a geometry test failing, ms. ZERO, and
+ * the zero is a measurement rather than an oversight.
+ *
+ * The pinch and fist latches both needed a temporal debounce, so this one
+ * looked like it must too — the flicker in `docs/CAMERA-01.md` Q4 is markers
+ * appearing and vanishing in 1-3 frame bursts, which is the exact shape a
+ * single bad inference makes. Built it, swept it at 0 / 50 / 100 / 200 ms
+ * against 3318 real detections, and every value produced BYTE-IDENTICAL
+ * results: 14 / 3 / 0 re-earnings and 22 / 6 / 2 state flips on the three
+ * captures, unchanged.
+ *
+ * So calipers here are not lost to one bad frame. They are lost to the hand
+ * genuinely leaving, for far longer than any grace would cover — straddleLost
+ * 9, noChord 6, axisTurned 3 across the same run, all of them lasting. The
+ * mechanism is kept, wired and free, because it costs one comparison and the
+ * next person to have this idea can now see it has already been tried.
+ */
+const CALIPER_GRACE_MS = 0
 /** How open both hands must be to count as palms rather than fingers. */
-const ROLL_OPENNESS = 1.4
+const ROLL_OPENNESS = OPENNESS.ROLL
 /** A palm is a wide contact, not a point. Metres. */
 const PALM_RADIUS = 0.028
 /**
@@ -58,6 +77,17 @@ const CALIPER_PAIRS: ReadonlyArray<readonly [number, number]> = [
   [0, 1],
   [0, 2],
 ]
+
+/**
+ * - `off`     the finger line does not cross the object at all
+ * - `over`    on the object, but this caliper has not been opened around it
+ * - `ready`   open around it — close now and it will squeeze
+ * - `squeeze` closing on it
+ */
+export type CaliperState = 'off' | 'over' | 'ready' | 'squeeze'
+
+/** Ordered, so "the strongest state this hand reached" is a max. */
+const CALIPER_RANK: Record<CaliperState, number> = { off: 0, over: 1, ready: 2, squeeze: 3 }
 
 export interface HandContactResult {
   contacts: SphereContact[]
@@ -81,17 +111,25 @@ export class HandContactMapper {
    * reads 20 mm of compression against the 115 mm chord and presses at the full
    * cap. In an end-to-end sweep of idle poses that leaked 270 open bonds.
    */
-  private readonly engaged = new Map<number, Vector3>()
+  private readonly engaged = new Map<number, { axis: Vector3; failingSince: number }>()
+  private nowMs = 0
+  /** Overridable so a sweep can measure the grace window against 0. */
+  graceMs = CALIPER_GRACE_MS
+  /** How many times a latch had to be earned again after being lost. */
+  reEarned = 0
 
   /**
    * @param aspect stage aspect, so world-space hand x can be mapped back to NDC
+   * @param nowMs a clock, so an earned latch can outlive one bad frame
    */
   map(
     frame: InputFrame,
     camera: Camera,
     target: Object3D,
     aspect: number,
+    nowMs: number,
   ): HandContactResult {
+    this.nowMs = nowMs
     const contacts: SphereContact[] = []
 
     // The turntable rotates, so every hit has to come back through its
@@ -100,8 +138,10 @@ export class HandContactMapper {
     this.inverse.copy(target.matrixWorld).invert()
 
     this.cursors.length = 0
+    this.caliper.clear()
 
     for (const hand of frame.hands) {
+      this.caliper.set(hand.index, 'off')
       // A marker for EVERY fingertip, before the caliper runs. Only the three
       // fingers a caliper uses used to get one, and the report that came back
       // was "only the thumb, middle and index are tracked" — all twenty-one
@@ -134,9 +174,12 @@ export class HandContactMapper {
     return { contacts, ...this.rotation(frame) }
   }
 
+  private readonly everLatched = new Set<number>()
+
   /** Forget every latched caliper. Call when the object is replaced. */
   reset(): void {
     this.engaged.clear()
+    this.everLatched.clear()
   }
 
   /**
@@ -147,16 +190,78 @@ export class HandContactMapper {
    * player can see when it is ready: without the READY state they close their
    * fingers, nothing happens, and they conclude the tracking is broken.
    *
-   * - `off`    the finger line does not cross the object at all
-   * - `over`   on the object, but this caliper has not been opened around it
-   * - `ready`  open around it — close now and it will squeeze
-   * - `squeeze` closing on it
+   * See `CaliperState` for what each value means.
    */
   readonly cursors: Array<{
     point: Vector3
-    state: 'off' | 'over' | 'ready' | 'squeeze'
+    state: CaliperState
     squeeze: number
   }> = []
+
+  /**
+   * The strongest state each hand reached this frame, by hand index.
+   *
+   * The cursors carry the same information but one marker at a time, and in the
+   * augmented room they are the ONLY thing drawn — which is how a caliper that
+   * latches and unlatches in 1-3 frame bursts (`docs/CAMERA-01.md` Q4) reads to
+   * the player as "the tracking is broken" rather than as a specific mechanism.
+   * This is the same signal as a number, so it can be counted.
+   */
+  readonly caliper = new Map<number, CaliperState>()
+
+  private raise(handIndex: number, state: CaliperState): void {
+    const held = this.caliper.get(handIndex) ?? 'off'
+    if (CALIPER_RANK[state] > CALIPER_RANK[held]) this.caliper.set(handIndex, state)
+  }
+
+  /**
+   * Why latched calipers were dropped, by cause. Diagnostic only.
+   *
+   * The latch has five separate ways out and they all read the same on screen —
+   * the markers simply stop being orange, in 1-3 frame bursts
+   * (`docs/CAMERA-01.md` Q4). Without knowing WHICH one fires, the only
+   * available fix is to loosen all five, which is how a gesture layer becomes
+   * impossible to reason about. Counted rather than logged, so a replay can
+   * rank them.
+   */
+  readonly drops: Record<string, number> = {
+    noFinger: 0,
+    offPlane: 0,
+    degenerate: 0,
+    noChord: 0,
+    /** Both fingers ended up the same side of the object. */
+    straddleLost: 0,
+    /** The caliper turned more than 30 deg from the axis it was opened on. */
+    axisTurned: 0,
+  }
+
+  /**
+   * A geometric test failed this frame. Stop squeezing, but do not necessarily
+   * let go.
+   *
+   * Every one of the five exits used to delete the latch outright, so the whole
+   * gesture was a per-frame test with no memory: any single inference that put a
+   * fingertip a millimetre the wrong side of the silhouette ended a squeeze the
+   * player was still making. That is the mechanism behind the flicker in
+   * `docs/CAMERA-01.md` Q4 — markers present at f717, gone f718-723, back
+   * f724-726 — and counting the exits over the owner's own recording ranks them:
+   * straddleLost 9, noChord 4-5, axisTurned 1, the other two never.
+   *
+   * The rest of this codebase answers exactly this with a temporal debounce: the
+   * pinch latch has one, and the fist latch now has one. So does this. The frame
+   * still produces no contacts and no `ready` — a caliper whose geometry says
+   * the fingers are not around the object must not squeeze it, which is what
+   * stopped "a hand held ABOVE the stick sheds 99 plates". What survives is only
+   * the EARNED right to resume, and only for `CALIPER_GRACE_MS`.
+   */
+  private drop(key: string, latchKey: number): void {
+    const held = this.engaged.get(latchKey)
+    if (!held) return
+    if (held.failingSince === 0) held.failingSince = this.nowMs
+    if (this.nowMs - held.failingSince < this.graceMs) return
+    this.engaged.delete(latchKey)
+    this.drops[key] = (this.drops[key] ?? 0) + 1
+  }
 
   /**
    * A CALIPER: two fingertips closing ACROSS the object's silhouette.
@@ -190,7 +295,7 @@ export class HandContactMapper {
     const b = hand.fingertips[ib]
     const latchKey = hand.index * 100 + ia * 10 + ib
     if (!a || !b) {
-      this.engaged.delete(latchKey)
+      this.drop('noFinger', latchKey)
       return
     }
 
@@ -199,22 +304,23 @@ export class HandContactMapper {
     const pa = this.onPlane(a.x, a.y, camera, target, aspect, _pa)
     const pb = this.onPlane(b.x, b.y, camera, target, aspect, _pb)
     if (!pa || !pb) {
-      this.engaged.delete(latchKey)
+      this.drop('offPlane', latchKey)
       return
     }
 
-    const ca = { point: pa.clone(), state: 'off' as const, squeeze: 0 }
-    const cb = { point: pb.clone(), state: 'off' as const, squeeze: 0 }
+    const ca = { point: pa.clone(), state: 'off' as CaliperState, squeeze: 0 }
+    const cb = { point: pb.clone(), state: 'off' as CaliperState, squeeze: 0 }
     this.cursors.push(ca, cb)
-    const mark = (state: 'off' | 'over' | 'ready' | 'squeeze'): void => {
-      ;(ca as { state: string }).state = state
-      ;(cb as { state: string }).state = state
+    const mark = (state: CaliperState): void => {
+      ca.state = state
+      cb.state = state
+      this.raise(hand.index, state)
     }
 
     _axis.copy(pb).sub(pa)
     const gap = _axis.length()
     if (gap < 1e-5) {
-      this.engaged.delete(latchKey)
+      this.drop('degenerate', latchKey)
       return
     }
     _axis.multiplyScalar(1 / gap)
@@ -229,12 +335,12 @@ export class HandContactMapper {
     // produced four contacts at the full 12 mm penetration cap, every frame.
     const span = this.chordAlong(target, _axis, pa)
     if (!span) {
-      this.engaged.delete(latchKey)
+      this.drop('noChord', latchKey)
       return
     }
     const chord = span.hi - span.lo
     if (chord <= 0) {
-      this.engaged.delete(latchKey)
+      this.drop('noChord', latchKey)
       return
     }
 
@@ -254,26 +360,40 @@ export class HandContactMapper {
     // same side of the object while the infinite line still crosses it, so the
     // caliper keeps squeezing something it is no longer holding. Measured: a
     // hand held ABOVE the stick pressed 2 contacts in and shed 99 plates.
+    // Zero slack, unlike the test that EARNS the latch, which allows
+    // STRADDLE_TOL. The asymmetry looks wrong and measures inert: giving the
+    // release the same 4 mm changed the drop tally by one, moving a single
+    // straddleLost into a noChord. Left as it is rather than loosened on an
+    // argument.
     if (ta >= span.hi || tb <= span.lo) {
-      this.engaged.delete(latchKey)
+      this.drop('straddleLost', latchKey)
       return
     }
     mark('over')
 
     if (ta <= span.lo + STRADDLE_TOL && tb >= span.hi - STRADDLE_TOL) {
       const held = this.engaged.get(latchKey)
-      if (held) held.copy(_axis)
-      else this.engaged.set(latchKey, _axis.clone())
+      if (held) {
+        held.axis.copy(_axis)
+        held.failingSince = 0
+      } else {
+        this.engaged.set(latchKey, { axis: _axis.clone(), failingSince: 0 })
+        if (this.everLatched.has(latchKey)) this.reEarned++
+        this.everLatched.add(latchKey)
+      }
     }
-    const openedOn = this.engaged.get(latchKey)
-    if (!openedOn) return
+    const engaged = this.engaged.get(latchKey)
+    if (!engaged) return
+    const openedOn = engaged.axis
     // Turn the caliper away from the direction it was opened on and it is no
     // longer that caliper. 30 degrees is loose enough for a hand rolling as it
     // squeezes and tight enough to exclude the perpendicular.
     if (openedOn.dot(_axis) < AXIS_HOLD_COS) {
-      this.engaged.delete(latchKey)
+      this.drop('axisTurned', latchKey)
       return
     }
+    // Geometry is good again, so the grace window is spent rather than carried.
+    engaged.failingSince = 0
     mark('ready')
 
     const compression = chord - gap
@@ -509,11 +629,23 @@ export class HandContactMapper {
    * read the number — the turntable it was written for was deliberately removed
    * and the value has been dropped on the floor ever since.
    *
-   * Twisting works now, and it works through the physics rather than through
-   * this: a fist in each hand is two grips, and turning them turns the object
-   * because the constraints carry it round. Computing a second, unused answer
-   * beside the real one is worse than not computing it, because the next reader
-   * has to work out which one is live.
+   * Twisting works through the physics rather than through this, and the
+   * sentence that used to sit here — "a fist in each hand is two grips, and
+   * turning them turns the object because the constraints carry it round" — was
+   * true of the constraints and false of the grips. `core.addGrip` binds nodes
+   * at fixed offsets from ONE point and `moveGrip` translates it, so a grip
+   * carries no orientation; rolling your wrists about the stick's own axis, the
+   * gesture `README.md` promises, barely moves a palm centre. Measured end to
+   * end in `twist.test.ts`: hands turning 90 degrees produced 0.00 degrees of
+   * body rotation.
+   *
+   * The fix is in `main.ts`, where a fist now takes TWO grips either side of
+   * the palm, so the pair rotates and the shape matcher carries the body round
+   * exactly as this docblock always claimed. Same 90 degrees now reads 72.
+   *
+   * Which leaves this returning zero on purpose: computing a second, unused
+   * answer beside the real one is worse than not computing it, because the next
+   * reader has to work out which one is live.
    */
   private rotation(frame: InputFrame): { spinDelta: number; rotating: boolean } {
     return { spinDelta: 0, rotating: frame.hands.length >= 2 }

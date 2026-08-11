@@ -9,8 +9,8 @@
  * This is bundled as a CLASSIC worker (vite.config.ts -> worker.format: 'iife').
  * See the comment there before changing it.
  */
-import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision'
-import { LANDMARK_COUNT } from './landmarks'
+import type { HandLandmarker } from '@mediapipe/tasks-vision'
+import { createLandmarker, flattenResult } from './landmarker'
 
 export interface HandFrame {
   handedness: 'Left' | 'Right'
@@ -45,46 +45,16 @@ let landmarker: HandLandmarker | null = null
 /** detectForVideo demands strictly increasing timestamps or it silently stalls. */
 let lastTimestamp = -1
 
-async function createLandmarker(
-  wasmBase: string,
-  modelPath: string,
-  numHands: number,
-  delegate: 'GPU' | 'CPU',
-): Promise<HandLandmarker> {
-  // `true` = useModule. Required because this runs in an ES module worker,
-  // where tasks-vision loads its runtime with `await import()` rather than
-  // importScripts. Only the `_module_internal` build assigns
-  // globalThis.ModuleFactory; the default one relies on a top-level `var`
-  // becoming a global, which module scope prevents.
-  const fileset = await FilesetResolver.forVisionTasks(wasmBase, true)
-  return HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: modelPath, delegate },
-    numHands,
-    runningMode: 'VIDEO',
-    // Detection is the expensive stage; tracking is cheap. Keeping detection
-    // strict and tracking loose means we re-detect rarely but hold onto a hand
-    // through partial occlusion, which is most of the game.
-    // Detection is what FINDS a hand that is not currently tracked; presence and
-    // tracking are what KEEP one. Lowering the two that keep it is what stops a
-    // hand blinking out mid-gesture — reported as fingers that "теряются
-    // иногда" — while leaving detection where it is, so the toy does not start
-    // hallucinating hands in a busy background.
-    minHandDetectionConfidence: 0.5,
-    minHandPresenceConfidence: 0.3,
-    minTrackingConfidence: 0.25,
-  })
-}
-
 async function init(msg: Extract<WorkerIn, { type: 'init' }>): Promise<void> {
   let delegate: 'GPU' | 'CPU' = 'GPU'
   try {
-    landmarker = await createLandmarker(msg.wasmBase, msg.modelPath, msg.numHands, 'GPU')
+    landmarker = await createLandmarker(msg, 'GPU')
   } catch (gpuErr) {
     // Integrated GPUs and locked-down drivers do fail here. CPU is ~2x slower
     // but still fast enough, and a slow toy beats a broken one.
     console.warn('[handWorker] GPU delegate unavailable, falling back to CPU:', gpuErr)
     delegate = 'CPU'
-    landmarker = await createLandmarker(msg.wasmBase, msg.modelPath, msg.numHands, 'CPU')
+    landmarker = await createLandmarker(msg, 'CPU')
   }
   ctx.postMessage({ type: 'ready', delegate })
 }
@@ -102,37 +72,7 @@ function detect(msg: Extract<WorkerIn, { type: 'frame' }>): void {
   const t0 = performance.now()
   let hands: HandFrame[] = []
   try {
-    const result = landmarker.detectForVideo(msg.bitmap, timestamp)
-    hands = result.landmarks.map((lms, i) => {
-      const flat = new Float32Array(LANDMARK_COUNT * 3)
-      for (let j = 0; j < lms.length; j++) {
-        const lm = lms[j]!
-        flat[j * 3] = lm.x
-        flat[j * 3 + 1] = lm.y
-        flat[j * 3 + 2] = lm.z
-      }
-      const world = new Float32Array(LANDMARK_COUNT * 3)
-      const wlms = result.worldLandmarks[i]
-      if (wlms) {
-        for (let j = 0; j < wlms.length; j++) {
-          const lm = wlms[j]!
-          world[j * 3] = lm.x
-          world[j * 3 + 1] = lm.y
-          world[j * 3 + 2] = lm.z
-        }
-      }
-      const cat = result.handedness[i]?.[0]
-      return {
-        // MediaPipe labels handedness from the subject's point of view on a
-        // NON-mirrored image. We mirror for display, so the label the player
-        // perceives is the opposite one; we flip it here so the rest of the
-        // codebase can just trust it.
-        handedness: cat?.categoryName === 'Left' ? 'Right' : 'Left',
-        score: cat?.score ?? 0,
-        landmarks: flat,
-        world,
-      }
-    })
+    hands = flattenResult(landmarker.detectForVideo(msg.bitmap, timestamp))
   } catch (err) {
     ctx.postMessage({ type: 'error', message: String(err) })
   } finally {

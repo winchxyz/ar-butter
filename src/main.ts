@@ -18,13 +18,16 @@ import { Shell } from './sim3d/shell'
 import { ShellSim, type FractureEvent } from './sim3d/shellSim'
 import { Recorder } from './capture/recorder'
 import { Camera, CameraError } from './input/camera'
-import { HandContactMapper } from './input/handContacts'
-import { handOpenness } from './input/handPose'
+import { HandContactMapper, type CaliperState } from './input/handContacts'
+import { CaptureRecorder, type LandmarkCapture } from './input/capture'
+import { GestureTrace, summarise, type GestureSample } from './input/gestureTrace'
+import { fistArm, handOpenness, OPENNESS } from './input/handPose'
 import { estimateGrain, estimateRoomLight } from './input/roomLight'
 import { LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
 import { HandOverlay } from './input/handOverlay'
-import { HandTracker } from './input/handTracker'
+import { HandTracker, landmarkerPaths } from './input/handTracker'
+import { scanVideo } from './input/videoScan'
 import type { InputFrame } from './core/types'
 import { surfaceNormal } from './sim3d/chart'
 import { DEFAULT_STICK, surfacePoint, trayYFor } from './sim3d/stickGeometry'
@@ -124,6 +127,26 @@ const overlay = new HandOverlay(
 /** Last sampled input, kept so the overlay can draw it after the physics loop. */
 let lastFrame: InputFrame | null = null
 let tracker: HandTracker | null = null
+/**
+ * Whatever the tracker is currently looking at — the webcam, or a recording
+ * under `__butter.replay`. Kept so the trace can turn normalized landmark steps
+ * into the pixel figure `docs/CAMERA-01.md` quotes.
+ */
+let trackedVideo: HTMLVideoElement | null = null
+/**
+ * The gesture layer, made legible in the mode that actually ships.
+ *
+ * In the augmented room the skeleton overlay is `display:none` and the HUD
+ * carried only `squash`, so nothing on screen said what openness the hand was
+ * reading, whether the grab had latched, or what state the caliper was in — the
+ * three things every hand complaint has been about. A player squeezing and
+ * seeing nothing happen, and a session trying to work out why, were looking at
+ * exactly the same picture.
+ */
+const trace = new GestureTrace()
+const captureRecorder = new CaptureRecorder()
+let captureUntilMs = 0
+let scanProgress = { t: 0, end: 0, hands: 0 }
 let mode: 'mouse' | 'camera' = 'mouse'
 let tracking = false
 
@@ -259,81 +282,120 @@ const PRESS_TAU = 0.037
  */
 const HAND_GRIP_BASE = 20
 const handGrips = new Map<number, boolean>()
+/** Two ids per hand, because a fist is a pair of grips. See `twistArms`. */
+const gripIds = (handIndex: number): [number, number] => [
+  HAND_GRIP_BASE + handIndex * 2,
+  HAND_GRIP_BASE + handIndex * 2 + 1,
+]
 
 /**
- * A closed hand, from the same scale-free ratio the summon uses.
+ * A FIST IS NOT A POINT, and that is why the object could not be turned.
  *
- * The player's own proposal, and a better one than the pinch that was here:
- * "хватаешь всеми пальцами и сжимаешь кулаки, а потом поворачиваешь". A fist is
- * also far more robust to the tracking they actually have — a pinch depends on
- * two fingertips being located precisely, and the report was that fingers jitter
- * and drop out, while a whole hand closing changes every landmark at once.
+ * `README.md` promises "a fist in each hand … turn them to twist it" and
+ * `handContacts.ts` said twisting "works now … through the physics rather than
+ * through this: a fist in each hand is two grips, and turning them turns the
+ * object because the constraints carry it round". The first half is right and
+ * the second half never followed from it. A grip is a POINT — `core.addGrip`
+ * binds nodes at fixed offsets from one position and `moveGrip` translates
+ * that position, so a grip carries no orientation whatsoever. Turn your wrist
+ * about the stick's own long axis, which is what "turn them to twist it"
+ * means, and the palm centre barely moves: the tracker sees it, the grip does
+ * not, and nothing rotates. Two hands do not help, because two points that
+ * both stay put are still two points that stay put.
  *
- * Open palm measures about 1.6, a relaxed hand about 1.25, a fist about 0.9.
+ * So a fist takes TWO grips, offset either side of the palm along the palm
+ * normal. Rotating the wrist swings that pair around the palm centre — a
+ * couple rather than a translation — and the shape matcher carries the body
+ * round exactly as the old docblock claimed it would. The twist is still done
+ * BY the physics; what was missing was something for the physics to hold.
+ *
+ * 13 mm each way, so both anchors sit inside a body 37 mm tall and 30 mm deep
+ * whatever direction the palm faces, with a 22 mm bind radius so the two
+ * twelve-node sets stay mostly distinct instead of fighting over one clump.
+ *
+ * The palm normal comes from the METRIC landmarks and is used as a raw
+ * direction. Image space reaches world space through diag(-1,-1,-1) — x
+ * mirrored for the preview, y flipped because image space counts down, z
+ * flipped because MediaPipe counts depth away from the viewer and three.js
+ * counts it toward. That is -I, which is central, so it preserves rotations
+ * exactly and maps the pair {+n, -n} to itself. Nothing needs converting.
  */
-const FIST_OPENNESS = 1.05
+const TWIST_ARM = 0.013
+const TWIST_BIND_RADIUS = 0.022
+
+/** Where a hand's two grip anchors sit, in world space. */
+function twistArms(hand: InputFrame['hands'][number], centre: Vector3): [Vector3, Vector3] {
+  const off = hand.fist ? fistArm(hand.world, TWIST_ARM) : null
+  if (!off) return [centre.clone(), centre.clone()]
+  _arm.set(off[0], off[1], off[2])
+  return [centre.clone().add(_arm), centre.clone().sub(_arm)]
+}
+
+/** The point on screen this hand is holding by: the palm, or the pinch. */
+function holdPoint(hand: InputFrame['hands'][number], out: Vector2): Vector2 | null {
+  const thumb = hand.fingertips[0]
+  const index = hand.fingertips[1]
+  if (!thumb || !index) return null
+  // Follow whichever point took hold, or the object jumps between the palm and
+  // the pinch point the moment a fist relaxes into a pinch.
+  const x = hand.fist
+    ? (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
+    : (thumb.x + index.x) / 2
+  const y = hand.fist
+    ? (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
+    : (thumb.y + index.y) / 2
+  return out.set(x / Math.max(scene.aspect, 0.001), y)
+}
 
 function updateHandGrab(frame: InputFrame): void {
   for (const hand of frame.hands) {
-    const id = HAND_GRIP_BASE + hand.index
-    const held = handGrips.get(id) === true
-    const fist = handOpenness(hand.world) < FIST_OPENNESS
-    const wants = hand.grabbing || fist
+    const [idA, idB] = gripIds(hand.index)
+    const held = handGrips.get(idA) === true
+    // Both halves of this are latched inside HandInputModel now. It used to be
+    // `hand.grabbing || handOpenness(hand.world) < FIST_OPENNESS` — a latched
+    // pinch OR'd with a bare threshold on an unfiltered signal, so the fist,
+    // which is the half the owner uses, set the flicker rate of the pair.
+    const wants = hand.grabbing
 
     if (wants && !held) {
-      // A fist seizes at the PALM; a pinch at the point between finger and
-      // thumb, which is where the player's attention is either way.
-      const thumb = hand.fingertips[0]
-      const index = hand.fingertips[1]
-      if (!thumb || !index) continue
-      const px = fist
-        ? (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
-        : (thumb.x + index.x) / 2
-      const py = fist
-        ? (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
-        : (thumb.y + index.y) / 2
-      _pinchNdc.set(px / Math.max(scene.aspect, 0.001), py)
+      if (!holdPoint(hand, _pinchNdc)) continue
       raycaster.setFromCamera(_pinchNdc, scene.camera)
       const hit = raycaster.intersectObject(scene.pickProxy, false)[0]
       if (!hit) continue
-      const local = scene.turntable.worldToLocal(hit.point.clone())
-      handPlaneZ.set(id, hit.point.z)
+      handPlaneZ.set(idA, hit.point.z)
       // Bigger radius and more authority than a fingertip press: this is a whole
       // hand closing on it, not one finger. A fist takes more still, because it
       // is more of the hand and the player means it.
-      const radius = fist ? 0.042 : 0.03
-      if (core.addGrip(id, local.x, local.y, local.z, radius, fist ? 20 : 14)) {
-        handGrips.set(id, true)
-      }
+      const [a, b] = twistArms(hand, hit.point)
+      const la = scene.turntable.worldToLocal(a)
+      const lb = scene.turntable.worldToLocal(b)
+      const radius = hand.fist ? TWIST_BIND_RADIUS : 0.03
+      const force = hand.fist ? 20 : 14
+      const gotA = core.addGrip(idA, la.x, la.y, la.z, radius, force)
+      // The second arm is a bonus, not a requirement: a hand at the very end of
+      // the stick can have one anchor in thin air, and one grip that holds is
+      // strictly better than none.
+      if (hand.fist && gotA) core.addGrip(idB, lb.x, lb.y, lb.z, radius, force)
+      if (gotA) handGrips.set(idA, true)
       continue
     }
 
     if (held) {
       if (!wants || hand.confidence <= 0) {
-        core.releaseGrip(id)
-        handGrips.set(id, false)
+        core.releaseGrip(idA)
+        core.releaseGrip(idB)
+        handGrips.set(idA, false)
         continue
       }
-      const thumb = hand.fingertips[0]
-      const index = hand.fingertips[1]
-      if (!thumb || !index) continue
-      // Follow whichever point took hold, or the object jumps between the palm
-      // and the pinch point the moment a fist relaxes into a pinch.
-      const fx = fist
-        ? (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
-        : (thumb.x + index.x) / 2
-      const fy = fist
-        ? (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
-        : (thumb.y + index.y) / 2
-      _pinchNdc.set(
-        fx / Math.max(scene.aspect, 0.001),
-        fy,
-      )
+      if (!holdPoint(hand, _pinchNdc)) continue
       raycaster.setFromCamera(_pinchNdc, scene.camera)
-      _plane.set(_planeNormal, -(handPlaneZ.get(id) ?? 0))
+      _plane.set(_planeNormal, -(handPlaneZ.get(idA) ?? 0))
       if (raycaster.ray.intersectPlane(_plane, _hitPoint)) {
-        const local = scene.turntable.worldToLocal(_hitPoint.clone())
-        core.moveGrip(id, local.x, local.y, local.z)
+        const [a, b] = twistArms(hand, _hitPoint)
+        const la = scene.turntable.worldToLocal(a)
+        const lb = scene.turntable.worldToLocal(b)
+        core.moveGrip(idA, la.x, la.y, la.z)
+        core.moveGrip(idB, lb.x, lb.y, lb.z)
       }
     }
   }
@@ -342,12 +404,15 @@ function updateHandGrab(frame: InputFrame): void {
   // would be held forever. Tracking loss must drop the object, not freeze it.
   for (const [id, active] of handGrips) {
     if (!active) continue
-    if (!frame.hands.some((h) => HAND_GRIP_BASE + h.index === id)) {
+    if (!frame.hands.some((h) => gripIds(h.index)[0] === id)) {
       core.releaseGrip(id)
+      core.releaseGrip(id + 1)
       handGrips.set(id, false)
     }
   }
 }
+
+const _arm = new Vector3()
 
 const _pinchNdc = new Vector2()
 const _plane = new Plane()
@@ -408,7 +473,7 @@ let grabPlaneZ = 0
  * The 0.55 s dwell is what stops a hand PASSING THROUGH open on its way from a
  * pinch to a fist from summoning anything.
  */
-const SUMMON_OPENNESS = 1.45
+const SUMMON_OPENNESS = OPENNESS.SUMMON
 const SUMMON_DWELL_MS = 550
 
 function updateSummon(frame: InputFrame): void {
@@ -639,6 +704,20 @@ async function toggleRecording(): Promise<void> {
 
 const recordHint = document.getElementById('record-hint') as HTMLElement
 
+/**
+ * Every detection goes to the input model, and to the capture recorder while one
+ * is armed. Recording HERE rather than in the render loop keeps the tracker's
+ * own update times — the gaps are the measurement.
+ */
+function onDetection(hands: Parameters<NonNullable<HandTracker['onResult']>>[0]): void {
+  const now = performance.now()
+  handModel.update(hands, now)
+  if (captureUntilMs > 0) {
+    captureRecorder.note(hands, now)
+    if (now >= captureUntilMs) captureUntilMs = 0
+  }
+}
+
 function setSceneVisible(on: boolean): void {
   // One call, because the object is more than two meshes now — the break lid
   // was left behind by the two-line version and hung in the room on its own.
@@ -684,11 +763,12 @@ function currentContacts(): SphereContact[] {
     // viewport is 16:9, every contact is squeezed 1.78x toward the centre of
     // the screen and the dent lands nowhere near the finger.
     handModel.aspect = scene.aspect
-    const frame = handModel.sample(performance.now())
+    const nowMs = performance.now()
+    const frame = handModel.sample(nowMs)
     tracking = frame.tracking
     lastFrame = frame
     updateHandGrab(frame)
-    const result = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect)
+    const result = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect, nowMs)
     // Two-handed twist is retired along with the turntable: orientation now
     // comes from the body's own shape-matched rotation, so turning it means
     // gripping it with two hands and turning, which M6 wires up properly.
@@ -776,6 +856,64 @@ function disturbDebris(contacts: readonly SphereContact[], dt: number): void {
   }
   _lastContacts.length = 0
   for (const c of contacts) _lastContacts.push({ x: c.x, y: c.y, z: c.z })
+}
+
+/**
+ * One row per tracked hand, per rendered frame, of what the gesture layer just
+ * decided. Reads nothing back into the game.
+ *
+ * `grabbing` here is the disjunction `updateHandGrab` actually acts on, not the
+ * model's pinch latch alone — otherwise the trace would exonerate the fist path
+ * by never looking at it.
+ */
+function traceFrame(now: number): void {
+  if (mode !== 'camera' || !lastFrame) return
+  const px = trackedVideo?.videoWidth || 0
+  const hands = lastFrame.hands.map((h) => {
+    // The model's own smoothed openness and latched fist, not a second opinion
+    // computed here — a trace that disagrees with the decision it is watching
+    // is worse than no trace.
+    const openness = h.openness
+    const fist = h.fist
+    return {
+      index: h.index,
+      handedness: h.handedness,
+      openness: +openness.toFixed(3),
+      pinch: +h.pinch.toFixed(3),
+      press: +h.press.toFixed(3),
+      grabbing: h.grabbing || fist,
+      fist,
+      caliper: (handMapper.caliper.get(h.index) ?? 'off') as CaliperState,
+      jumpPx: +(h.jump * px).toFixed(1),
+      confidence: +h.confidence.toFixed(2),
+    }
+  })
+  const sample: GestureSample = {
+    t: now,
+    trackerHz: tracker?.stats.fps ?? 0,
+    fallen: sim.fallenCount,
+    hands,
+  }
+  trace.push(sample)
+}
+
+/** The trace as two HUD lines, one per hand. Empty when nothing is tracked. */
+function gestureHud(): string {
+  const last = trace.samples[trace.samples.length - 1]
+  if (!last) return ''
+  const lines = last.hands.map((h) => {
+    const side = h.handedness === 'Left' ? 'L' : 'R'
+    const grab = h.grabbing ? (h.fist ? 'FIST' : 'GRAB') : '····'
+    return (
+      `${side} open ${h.openness.toFixed(2)} ${grab} ${h.caliper.padEnd(7)} ` +
+      `press ${h.press.toFixed(2)} · jump ${h.jumpPx.toFixed(0)}px · conf ${h.confidence.toFixed(2)}`
+    )
+  })
+  const w = trace.since(3000)
+  const r = summarise(w)
+  const flips = r.hands.map((h) => `h${h.index} grab×${h.grabFlips} latch×${h.latchFlips}`)
+  lines.push(`3 s: ${flips.join(' · ') || 'no hand'} · trk ${last.trackerHz.toFixed(0)} Hz`)
+  return `\n${lines.join('\n')}`
 }
 
 function frame(now: number): void {
@@ -919,13 +1057,16 @@ function frame(now: number): void {
         : 'hands — none detected'
       : 'mouse'
 
+  traceFrame(now)
+
   hudEl.textContent =
     `${fps.toFixed(0)} fps · sim ${simMs.toFixed(2)} ms · ${inputLabel}\n` +
     `${shell.shards.length} plates · ${sim.openBondCount} cracks · ` +
     `${sim.crackedCount} cracked-attached · ${sim.fallenCount} fallen · ` +
     `cling ${(sim.stickinessValue * 100).toFixed(0)}% · ` +
     `squash ${(core.deformationRms * 1000).toFixed(2)} mm · ` +
-    `${coating.label}${muted ? ' · muted' : ''}`
+    `${coating.label}${muted ? ' · muted' : ''}` +
+    gestureHud()
 
   requestAnimationFrame(frame)
 }
@@ -960,8 +1101,9 @@ async function startCamera(): Promise<void> {
     return
   }
 
+  trackedVideo = camera.video
   tracker = new HandTracker(camera.video, 2)
-  tracker.onResult = (hands) => handModel.update(hands, performance.now())
+  tracker.onResult = onDetection
   tracker.onError = (msg) => console.warn('[tracker]', msg)
 
   try {
@@ -1006,7 +1148,120 @@ if (import.meta.env.DEV) {
       },
       /** Run the real mapper on a hand frame built by hand, for two-hand gates. */
       mapHands: (frame: InputFrame) =>
-        handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect),
+        handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect, performance.now()),
+      /**
+       * What the gesture layer has been deciding, as numbers.
+       *
+       * The counterpart of `look()` for the hands: vitest here has no DOM, no
+       * WebGL and no MediaPipe, so the only way to regress "does the grab hold"
+       * is to take the number out of a running page and then replay the
+       * landmarks that produced it (`__butter.record`).
+       */
+      gestures: (seconds = 10) => trace.report(seconds * 1000),
+      /** The raw rows, for picking a window out of a longer session. */
+      traceDump: () => trace.samples.map((s) => ({ ...s, hands: s.hands.map((h) => ({ ...h })) })),
+      clearTrace: () => trace.clear(),
+      /**
+       * Record the tracker's raw landmark stream to a fixture.
+       *
+       * `src/input/testing.ts` builds hands parametrically and says so in its
+       * own header; what it cannot build is where a REAL hand sits on the
+       * openness scale the thresholds are compared against. Every hand test in
+       * this repo was fed synthetic poses, which is how four green tests came to
+       * sit on top of a grab the owner could not make work.
+       */
+      record: (seconds = 20, note = 'unlabelled') => {
+        captureRecorder.start()
+        captureUntilMs = performance.now() + seconds * 1000
+        return new Promise<LandmarkCapture>((resolve) => {
+          window.setTimeout(() => {
+            captureUntilMs = 0
+            resolve(
+              captureRecorder.stop({
+                source: trackedVideo?.currentSrc || 'webcam',
+                note,
+                videoWidth: trackedVideo?.videoWidth ?? 0,
+                videoHeight: trackedVideo?.videoHeight ?? 0,
+              }),
+            )
+          }, seconds * 1000 + 250)
+        })
+      },
+      /**
+       * Point the real tracker at a recording instead of a webcam.
+       *
+       * `HANDOFF.md` says nobody has used this on a real camera except the
+       * owner, and that every such session found something no test could. The
+       * gap that leaves is not a missing test — it is that a session cannot
+       * reproduce ANY of it. This closes that: the file goes through
+       * HandTracker, the worker, MediaPipe, HandInputModel and
+       * HandContactMapper exactly as a webcam frame would, against the same 60
+       * fps render and the same GPU, which is the load the tracker rate is
+       * suspected of losing to.
+       */
+      replay: async (url = '/clips/a.mp4', from = 0) => {
+        const video = document.getElementById('camera-video') as HTMLVideoElement
+        tracker?.stop()
+        video.srcObject = null
+        video.src = url
+        video.loop = false
+        // Silent, but NOT `muted`. Chrome pauses "video-only background media"
+        // to save power the moment the tab stops compositing, and a muted
+        // element with no audio track is exactly that — `play()` rejects with
+        // AbortError and the replay never starts. volume 0 is inaudible and
+        // keeps the element out of that heuristic, which is what lets a session
+        // measure the tracker from a headless pane.
+        video.muted = false
+        video.volume = 0
+        await new Promise<void>((resolve, reject) => {
+          video.onloadeddata = () => resolve()
+          video.onerror = () => reject(new Error(`cannot load ${url}`))
+        })
+        video.currentTime = from
+        await video.play()
+
+        trackedVideo = video
+        cameraPanel.hidden = false
+        tracker = new HandTracker(video, 2)
+        tracker.onResult = onDetection
+        tracker.onError = (msg) => console.warn('[tracker]', msg)
+        await tracker.start()
+        mode = 'camera'
+        setAugmented(true)
+        trace.clear()
+        begin()
+        return { url, duration: video.duration, size: [video.videoWidth, video.videoHeight] }
+      },
+      /** Where the replay is, so a caller can wait for a segment to pass. */
+      replayTime: () => trackedVideo?.currentTime ?? 0,
+      /**
+       * Every frame of a recording, through the real tracker, off the clock.
+       *
+       * Produces the fixture the hand tests were missing. Slow on purpose —
+       * one seek and one inference per video frame — but deterministic, and it
+       * does not care what the render loop is doing.
+       */
+      scanVideo: (url: string, from?: number, to?: number, note?: string) =>
+        scanVideo({
+          url,
+          paths: landmarkerPaths(2),
+          from,
+          to,
+          note,
+          onProgress: (t, end, hands) => {
+            scanProgress = { t: +t.toFixed(2), end: +end.toFixed(2), hands }
+          },
+        }),
+      scanProgress: () => scanProgress,
+      /** Park a measurement on disk under `.captures/`, where it can be read. */
+      writeJson: async (name: string, value: unknown) => {
+        const res = await fetch('/__json', {
+          method: 'POST',
+          headers: { 'x-json-name': name, 'content-type': 'application/json' },
+          body: JSON.stringify(value),
+        })
+        return res.json()
+      },
       /** Switch rooms from the console, the way pressing `A` would. */
       setRoom: (roomed: boolean) => setAugmented(roomed),
       get core() {
@@ -1132,8 +1387,12 @@ if (import.meta.env.DEV) {
               fingertips,
               pinch: 0,
               grabbing: false,
+              fist: false,
+              openness: 1.6,
               press: 0,
               confidence: 1,
+              jump: 0,
+              sinceUpdateMs: 0,
             },
           ],
           fingertips,
@@ -1143,7 +1402,7 @@ if (import.meta.env.DEV) {
         const before = { open: sim.openBondCount, fallen: sim.fallenCount }
         let contacts = 0
         for (let f = 0; f < Math.round(seconds / PHYSICS_DT); f++) {
-          const r = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect)
+          const r = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect, f * PHYSICS_DT * 1000)
           contacts = r.contacts.length
           core.beginFrame()
           core.step(PHYSICS_DT, r.contacts)

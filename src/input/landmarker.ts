@@ -1,0 +1,89 @@
+/**
+ * One place that says what MediaPipe is configured with.
+ *
+ * The worker and the offline video scan must ask for the SAME model and the
+ * same confidences or the scan measures a tracker the game does not run. That
+ * is not hypothetical: the thresholds this project argues about are compared
+ * against landmarks, and landmarks move when `minTrackingConfidence` moves.
+ */
+import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision'
+
+export interface LandmarkerPaths {
+  wasmBase: string
+  modelPath: string
+  numHands: number
+}
+
+export async function createLandmarker(
+  { wasmBase, modelPath, numHands }: LandmarkerPaths,
+  delegate: 'GPU' | 'CPU',
+): Promise<HandLandmarker> {
+  // `useModule` is not a preference, it is which of three loaders tasks-vision
+  // reaches for, and the right answer differs by thread.
+  //
+  // In the ES module WORKER it must be true: the runtime arrives through
+  // `await import()`, and only the `_module_internal` build assigns
+  // globalThis.ModuleFactory — the default one relies on a top-level `var`
+  // becoming a global, which module scope prevents.
+  //
+  // On the MAIN thread it must be false: there tasks-vision injects a <script>
+  // tag, which is the classic build, and asking for the module build gives a
+  // bare "ModuleFactory not set." Measured: the offline video scan died on
+  // exactly that when it inherited the worker's flag.
+  const useModule = typeof document === 'undefined'
+  const fileset = await FilesetResolver.forVisionTasks(wasmBase, useModule)
+  return HandLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: modelPath, delegate },
+    numHands,
+    runningMode: 'VIDEO',
+    // Detection is what FINDS a hand that is not currently tracked; presence and
+    // tracking are what KEEP one. Lowering the two that keep it is what stops a
+    // hand blinking out mid-gesture — reported as fingers that "теряются
+    // иногда" — while leaving detection where it is, so the toy does not start
+    // hallucinating hands in a busy background.
+    minHandDetectionConfidence: 0.5,
+    minHandPresenceConfidence: 0.3,
+    minTrackingConfidence: 0.25,
+  })
+}
+
+/** MediaPipe's result shape, flattened into the arrays the rest of the app uses. */
+export function flattenResult(result: {
+  landmarks: Array<Array<{ x: number; y: number; z: number }>>
+  worldLandmarks: Array<Array<{ x: number; y: number; z: number }>>
+  handedness: Array<Array<{ categoryName: string; score: number }>>
+}): Array<{
+  handedness: 'Left' | 'Right'
+  score: number
+  landmarks: Float32Array
+  world: Float32Array
+}> {
+  return result.landmarks.map((lms, i) => {
+    const flat = new Float32Array(lms.length * 3)
+    for (let j = 0; j < lms.length; j++) {
+      const lm = lms[j]!
+      flat[j * 3] = lm.x
+      flat[j * 3 + 1] = lm.y
+      flat[j * 3 + 2] = lm.z
+    }
+    const wlms = result.worldLandmarks[i] ?? []
+    const world = new Float32Array(Math.max(wlms.length, lms.length) * 3)
+    for (let j = 0; j < wlms.length; j++) {
+      const lm = wlms[j]!
+      world[j * 3] = lm.x
+      world[j * 3 + 1] = lm.y
+      world[j * 3 + 2] = lm.z
+    }
+    const cat = result.handedness[i]?.[0]
+    return {
+      // MediaPipe labels handedness from the subject's point of view on a
+      // NON-mirrored image. We mirror for display, so the label the player
+      // perceives is the opposite one; we flip it here so the rest of the
+      // codebase can just trust it.
+      handedness: (cat?.categoryName === 'Left' ? 'Right' : 'Left') as 'Left' | 'Right',
+      score: cat?.score ?? 0,
+      landmarks: flat,
+      world,
+    }
+  })
+}

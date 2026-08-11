@@ -10,9 +10,11 @@
  * nobody wants a calibration screen in a toy.
  */
 import type { Fingertip, HandState, InputFrame } from '../core/types'
+import { GrabLatch, GRAB_LATCH, type GrabLatchTuning } from './grabLatch'
+import { handOpenness } from './handPose'
 import type { HandFrame } from './handWorker'
 import { FINGERTIPS, LANDMARK_COUNT, LM } from './landmarks'
-import { LandmarkFilter } from './oneEuro'
+import { LandmarkFilter, OneEuroFilter } from './oneEuro'
 
 const MAX_HANDS = 2
 
@@ -46,8 +48,51 @@ const TUNING = {
   radiusMax: 0.095,
   /** Confidence reaches 0 this long after a hand was last seen (ms). */
   lostFadeMs: 220,
-  /** Never extrapolate further than this past the last tracked frame (ms). */
-  maxExtrapolationMs: 45,
+  /**
+   * How far the hand is carried past its last tracked frame, ms.
+   *
+   * 45 ms, and that was simply too short. Measured on this machine replaying the
+   * owner's own session, detections arrive a median 46-77 ms apart with a p90 of
+   * 259-486 ms, so past 45 ms the delivered hand stopped dead — frozen for the
+   * back half of a typical gap and for most of a long one, then jumping. That is
+   * what `docs/CAMERA-01.md` Q4 read off the markers ("piecewise-constant for ~3
+   * video frames, then move 25-32 px") and called an update interval rather than
+   * a fault. It is both.
+   *
+   * Swept against 30 Hz ground truth over 3318 real detections, as the distance
+   * in pixels between the fingertip the game DRAWS and the one the camera saw,
+   * median / p90 across the three captures:
+   *
+   *     no extrapolation   18.3/110.7   32.4/127.5   21.6/210.2
+   *     cap  45 ms         14.8/ 78.8   25.8/ 86.0   18.7/131.4   <- shipped
+   *     cap  75 ms         13.6/ 69.6   23.2/ 75.0   17.1/ 96.5
+   *     cap 110 ms         13.5/ 69.2   23.1/ 72.1   16.9/ 91.6   <- best
+   *     cap 200 ms         13.6/ 69.2   23.1/ 73.4   17.2/ 99.3
+   *
+   * Flat past ~130 ms because `lostFadeMs` has dropped the hand by then anyway.
+   *
+   * An exponential ease — lead = tau*(1 - exp(-age/tau)), so the hand glides to
+   * a halt instead of stopping — was tried first and is REFUTED: at every tau it
+   * measured worse than a hard cap at the same value (ease 90 gave 14.8/80.9
+   * against the cap's 13.5/69.2), because for a young sample it delivers less
+   * lead than the sample's own age and the young samples are most of them.
+   */
+  maxExtrapolationMs: 110,
+  /**
+   * Openness is the fist signal, and it was read RAW.
+   *
+   * `filter` above smooths the normalized image landmarks; the metric world
+   * landmarks that `handOpenness` reads were passed straight through. Measured
+   * over 3400 real detections, |Δ openness| between consecutive frames has a
+   * median of 0.02-0.04 but a p90 of 0.13-0.30 — and the whole distance from
+   * the closed-hand mode (1.10) to the valley (1.33) is 0.23. So one frame of
+   * ordinary noise is the width of the decision.
+   *
+   * One Euro rather than a plain low-pass for the usual reason: a fist has to
+   * be able to open quickly without the release lagging behind the hand.
+   */
+  opennessCutoff: 1.0,
+  opennessBeta: 2.0,
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
@@ -68,33 +113,80 @@ class Slot {
   readonly velocity = new Float32Array(LANDMARK_COUNT * 2)
   private readonly prevWorld = new Float32Array(LANDMARK_COUNT * 2)
   private hasPrev = false
+  /**
+   * Largest RAW landmark step on the most recent inference, in normalized image
+   * units. Measurement only — nothing reads it to decide anything.
+   *
+   * Raw rather than filtered on purpose: this is meant to answer "how far does
+   * the world move when the tracker finally speaks", which is the size of the
+   * step the player feels. `docs/CAMERA-01.md` Q4 measured the same quantity off
+   * the rendered markers at 25-32 px and could not tell it apart from tracking
+   * failure; here the two are separable, because a filtered signal moving 25 px
+   * while the raw signal moved 25 px is an update interval, not a glitch.
+   */
+  lastJump = 0
+  private readonly prevRaw = new Float32Array(LANDMARK_COUNT * 3)
+  private hasRaw = false
 
   restScale = 0
   press = 0
   pinch = 0
   grabbing = false
+  /** Smoothed `handOpenness`: about 1.1 for a closed hand, 1.7 for a flat palm. */
+  openness = 0
+  /** The latched half of `grabbing` that came from a closed hand, not a pinch. */
+  fist = false
   /** When the pinch first asked to flip the latch, ms. 0 = not asking. */
   private grabSince = 0
+  private readonly opennessFilter = new OneEuroFilter({
+    minCutoff: TUNING.opennessCutoff,
+    beta: TUNING.opennessBeta,
+    dCutoff: 1,
+  })
+  private readonly grip = new GrabLatch()
   lastSeenMs = -Infinity
 
   reset(): void {
     this.filter.reset()
     this.velocity.fill(0)
     this.hasPrev = false
+    this.hasRaw = false
+    this.lastJump = 0
     this.restScale = 0
     this.press = 0
     this.pinch = 0
     this.grabbing = false
+    this.pinchLatched = false
     this.grabSince = 0
+    this.openness = 0
+    this.fist = false
+    this.opennessFilter.reset()
+    this.grip.reset()
   }
 
   /** Metric landmarks, passed straight through for orientation maths. */
   readonly metric = new Float32Array(LANDMARK_COUNT * 3)
 
+  /** Overridable so a gate can replay the same landmarks against both tunings. */
+  latchTuning: GrabLatchTuning = GRAB_LATCH
+
   ingest(frame: HandFrame, dt: number, nowMs: number, aspect: number): void {
     this.handedness = frame.handedness
     this.lastSeenMs = nowMs
     if (frame.world.length === this.metric.length) this.metric.set(frame.world)
+
+    if (this.hasRaw) {
+      let worst = 0
+      for (let i = 0; i < LANDMARK_COUNT; i++) {
+        const dx = frame.landmarks[i * 3]! - this.prevRaw[i * 3]!
+        const dy = frame.landmarks[i * 3 + 1]! - this.prevRaw[i * 3 + 1]!
+        const d = Math.hypot(dx, dy)
+        if (d > worst) worst = d
+      }
+      this.lastJump = worst
+    }
+    this.prevRaw.set(frame.landmarks)
+    this.hasRaw = true
 
     this.filter.filterInto(frame.landmarks, this.smoothed, dt)
 
@@ -115,8 +207,37 @@ class Slot {
 
     this.updateDepth()
     this.updatePinch(nowMs)
+    this.updateGrip(dt, nowMs)
     this.active = true
   }
+
+  /**
+   * The one latched answer to "is this hand holding it".
+   *
+   * `main.ts` used to compute the fist half itself, as a bare threshold on raw
+   * openness, and OR it with this class's carefully latched pinch. Two halves,
+   * one latched and one not, and the unlatched one set the flicker rate of the
+   * pair: measured over the owner's own recordings the shipped test flipped
+   * 7.3 times per 10 s of tracked hand, against 2.5 with the same signal put
+   * through hysteresis and a debounce. See `grabLatch.ts` for where the band
+   * comes from.
+   */
+  private updateGrip(dt: number, nowMs: number): void {
+    const raw = handOpenness(this.metric)
+    // A hand whose metric landmarks did not arrive reads 0, which is not "a
+    // very tight fist" — it is no measurement, and feeding it to the filter
+    // would drag the smoothed value through the whole band.
+    if (raw > 0) {
+      this.openness = this.latchTuning.smoothOpenness
+        ? this.opennessFilter.filter(raw, dt)
+        : raw
+    }
+    this.grabbing = this.grip.update(this.openness, this.pinchLatched, nowMs, this.latchTuning)
+    this.fist = this.openness > 0 && this.grip.fistAt(this.openness, this.latchTuning)
+  }
+
+  /** The pinch's own latch, kept separate so the grip can be told what caused it. */
+  private pinchLatched = false
 
   /** Apparent hand size, in normalized image units. Our only depth cue. */
   private get scale(): number {
@@ -159,14 +280,14 @@ class Slot {
     // the object when a landmark jumps across the band for a single inference,
     // and at 30 Hz that is one frame — invisible to the player, who only sees
     // the butter fall out of their hand for no reason.
-    const wants = this.grabbing ? this.pinch >= TUNING.grabOff : this.pinch > TUNING.grabOn
-    if (wants === this.grabbing) {
+    const wants = this.pinchLatched ? this.pinch >= TUNING.grabOff : this.pinch > TUNING.grabOn
+    if (wants === this.pinchLatched) {
       this.grabSince = 0
       return
     }
     if (this.grabSince === 0) this.grabSince = nowMs
     if (nowMs - this.grabSince >= TUNING.grabDebounceMs) {
-      this.grabbing = wants
+      this.pinchLatched = wants
       this.grabSince = 0
     }
   }
@@ -182,6 +303,20 @@ export class HandInputModel {
   private readonly slots = [new Slot(), new Slot()]
   private lastUpdateMs = 0
   aspect = 1
+
+  /**
+   * How far the delivered hand is carried past its last detection, ms, and
+   * whether it eases toward that bound or stops dead at it. Both public so a
+   * sweep can put a number on the choice rather than arguing it — which is how
+   * the ease came to be refuted. See `maxExtrapolationMs`.
+   */
+  extrapolationTauMs = TUNING.maxExtrapolationMs
+  extrapolationEase = false
+
+  /** @param tuning grab-latch band, overridable so a gate can compare tunings. */
+  constructor(tuning: GrabLatchTuning = GRAB_LATCH) {
+    for (const s of this.slots) s.latchTuning = tuning
+  }
 
   /** Feed one detection result. Call from HandTracker.onResult. */
   update(frames: HandFrame[], nowMs: number): void {
@@ -227,7 +362,11 @@ export class HandInputModel {
       const confidence = slot.confidenceAt(nowMs)
       if (confidence <= 0) continue
 
-      const lead = Math.min(nowMs - slot.lastSeenMs, TUNING.maxExtrapolationMs) / 1000
+      const age = Math.max(0, nowMs - slot.lastSeenMs)
+      const tau = this.extrapolationTauMs
+      const lead = this.extrapolationEase
+        ? (tau * (1 - Math.exp(-age / tau))) / 1000
+        : Math.min(age, tau) / 1000
       const points = new Float32Array(LANDMARK_COUNT * 2)
       for (let i = 0; i < LANDMARK_COUNT * 2; i++) {
         points[i] = slot.world[i]! + slot.velocity[i]! * lead
@@ -271,8 +410,12 @@ export class HandInputModel {
         fingertips: tips,
         pinch: slot.pinch,
         grabbing: slot.grabbing,
+        fist: slot.fist,
+        openness: slot.openness,
         press: slot.press,
         confidence,
+        jump: slot.lastJump,
+        sinceUpdateMs: nowMs - slot.lastSeenMs,
       })
       fingertips.push(...tips)
     }

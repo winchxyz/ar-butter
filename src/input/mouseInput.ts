@@ -105,8 +105,14 @@ export class MouseInput {
           fingertips: [tip],
           pinch: this.grabbing ? 1 : 0,
           grabbing: this.grabbing,
+          // A pointer has no pose, so it is never a fist and its openness is
+          // reported as a relaxed hand: nothing in the mouse path reads either.
+          fist: false,
+          openness: 1.6,
           press: this.press,
           confidence: 1,
+          jump: 0,
+          sinceUpdateMs: 0,
         },
       ],
       fingertips: [tip],

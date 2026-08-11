@@ -93,6 +93,31 @@ export function palmNormal(world: Float32Array): Vec3 | null {
   )
 }
 
+/**
+ * Half of a fist's two-point grip: the offset from the palm to each anchor.
+ *
+ * A grip in `sim3d/core.ts` is a POINT — it binds nodes at fixed offsets and
+ * `moveGrip` translates it, so it carries no orientation at all. That is why
+ * turning two fists could not turn the object: rotate your wrist about the
+ * stick's own axis and the palm centre barely moves, so a one-point grip per
+ * hand sees nothing. Two anchors either side of the palm turn that into a
+ * couple, and the shape matcher carries the body round.
+ *
+ * The offset runs along the palm normal, which is where a fist's two contacts
+ * actually are — palm on one side of the stick, fingers curled round the other.
+ *
+ * Used raw, in world space, without converting frames. Image space reaches
+ * world space through diag(-1,-1,-1): x mirrored for the preview, y flipped
+ * because image space counts down, z flipped because MediaPipe counts depth
+ * away from the viewer and three.js counts it toward. That is -I, which is
+ * central — so it preserves rotations exactly, and maps the pair {+n, -n} to
+ * itself. Nothing about the sense of the twist depends on getting it right.
+ */
+export function fistArm(world: Float32Array, arm: number): Vec3 | null {
+  const n = palmNormal(world)
+  return n ? scale(n, arm) : null
+}
+
 export function mat3ToQuat(m: Mat3): Quat {
   // m is column-major, so element (row r, col c) is m[c * 3 + r].
   const m00 = m[0]!, m10 = m[1]!, m20 = m[2]!
@@ -241,6 +266,25 @@ export function twoHandFrame(
   return [axis[0], axis[1], axis[2], up[0], up[1], up[2], fwd[0], fwd[1], fwd[2]]
 }
 
+
+/**
+ * Every threshold that is compared against `handOpenness`, in one place.
+ *
+ * They used to be three constants in two files, each carrying its own account
+ * of where a real hand sits, and the two accounts disagreed by a factor of
+ * 1.5: `main.ts` said "open palm about 1.6, relaxed 1.25, fist 0.9" beside
+ * `FIST_OPENNESS`, and said "flat palm near 2.4, relaxed 1.9, fist 1.2" beside
+ * `SUMMON_OPENNESS` forty lines further down. Both cannot be true of the same
+ * function. See the measurement note on `handOpenness` for which is.
+ */
+export const OPENNESS = {
+  /** Below this a hand counts as a closed fist and seizes the object. */
+  FIST: 1.05,
+  /** Above this, held for a dwell, an open palm summons or recalls the butter. */
+  SUMMON: 1.45,
+  /** Both hands above this are palms rolling it, rather than fingers. */
+  ROLL: 1.4,
+}
 
 /**
  * How open a hand is, from the metric landmarks: 1 at rest, larger when spread.
