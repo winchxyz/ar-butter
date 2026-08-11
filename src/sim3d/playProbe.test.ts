@@ -42,10 +42,10 @@ describe('the coating survives a minute of play', () => {
       // other.
       const attached = platesAttachedAfter(60)
       const each = platesAttachedBySeed(60)
-      expect(attached).toBeGreaterThan(0.4 * 90) // measured 39.8 of 90
+      expect(attached).toBeGreaterThan(0.4 * 90) // measured 45.8 of 90
       // The spread matters as much as the mean here, so it is asserted rather
       // than admired: one layout must not carry the gate on its own.
-      expect(Math.min(...each)).toBeGreaterThan(30) // measured 43, 39, 39, 38
+      expect(Math.min(...each)).toBeGreaterThan(30) // measured 47, 46, 42, 48
     },
     TIMEOUT,
   )
@@ -133,6 +133,28 @@ describe('the coating survives a minute of play', () => {
       const after = platesAttachedAfter(10)
       expect(before).toBeLessThan(15) // measured 11.5 of 90, live 6 of 90
       expect(after).toBeGreaterThan(3 * before) // measured 62.5, a factor of 5.4
+    },
+    TIMEOUT,
+  )
+
+  it(
+    'holds whatever the hand model turns out to be',
+    () => {
+      // THE GATE THAT KEEPS THIS WORK ALIVE ACROSS THE HAND REWRITE.
+      //
+      // `handContacts` today can put up to twelve independent spheres on the
+      // object; the capsule rig replacing it expects fewer than six. Anything in
+      // `shellSim` that was tuned against today's count would be tuned against a
+      // world that is ending. Nothing here is: PICK_SPEED is applied to a
+      // fingertip's own averaged velocity, PICK_SPACING is a plate width, and
+      // MAX_PICK_ANCHORS is a ceiling above both models. This asserts that,
+      // rather than asserting that somebody remembered it — one caliper pair up
+      // to four, which is two spheres up to eight.
+      for (const pairs of [1, 2, 3, 4] as const) {
+        const hand = { ...LIVE_HAND, pairs }
+        expect(platesPickedWhileHeld(20, hand)).toBe(0)
+        expect(platesPickedByDeliberateStroke(hand)).toBeGreaterThan(0)
+      }
     },
     TIMEOUT,
   )

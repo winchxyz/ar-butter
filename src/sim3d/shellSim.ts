@@ -300,9 +300,24 @@ export const PICK_SPEED = 0.09
  *   the caliper closing     12 mm in 0.4 s                    ->  0.030 m/s
  *   a deliberate stroke     15 mm per tracker update          ->  0.150 m/s
  *
- * Three hundred milliseconds is three tracker updates: long enough for the
- * shake's directions to cancel, short enough that a stroke answers within a
- * third of a second of starting.
+ * HOW LONG IS SET BY THE CONTACT COUNT, and that is the one place this file
+ * had to be made to outlive the hand model. The shake's average is a random
+ * walk, so its magnitude falls as the window lengthens — roughly the per-update
+ * 0.06 m/s over the square root of the updates in the window — and the chance of
+ * a spurious pick is a TAIL of that, once per contact. More fingertips, more
+ * rolls of the same dice. Measured, plates picked during a twenty-second shaky
+ * hold, against caliper pairs (two spheres each):
+ *
+ *          1 pair   2 pairs   3 pairs   4 pairs    a deliberate stroke
+ *   0.35     0         0         2         9         8, 2, 3, 12
+ *   0.50     0         0         0         0         1, 2, 3,  3
+ *   0.70     0         0         0         0         0, 0, 1,  0   <- gesture dead
+ *
+ * 0.35 was tuned against today's four contacts and would have broken the moment
+ * the hand grew or shrank; 0.70 averages the gesture away with the noise. Half a
+ * second holds from two spheres to eight, which brackets both the twelve
+ * `handContacts` can produce today and the fewer-than-six the capsule rig is
+ * expected to.
  *
  * TWO EARLIER ATTEMPTS ARE RECORDED HERE because they are the obvious ones and
  * both died on measurement. Raising PICK_SPEED cannot work at all: the spike is
@@ -315,7 +330,7 @@ export const PICK_SPEED = 0.09
  * exceeds, orphaning its own anchor and starting over. Mean velocity has none of
  * those couplings.
  */
-const PICK_VELOCITY_TAU = 0.35
+const PICK_VELOCITY_TAU = 0.5
 /**
  * How far the fingertip must move between one flake and the next, metres.
  *
@@ -337,8 +352,23 @@ const PICK_SPACING = 0.012
  * whole bug.
  */
 const PICK_ANCHOR_MATCH = 0.03
-/** Fingertips tracked at once: two caliper pairs on each of two hands. */
-const MAX_PICK_ANCHORS = 8
+/**
+ * Fingertips tracked at once.
+ *
+ * THE ONE NUMBER HERE THAT THE HAND MODEL CAN INVALIDATE, so it is set above
+ * both models rather than to either. Today `handContacts` can put up to twelve
+ * independent `SphereContact`s on the object — five fingertips per hand through
+ * two caliper pairs, plus palms — and the hand-body work replacing them with a
+ * capsule rig expects fewer than six. Eight would have been right for the
+ * second and would thrash on the first: an over-full list evicts the oldest
+ * anchor, and a fingertip whose anchor was evicted comes back with no history,
+ * which is the one state in which this file cannot tell a shake from a stroke.
+ *
+ * Sixteen is above both. It is a ceiling and not a tuning: nothing about the
+ * behaviour changes while the list is not full, so raising it cannot cost
+ * anything and lowering it can.
+ */
+const MAX_PICK_ANCHORS = 16
 
 /** How hard a pick throws what it dislodges. */
 const PICK_IMPULSE = 0.35

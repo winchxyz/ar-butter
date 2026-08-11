@@ -454,8 +454,11 @@ describe('brushing a severed sheet lifts the sheet', () => {
     // finger — it catches up with a fingertip that crawls.
     const at = new Vector3()
     const vel = new Vector3().copy(out).multiplyScalar(-0.4)
+    // 70 mm of approach, not 40: `PICK_VELOCITY_TAU` is half a second and this
+    // runs at 0.4 m/s, so 40 mm is twelve steps and gets the running average to
+    // 0.073 m/s against a line at 0.09. Seventy is twenty-one steps and 0.12.
     const step = 0.4 * PHYSICS_DT
-    for (let d = 0.04; d >= -1e-9; d -= step) {
+    for (let d = 0.07; d >= -1e-9; d -= step) {
       at.copy(p).addScaledVector(out, d)
       sim.disturb(at, 0.006, vel)
     }

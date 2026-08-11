@@ -181,17 +181,22 @@ describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => 
  * Three tests below used to call `disturb` ONCE with a velocity in it, which
  * measured the speed gate and nothing else — and the speed gate is precisely the
  * one a 10 Hz tracker fools, because it is handed a per-step delta over a
- * 120 Hz step. `PICK_TRAVEL` now says a pick is a drag: a fingertip that has
- * only just arrived has not dragged anywhere yet, so a single call correctly
- * takes nothing. Sixty millimetres in 0.4 s is 0.15 m/s, a deliberate stroke.
+ * 120 Hz step. The pick gate now judges the AVERAGED velocity, so a pick is a
+ * sustained drag: a fingertip that has only just arrived has no average yet and
+ * correctly takes nothing.
+ *
+ * 120 mm in 0.8 s — 0.15 m/s, a deliberate stroke, held long enough to be
+ * recognised as one. `PICK_VELOCITY_TAU` is half a second, so a 0.4 s drag only
+ * gets the running average to 0.083 m/s against a line at 0.09, and reports that
+ * a stroke does not pick. That is the window, not the gesture.
  */
 function drag(
   core: CoreLattice,
   sim: ShellSim,
   u: number,
   v: number,
-  mm = 60,
-  seconds = 0.4,
+  mm = 120,
+  seconds = 0.8,
 ): number {
   const a = surfacePoint(u, v, DEFAULT_STICK, new Vector3()).add(core.centroid(new Vector3()))
   const steps = Math.round(seconds / PHYSICS_DT)

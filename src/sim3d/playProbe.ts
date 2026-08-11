@@ -133,6 +133,16 @@ export interface PlayOptions {
   clingHold?: ClingHold
   /** SWITCH (a), in detail: `sweep` restores what shipped. See PickRule. */
   pickRule?: PickRule
+  /**
+   * Give `disturb` each contact's TRUE velocity instead of the one
+   * `disturbDebris` reconstructs by nearest-neighbour matching.
+   *
+   * A diagnostic, not a mode: the app has no way to do this, because its
+   * contacts genuinely carry no identity between frames. It exists to answer
+   * whether a leak is in the shell's judgement or in the velocity the shell was
+   * handed, and the answer is in `playProbe.test.ts`.
+   */
+  trueVelocity?: boolean
   /** Per-tracker-update fingertip displacement, mm. 0 = a hand that never moves. */
   jitterMm?: number
   trackerHz?: number
@@ -257,18 +267,29 @@ class Picker {
   /** Fastest contact velocity `disturbDebris` ever computed, m/s. */
   fastest = 0
 
+  constructor(private readonly trueVelocity = false) {}
+
   run(sim: ShellSim, contacts: readonly SphereContact[], dt: number): void {
     if (dt <= 0) return
-    for (const c of contacts) {
+    for (let ci = 0; ci < contacts.length; ci++) {
+      const c = contacts[ci]!
       if (c.strength <= 0) continue
       let best = -1
       let bestD = Infinity
-      for (let i = 0; i < this.last.length; i++) {
-        const p = this.last[i]!
-        const d = (p.x - c.x) ** 2 + (p.y - c.y) ** 2 + (p.z - c.z) ** 2
-        if (d < bestD) {
-          bestD = d
-          best = i
+      if (this.trueVelocity) {
+        // By INDEX, which is identity the app does not have. Diagnostic only.
+        if (ci < this.last.length) {
+          best = ci
+          bestD = 0
+        }
+      } else {
+        for (let i = 0; i < this.last.length; i++) {
+          const p = this.last[i]!
+          const d = (p.x - c.x) ** 2 + (p.y - c.y) ** 2 + (p.z - c.z) ** 2
+          if (d < bestD) {
+            bestD = d
+            best = i
+          }
         }
       }
       if (best >= 0 && bestD < SAME_FINGER_M * SAME_FINGER_M) {
@@ -443,6 +464,8 @@ const CYCLE_LENGTH = CYCLE.close + CYCLE.hold + CYCLE.open + CYCLE.away
 
 /** How fast a fingertip is deliberately run across the coat, m/s. */
 export const STROKE_SPEED = 0.15
+/** How long a stroke is given to answer. See `platesPickedByDeliberateStroke`. */
+const STROKE_SECONDS = 5
 
 /**
  * Depth a `graze` presses in, mm.
@@ -512,7 +535,7 @@ export function play(phases: readonly Phase[], opts: PlayOptions = {}): PlayResu
   sim.setPickRule(opts.pickRule ?? 'flake')
 
   const n = shell.shards.length
-  const picker = new Picker()
+  const picker = new Picker(opts.trueVelocity ?? false)
   // A separate stream from the layout RNG, so changing the jitter cannot change
   // which plates the shell was built with.
   const jitter = new Jitter(
@@ -743,6 +766,15 @@ function heldRun(seconds: number, opts: PlayOptions): PlayResult {
 /**
  * Plates a deliberate stroke picks off a crazed coat. The main verb of the
  * reference footage, and the thing any fix to the pick path must not remove.
+ *
+ * FIVE SECONDS, not three, and the difference is the measurement rather than
+ * the gesture. `PICK_VELOCITY_TAU` is half a second and the stroke reverses at
+ * each end of a 115 mm stick every 0.77 s, so a good part of any short window is
+ * spent with the average still climbing. Measured after a full minute of play,
+ * plates taken per layout: 3 s reads 4, 2, 3, 0 and 5 s reads 4, 2, 6, 3, while
+ * 8 s adds nothing at all over 5. Three seconds was reporting that the toy had
+ * stopped answering when what had happened is that it had not been asked for
+ * long enough.
  */
 export function platesPickedByDeliberateStroke(opts: PlayOptions = LIVE_HAND): number {
   let least = Infinity
@@ -750,7 +782,7 @@ export function platesPickedByDeliberateStroke(opts: PlayOptions = LIVE_HAND): n
     const r = play(
       [
         { gesture: 'squeeze', seconds: 2 },
-        { gesture: 'stroke', seconds: 3 },
+        { gesture: 'stroke', seconds: STROKE_SECONDS },
       ],
       { ...opts, seed, jitterMm: 0 },
     )
@@ -774,7 +806,7 @@ export function platesPickedAfterAMinute(opts: PlayOptions = LIVE_HAND): number 
     const r = play(
       [
         { gesture: 'cycles', seconds: 60 },
-        { gesture: 'stroke', seconds: 3 },
+        { gesture: 'stroke', seconds: STROKE_SECONDS },
       ],
       { ...opts, seed },
     )
