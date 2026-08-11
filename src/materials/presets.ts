@@ -202,7 +202,15 @@ export interface CoatingMaterial {
   thicknessMm: number
 
   appearance: {
-    /** Linear-space base colour. */
+    /**
+     * Base colour, sRGB components 0-1.
+     *
+     * The comment here read "linear-space" and was wrong about its own only
+     * consumer: `shellRenderer.ts` passes it to `Color.setRGB(..., SRGB)`, so
+     * 0.97 has always meant 247/255 and not a linear 0.97. Corrected rather
+     * than the code changed — every authored value in this file was chosen by
+     * eye against the render, so they are sRGB whatever the comment said.
+     */
     color: [number, number, number]
     roughness: number
     ior: number
