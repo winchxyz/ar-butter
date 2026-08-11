@@ -352,6 +352,29 @@ describe('the hand is drawn in the mode that ships', () => {
     expect(px / (VIEW.w * VIEW.h)).toBeGreaterThan(0.005)
   })
 
+  it('is not switched off again by a stylesheet', () => {
+    // The only reason the room drew no hand for its whole life was one CSS
+    // rule, and no test in this repo reads CSS — so the drawing code was
+    // correct, green and invisible at the same time. This is a text gate on the
+    // one file that can do that again.
+    const html = readFileSync('index.html', 'utf8')
+    expect(html).not.toMatch(/#camera-panel\.ar\s+#camera-overlay\s*\{[^}]*display:\s*none/)
+
+    // And the layering, which is the other way to lose it: the video belongs
+    // under the object's canvas and the hand over it, so the panel must not
+    // form a stacking context that traps both on one side of `#scene`.
+    const z = (selector: string): number => {
+      const rule = new RegExp(`${selector}\\s*\\{[^}]*?z-index:\\s*(\\d+)`, 's').exec(html)
+      return rule ? Number(rule[1]) : NaN
+    }
+    expect(z('#camera-panel\\.ar video')).toBeLessThan(z('#scene'))
+    expect(z('#camera-panel\\.ar #camera-overlay')).toBeGreaterThan(z('#scene'))
+    // Verified in a browser: panel z-index `auto`, video 1, #scene 2, overlay 3,
+    // and nothing else on the panel (opacity, transform, filter, contain,
+    // isolation) forcing a context.
+    expect(/#camera-panel\.ar\s*\{[^}]*z-index/s.test(html)).toBe(false)
+  })
+
   it('draws the same twenty capsules the physics collides with', () => {
     // If these two ever come apart, the player is aiming with a picture of
     // something that is not what touches the butter — which is the failure the

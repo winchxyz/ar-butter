@@ -66,6 +66,15 @@
        * is not your hand — it is the HAND THE SIMULATION HAS, which is thicker
        * than a wireframe, flat in depth, and often somewhere your real hand is
        * not. `HandOverlay.room` draws that instead.
+       *
+       * NO `z-index` ON THE PANEL, and that is load-bearing rather than an
+       * omission. Its two children have to straddle the object's canvas — the
+       * video under the butter, the hand over it, because the whole reason the
+       * hand is drawn is aiming and the object would hide it at exactly the
+       * moment of contact. A z-index here would make the panel a stacking
+       * context and lock both children into one layer, where no z-index on
+       * either can cross `#scene`. Absolute positioning with z-index `auto`
+       * does not form one, so they stack against `#scene` directly.
        */
       #camera-panel.ar {
         inset: 0;
@@ -78,9 +87,14 @@
         opacity: 1;
         box-shadow: none;
         background: #000;
-        z-index: 1;
       }
+      /* The room, under the butter. */
+      #camera-panel.ar video { z-index: 1; }
+      /* The hand the simulation has, over it. Translucent, so the wax still
+         reads through the fingers — the crackle is what the player came for. */
+      #camera-panel.ar #camera-overlay { z-index: 3; }
       #camera-panel.ar #camera-hint {
+        z-index: 3;
         background: none;
         bottom: 1.2rem;
         font-size: 13px;
