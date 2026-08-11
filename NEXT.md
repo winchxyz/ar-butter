@@ -56,10 +56,35 @@ under load (0.451 ms before fatigue, so +9 %); 0.167 ms to skin 5,883 core verts
 
 ---
 
-## 1. Big pieces — diagnosed properly, designed, not yet built
+## 1. Big pieces — BUILT AND SHIPPED. Do not dispatch this again.
 
-A sixteen-agent design pass settled this. The plan is in `docs/RING-PLAN.md`,
-kept verbatim; **it is the first task to dispatch.**
+**Everything in this section below the next four paragraphs describes the world
+before the ring landed, and is kept only because its measurements and its
+refutations are still true.** The plan in `docs/RING-PLAN.md` was implemented in
+full — ring router, compound release body, arris fix — plus the instrument
+`src/sim3d/releaseProbe.ts`, which is now the only place "largest coherent
+single-step release" is computed. §1a of that document carries the measured
+baseline.
+
+The one question this section used to leave open is answered: **§1's table
+reproduces to the digit at `bd6965a` and does not describe anything later.**
+`b370880` reverted the ring but not `d4f74fc`'s front widening, which roughly
+doubled open bonds at every depth. And §1 understated the runaway it warns
+about — `bd6965a` already reached 22 and 25 plates on two seeds at 12 mm, which
+§1 does not mention because it quotes one seed.
+
+**And a caution that outlived the task.** Making pieces bigger did nothing for
+the thing that actually limits play: a camera session measured the whole coat
+gone in ~10 s, after which every shell counter sat frozen for 44 s. Bigger
+pieces spend the same ten-second budget. Worse, the release rule changed in the
+same work — `shellSim.ts` now frees a component unless a MAJORITY of its plates
+cling, where one clinging plate used to anchor the whole sheet. Those two rules
+invert with size: at hard wax's 0.35 cling, the old one almost always held a big
+piece and the new one almost always drops it. That interaction is being measured
+now; it is the reason "wax economy" outranks anything further about piece size.
+
+A sixteen-agent design pass settled the original problem. The plan is in
+`docs/RING-PLAN.md`, kept verbatim.
 
 **What is actually wrong.** The crack does not fail to travel far enough — it
 opens a MESH rather than a curve. Measured: 84 open bonds forming 117 junctions,

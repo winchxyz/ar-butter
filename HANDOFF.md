@@ -227,6 +227,14 @@ measurement task and it should end with a number, not a fix.
 
 ## Traps that have already cost time
 
+- **`npm run vendor` is mandatory in every fresh worktree, and forgetting it
+  looks exactly like broken hand tracking.** `public/` is not in git, so a new
+  worktree has no MediaPipe wasm and no hand model. The app then reports
+  "Hand tracking failed to load: Failed to fetch dynamically imported module …
+  vision_wasm_module_internal.js. Falling back to the mouse", which reads as a
+  tracker fault and sends the reader into `handTracker.ts`. It is missing files.
+  Copying `public/` from another worktree is faster than re-downloading 60 MB.
+
 - **`__butter.angles()` spent an unknown period showing ONE view eight times,
   and habit 2 rests on it.** The eight JPEGs it wrote were byte-identical — one
   md5 across the set — because it moved the camera and then called
