@@ -1339,7 +1339,16 @@ export class CoreLattice {
    * invisible floor halfway up the picture is a bug you can see — measured, a
    * body summoned 30 mm below centre was shoved back up to -1 mm by a tray that
    * was no longer being drawn — and walls at 140 mm would stop the butter dead
-   * a third of the way across a 577 mm view.
+   * a third of the way across the view.
+   *
+   * That last argument is the one to check against the CURRENT lens, because it
+   * has already gone stale once. It used to read "a 577 mm view", a frame that
+   * never shipped — the constants framed 414 mm, and they now frame 817. The
+   * caller's 0.32 was chosen against 414, where it sat at 154.5 % of the
+   * half-frame and so was safely outside the shot; against 817 it is 78.3 %,
+   * which is an invisible wall INSIDE the picture. A wall is only harmless
+   * while it is wider than the half-frame `AR_HORIZONTAL_FOV` and `AR_DISTANCE`
+   * imply, so it is not independent of them.
    *
    * `trayY` of -Infinity is how the ground is switched off: solveGround's own
    * `depth <= 0` test then skips every node, with no branch added to the loop.

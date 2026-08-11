@@ -672,32 +672,6 @@ export class ButterScene {
   }
 
   /**
-   * Put the object in the player's own room instead of a studio.
-   *
-   * Three things have to change together or it reads as a sticker. The backdrop
-   * and the tray go, because the real room already has both and a painted
-   * horizon behind a live camera image is instantly wrong. The clear alpha goes
-   * to zero so the webcam shows through. And the lens widens: the studio rig is
-   * a 16-degree macro at 0.33 m, which frames 165 mm, and against a hand at
-   * arm's length that would make a stick of butter look about a metre long.
-   *
-   * The lens was 60 degrees and the butter read as too small next to a real hand
- * — measured against a webcam at a normal sitting distance, hands filled the
- * frame while the stick covered a fifth of its width. 45 degrees frames 414 mm
- * instead of 577, so the stick covers 28 per cent. This is the size knob and
- * the only one: position needs no calibration and must not be touched for it.
- *
- * Alignment needs no calibration and gets none. Hand landmarks arrive in
-   * normalised image coordinates, the video fills the viewport, and contacts are
-   * already placed by raycasting the object's plane through those same
-   * coordinates — so a fingertip and the butter under it land on the same pixel
-   * whatever the webcam's real field of view is. What the lens choice sets is
-   * SIZE, not position, and it is an assumption about the player rather than a
-   * measurement: hands about half a metre out, in a frame about 580 mm across,
-   * which is a 60-degree horizontal view. A stick then covers a fifth of the
-   * width, which is what it does in the reference footage.
-   */
-  /**
    * Show or hide the object — ALL of it.
    *
    * In the room the butter is not present until the player calls it in, because
@@ -725,6 +699,30 @@ export class ButterScene {
     this.tearCap.visible = this.objectVisible && this.capData !== null
   }
 
+  /**
+   * Put the object in the player's own room instead of a studio.
+   *
+   * Three things have to change together or it reads as a sticker. The backdrop
+   * and the tray go, because the real room already has both and a painted
+   * horizon behind a live camera image is instantly wrong. The clear alpha goes
+   * to zero so the webcam shows through. And the lens widens: the studio rig is
+   * a 16-degree macro at 0.33 m, which frames 165 mm, and against a hand at
+   * arm's length that would make a stick of butter look about a metre long.
+   *
+   * The lens is the size knob and the ONLY one: position needs no calibration
+   * and must not be touched for it. Alignment needs none either, and gets none
+   * — hand landmarks arrive in normalised image coordinates, the video fills
+   * the viewport, and contacts are already placed by raycasting the object's
+   * plane through those same coordinates, so a fingertip and the butter under
+   * it land on the same pixel whatever the webcam's real field of view is.
+   *
+   * How wide that frame should be was guessed twice and then measured off two
+   * recordings of a real session — see `AR_DISTANCE` and `AR_HORIZONTAL_FOV`.
+   * 60 degrees at 0.5 m (577 mm) read too small next to a real hand; 45 degrees
+   * at 0.5 m (414 mm) overshot the other way to 2.0x oversized; the recordings
+   * put the true frame at the hand at 766-867 mm, which is 68.5 degrees at
+   * 0.6 m.
+   */
   setAugmented(on: boolean): void {
     this.augmented = on
     if (!on) this.restoreStudioLight()
@@ -860,7 +858,7 @@ export class ButterScene {
       cam.lookAt(0, 0, 0)
       // Horizontal field first, then convert: the frame width is what sets how
       // big the butter looks next to a hand, and the viewport aspect varies.
-      const halfW = Math.tan(AR_HORIZONTAL_FOV / 2) * AR_DISTANCE
+      const halfW = arHalfFrameM()
       const halfH = halfW / Math.max(this.aspect, 0.001)
       cam.fov = 2 * Math.atan(halfH / AR_DISTANCE) * (180 / Math.PI)
     } else {
@@ -986,9 +984,69 @@ const ROOM_LIFT = 1.35
 /** How far the estimated bearing may swing the key light, metres. */
 const KEY_SWING = 0.55
 
-/** Where the player's hands are assumed to be, metres from the lens. */
-const AR_DISTANCE = 0.5
-/** Assumed webcam horizontal field of view, radians. */
-const AR_HORIZONTAL_FOV = (45 * Math.PI) / 180
+/*
+ * The two knobs that set how big the butter looks, and nothing else does.
+ *
+ * Both were guesses until two hour-long recordings of a real session were
+ * measured. Against the owner's hand the stick rendered at a length ratio of
+ * **1.21** (1.12-1.29 across three frames) where the physical truth is
+ * 115 mm / 190 mm = **0.605** — about 2.0x oversized.
+ *
+ * A second measurement that does not use the hand at all agrees: the render
+ * covered 540/1918 = 28.2 % of the viewport, and the shipped 45 deg at 0.5 m
+ * frames 2*tan(22.5 deg)*0.5 = 414 mm, in which 115 mm is 27.8 %. Predicted
+ * 533 px against 540 measured, +1.3 %. The renderer was doing exactly what
+ * these two constants asked; the constants were wrong.
+ *
+ * Inverting the same arithmetic on the hand — 190 mm spanning 376-438 px of
+ * viewport — puts the real frame at the hand at **766-867 mm**, mid 816.
+ * 68.5 deg at 0.6 m frames 817 mm, a 1.97x shrink against the 1.85-2.09x the
+ * hand asks for.
+ *
+ * Values that were tried and did not work: 60 deg at 0.5 m (577 mm, stick at
+ * a fifth of the width) read too small next to a real hand and was replaced
+ * by 45 deg at 0.5 m (414 mm), which overshot the other way by 2x. Neither
+ * was measured against a camera; both are what this pair replaces.
+ */
+/**
+ * Where the player's hands are assumed to be, metres from the lens.
+ *
+ * 0.6 rather than 0.5: the owner works at about 60 cm out in both recordings.
+ */
+const AR_DISTANCE = 0.6
+/**
+ * Assumed webcam horizontal field of view, radians.
+ *
+ * 68.5 deg is what the recordings imply for a 816 mm frame at 0.6 m, and it
+ * is an ordinary number for a laptop webcam rather than a value chosen to
+ * make a gate pass.
+ */
+const AR_HORIZONTAL_FOV = (68.5 * Math.PI) / 180
+
+/** Half the width of the augmented frame at the object's plane, metres. */
+function arHalfFrameM(): number {
+  return Math.tan(AR_HORIZONTAL_FOV / 2) * AR_DISTANCE
+}
+
+/**
+ * How wide the frame the app draws is, in millimetres, at the plane the object
+ * sits in — the app's claim about the player's room, stated as a length.
+ *
+ * Exported so the claim can be gated. It reads the same arithmetic `applyLens`
+ * uses rather than restating it, because a gate against a second copy of the
+ * formula would have passed happily while the renderer framed 414 mm.
+ */
+export function arFrameWidthMm(): number {
+  return arHalfFrameM() * 2000
+}
+
+/**
+ * The stick's length as a fraction of that frame's width — the same quantity
+ * a player sees, and the one measured off the recordings at 28.2 % when it
+ * should be 115/816 = 14.1 %.
+ */
+export function stickShareOfFrame(): number {
+  return (DEFAULT_STICK.length * 1000) / arFrameWidthMm()
+}
 
 const _v = new Vector3()

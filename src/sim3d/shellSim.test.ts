@@ -106,7 +106,22 @@ function severedAreaMm2(shell: Shell): number {
   return area
 }
 
-describe('ShellSim fatigue — working at one spot', () => {
+/*
+ * An explicit timeout, for the same reason `releaseProbe.test.ts` carries one.
+ *
+ * Every test in this block drives the solver for seconds of simulated time.
+ * Measured on an otherwise idle machine: 3.56 s for "accrues exactly nothing",
+ * 3.99 s for "does not rot", 2.65 s for "leaves a ductile coating alone" —
+ * 71 %, 80 % and 53 % of vitest's 5 s default. With the other fifteen files
+ * running on the remaining cores those go to 4.68 s and 4.38 s, and "accrues
+ * exactly nothing" was seen to fail outright at 5.02 s. It passes alone every
+ * time, which is the worst kind of red: the gate was reading machine load, not
+ * the shell.
+ *
+ * 20 s, not 6: the point is to be nowhere near the ceiling, so this never has
+ * to be measured again on a busier machine.
+ */
+describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => {
   function buildFalling(coating = HARD_WAX) {
     const shell = new Shell({
       shape: DEFAULT_STICK,

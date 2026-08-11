@@ -385,6 +385,83 @@ Still true regardless of room:
 - **Two-hand twist is computed every frame and voided.**
   `OrientationAccumulator` has four passing tests and zero production callers.
 
+## 4b. The lens fix, as measured — the working for §4's numbers
+
+§4 above is the account of the scale defect and it is the one to read first.
+This section is the measurement record behind it, plus the one thing the fix
+breaks elsewhere.
+
+**Where the two numbers came from.** `AR_DISTANCE` 0.5 → **0.6 m** because the
+owner works at about 60 cm out in both recordings; `AR_HORIZONTAL_FOV` 45° →
+**68.5°** because that is what an 816 mm frame at 0.6 m implies, and it is an
+ordinary laptop-webcam figure rather than a value chosen to make a gate pass.
+The pair frames **817 mm**, mid-band of the measured 766-867, in which a stick
+is **14.1 %** against 27.8 % before. Nothing else moved: not the object, not
+the mesh scale, not the camera except through those two constants. Both sit
+next to their own working in `scene.ts`, including the two values that were
+tried and failed.
+
+**The gate.** `render3d/scene.test.ts` asserts on `arFrameWidthMm()` and
+`stickShareOfFrame()`, both exported from `scene.ts`. They read `applyLens`'s
+own arithmetic through a shared `arHalfFrameM()` rather than restating the
+formula — a gate against a second copy would have passed happily while the
+renderer framed 414 mm.
+
+**Measured on the actual render, not only on the arithmetic.** In room mode at
+1280x720, the object's opaque pixels segmented out of a transparent frame — the
+same measurement the recordings took, alpha instead of colour. The "before" is
+the old constants reproduced through `overrideView`, whose four parameters are
+the whole of what `applyLens` sets:
+
+| | camera | rendered width | share of frame |
+|---|---|---|---|
+| before, 45° at 0.5 m | z 0.500, fov 26.23 | 360 / 1280 px | **28.13 %** |
+| after, 68.5° at 0.6 m | z 0.600, fov 41.91 | 182 / 1280 px | **14.22 %** |
+
+28.13 % against the **28.2 %** measured off video A independently — 0.07
+points apart, so the emulated "before" really is what shipped and what the
+camera saw. The shipped share now reads 14.22 % against 14.08 % predicted,
++1.0 % relative, the balance being the wax shell standing proud of the core.
+Shrink **1.978x** measured against 1.973x predicted.
+
+`__butter.angles('ar-scale-before'/'-after')` — sixteen captures, sixteen
+distinct MD5s, so the repaired `angles()` is still rendering eight viewpoints
+rather than eight copies of the front. The object is intact from every side;
+a lens cannot deform geometry and did not. These two sets are also the worked
+example of the `angles()` caveat in "Known gaps": **do not read a size change
+off them.** It takes its orbit radius from the current camera, so at a fixed
+per-view fov the pair carries the 0.5 → 0.6 m move as an apparent **1.2x**
+shrink — a tool artefact, not the 1.97x fix. The fix is in the locked-off view,
+in the table above.
+
+### What the wider frame collides with — published, NOT fixed here
+
+Widening the lens does not move anything, but it changes what a world
+millimetre is worth on screen: `handContacts.ts:457-460` raycasts normalised
+image coordinates onto the object's plane, so the same hand gesture now drags
+the object **1.973x further in world mm**. Every constant pinned in world mm is
+therefore now a different fraction of the picture. Measured by building both
+cameras and raycasting them (three.js, viewport 1918x1080):
+
+| pinned in world mm | value | % of half-frame before | after |
+|---|---|---|---|
+| room wall `boundX`, `main.ts:463` | 320 mm | 154.5 % | **78.3 %** |
+| `RECALL_DISTANCE`, `main.ts:560` | 160 mm | 77.3 % | 39.2 % |
+| tear hand span, half of 239 mm | 119.5 mm | 57.7 % | 29.3 % |
+
+**One of these is a defect now**, and it is the `boundX` entry under "Still
+open" above. The room wall used to sit half again beyond the edge of the
+picture, so the object left the frame before it could reach it. It now sits
+**inside** the picture at 78 % of the way out — an invisible wall the player
+can push the butter into and watch it stop dead with a quarter of the screen
+still to go. `boundX` wants at least 0.41 to clear the frame, and probably
+~0.45 for margin. Dispatched to whoever holds `main.ts`.
+
+The other two shift but are not broken: recall becomes available at a shorter
+screen travel (still gated on an open palm as well), and tearing gets easier,
+which is the direction §4 above already wanted. All three live in `main.ts`,
+which the lens task did not own — hence published rather than changed.
+
 ## 5. Debris hardening — the live bug was not live
 
 `RESEARCH-05 §6` predicts that Rapier's default tolerances, being sized for
