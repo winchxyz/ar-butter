@@ -369,6 +369,32 @@ Gated in `render3d/scene.test.ts` against `arFrameWidthMm()` and
 second copy of the formula — a gate against a copy would have passed happily
 while the renderer framed 414 mm.
 
+**Measured on the actual render, not only on the arithmetic.** In room mode at
+1280x720, the object's opaque pixels segmented out of a transparent frame — the
+same measurement the recordings took, alpha instead of colour. The "before" is
+the old constants reproduced through `overrideView`, whose four parameters are
+the whole of what `applyLens` sets:
+
+| | camera | rendered width | share of frame |
+|---|---|---|---|
+| before, 45° at 0.5 m | z 0.500, fov 26.23 | 360 / 1280 px | **28.13 %** |
+| after, 68.5° at 0.6 m | z 0.600, fov 41.91 | 182 / 1280 px | **14.22 %** |
+
+28.13 % against the **28.2 %** measured off video A independently — 0.07
+points apart, so the emulated "before" really is what shipped and what the
+camera saw. The shipped share now reads 14.22 % against 14.08 % predicted,
++1.0 % relative, the balance being the wax shell standing proud of the core.
+Shrink **1.978x** measured against 1.973x predicted.
+
+`__butter.angles('ar-scale-before'/'-after')` — sixteen captures, sixteen
+distinct MD5s, so the repaired `angles()` is still rendering eight viewpoints
+rather than eight copies of the front. The object is intact from every side;
+a lens cannot deform geometry and did not. **Do not read a size change off
+those files**: `angles()` takes its orbit radius from the current camera, so
+its captures also carry the 0.5 → 0.6 m move at a fixed per-view fov, which is
+a 1.2x tool artefact and not the 1.97x fix. The fix is in the locked-off view,
+in the table above.
+
 ### What the wider frame collides with — published, NOT fixed here
 
 Widening the lens does not move anything, but it changes what a world
