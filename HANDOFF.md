@@ -161,8 +161,15 @@ priorities. What follows is what that measured, not what the plan predicted.**
    plan is `docs/RING-PLAN.md`, kept verbatim, and it was implemented in full
    (ring router, compound release body, arris fix) plus the measuring instrument
    `src/sim3d/releaseProbe.ts`. Confirmed: §1's baseline reproduces to the digit
-   at `bd6965a` and does NOT describe what came after it. Note the change makes
-   item 2 worse, not better: bigger pieces spend the same ten-second budget.
+   at `bd6965a` and does NOT describe what came after it.
+
+   **This entry used to warn that the ring makes item 2 worse — that was my
+   guess and it is refuted.** Measured on `85492bb`, the tree that carries the
+   majority-cling rule and not the ring: 86.5 of 90 plates gone in ten seconds
+   against today's 78.5, and with the pick path switched off 65.5 against 27.5.
+   The ring MORE THAN HALVED what the coat sheds unaided. The rule inversion I
+   worried about is real and worth about 8 plates in ten seconds, and it is
+   swamped by the pick path, which is worth 59.
 
    The diagnosis: the crack opens a MESH, not a curve. 84 open bonds forming
    117 junctions and 40 independent cycles, none of which encloses a region — it
