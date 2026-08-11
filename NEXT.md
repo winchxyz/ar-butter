@@ -84,10 +84,34 @@ a plate count on its own:
 The rig also has to **follow the object**: the core is plastic and keeps its
 dent, so a rig reaching for `DEFAULT_STICK`'s analytic half-extent stops touching
 the thing it is squeezing. Missing that read 12.5 plates left where the correct
-rig reads 39.8.
+rig reads 45.8.
 
 **Reproduced: 78.5 of 90 gone in ten seconds (76, 82, 75, 81 by layout) against
 the recordings' 84, and 88.0 in sixty against their 84 with the counters frozen.**
+
+### Did the ring router make it worse? No — it made it better
+
+The recordings predate the ring: the majority cling rule landed in `501e6e8`
+(08-10) and the ring in `5f686e3` (08-10 23:48), which reached `main` only on
+08-11. So the 84 was measured on a tree that had the rule and not the ring. That
+tree is `85492bb`, and the same rig runs on it — hard wax at 90 plates,
+adhesion 0.35, `GAP_TO_FALL` 1.5, `PICK_SPEED` 0.05:
+
+| ten seconds, four layouts | pre-ring `85492bb` | today's `main` |
+|---|---|---|
+| gone, pick path on | **86.5** (86, 85, 88, 87) | **78.5** |
+| gone, pick path off | **65.5** | **27.5** |
+
+The recorded 84 sits between them and nearest the pre-ring tree, which is what
+you would expect if that is the build the owner was running.
+
+**HANDOFF's note that the ring "makes item 2 worse, not better" is refuted.** It
+more than halved what comes off unaided — 65.5 plates per ten seconds to 27.5 —
+because a mesh perforates plates individually and they drop freely, while a ring
+cuts a coherent piece that then has to open a gap and lose its cling majority
+before it can go. The worry that big pieces plus the majority rule would invert
+and accelerate the spend is real arithmetic (it is worth 8 plates in ten
+seconds, measured below) and it is swamped by the effect going the other way.
 
 ### The split, at that reproduction point
 
@@ -118,7 +142,7 @@ in 0.4 s, which is 0.030 m/s. Every pick in the live app was a sampling artefact
 
 All in `shellSim.ts` and `presets.ts`; `main.ts` was not touched.
 
-- **`disturb` judges the AVERAGED velocity**, over `PICK_VELOCITY_TAU` = 0.35 s,
+- **`disturb` judges the AVERAGED velocity**, over `PICK_VELOCITY_TAU` = 0.5 s,
   not the value of one call. A shake is zero-mean and reads ~0.023 m/s; a stroke
   reads 0.150. Two earlier attempts are recorded in the file because both are
   obvious and both died on measurement — raising `PICK_SPEED` cannot work at all
@@ -137,8 +161,40 @@ All in `shellSim.ts` and `presets.ts`; `main.ts` was not touched.
   swept with their numbers in the file. 3.5 mm and 0.55 both measure better on
   lifetime and were rejected for taking `largestRelease` below the gate.
 
-**Lifetime, four layouts, sixty seconds of play: 2.0 plates left → 39.8.**
-Ten seconds: 11.5 → 62.5. The 8 mm release gate is unmoved at 5, 9, 4, 6.
+**Lifetime, four layouts, sixty seconds of play: 2.0 plates left → 45.8**
+(1, 0, 3, 4 → 47, 46, 42, 48). Ten seconds: 11.5 → 62.5. The 8 mm release gate is
+unmoved at 5, 9, 4, 6.
+
+### Built to survive the hand rewrite
+
+`hand-body` is replacing up to twelve independent fingertip spheres with a
+capsule rig expected to produce fewer than six, so nothing here may be tuned
+against today's contact count. Nothing is, and there is a gate that says so
+rather than a promise: `PICK_SPEED` applies to a fingertip's own averaged
+velocity, `PICK_SPACING` is a plate width, `MAX_PICK_ANCHORS` is a ceiling above
+both models.
+
+**The averaging window is the one constant that had to be chosen for this**, and
+it is why it is 0.5 s and not 0.35. A shake's running average is a random walk,
+so a spurious pick is a tail event — once per fingertip, so more fingertips means
+more rolls of the same dice. Plates picked during a twenty-second shaky hold:
+
+| `PICK_VELOCITY_TAU` | 1 pair | 2 | 3 | 4 | deliberate stroke |
+|---|---|---|---|---|---|
+| 0.35 s | 0 | 0 | 2 | 9 | 8, 2, 3, 12 |
+| **0.50 s** | **0** | **0** | **0** | **0** | **1, 2, 3, 3** |
+| 0.70 s | 0 | 0 | 0 | 0 | 0, 0, 1, 0 — gesture dead |
+
+0.35 would have passed today and broken the moment the hand changed size.
+
+For the record, the leak at 0.35 is NOT `disturbDebris` mis-matching fingertips:
+feeding `disturb` each contact's true velocity by index — which the app cannot
+do, and which the rig can — gives exactly the same 2 and 9.
+
+**`LIVE_HAND` in `playProbe.ts` is the rig's model of a hand and it is
+provisional.** Its `pairs: 2` and `jitterMm: 6` describe `handContacts` as it is
+today. When the capsule rig lands, that object is what needs revisiting — not the
+constants in `shellSim`.
 
 ### Published, NOT fixed — it belongs to the contact path
 
@@ -524,12 +580,31 @@ onset of a gesture from a step change +100 ms, which is what it costs.
 **Two things that measuring this corrected, and neither was in the brief.**
 Filtering `chord - gap` instead of `gap` took an ordinary open-then-relax from
 contact on 55 frames of 60 to 0 — the filter burned its whole response climbing
-from −60 mm to +15 mm through ground the clamp throws away. And
-`platesPickedAfterAMinute`, a MINIMUM over four layouts, was already 0 on the
-fifth layout before any of this: 6, 3, 4, 2, 2, 3, 0, 7 over eight seeds. The
-old bound passed by luck of the seed list. It now gates the mean and the count
-of layouts that answer, and the filter's real cost is recorded there — mean
-3.38 → 2.50.
+from −60 mm to +15 mm through ground the clamp throws away. And every caliper
+test in `handContacts.test.ts` closed the hand in ONE 16 ms frame, 65 mm of
+finger gap to 2 mm, which is 3.8 m/s of fingertip travel and was only ever
+expressible because depth was unfiltered.
+
+**`platesPickedAfterAMinute` was hit by two chats on the same day from opposite
+sides, and both were right.** `wax-economy` found the STROKE was three seconds,
+too short to find out whether the coat answers, and lengthened it to five — the
+third probe in that file reading its own window. This chat widened the seed set
+and found the gate's statistic — the MINIMUM over four layouts — reads 0 on the
+fifth layout in every configuration either of us measured, before any filter
+existed. The cross is kept on `platesPickedAfterAMinuteBySeed`:
+
+| stroke | depthTau | eight layouts | min of 4 | min of 8 | mean |
+|---|---|---|---|---|---|
+| 3 s | 0 | 4,2,3,0,1,0,0,3 | 0 | 0 | 1.63 |
+| 5 s | 0 | 4,2,6,3,2,0,0,3 | **2** | 0 | 2.50 |
+| 5 s | 90 | 6,0,0,13,0,3,2,0 | 0 | 0 | 3.00 |
+| 8 s | 0 | 4,2,6,3,6,1,0,6 | 2 | 0 | 3.50 |
+
+The quantity scatters 0 to 13 across layouts, so a bound on its lowest tail was
+passing on which four seeds the list happened to hold. It gates the mean now.
+And note what the corrected measurement says about the filter, which is the
+reverse of what the minimum said: at the right stroke length the mean goes UP,
+2.50 → 3.00. The filter does not cost the gesture.
 
 **What this deliberately did NOT do, and what should go next.** The gestures are
 untouched — caliper, fist, summon, roll all decide exactly what they decided

@@ -134,6 +134,16 @@ export interface PlayOptions {
   clingHold?: ClingHold
   /** SWITCH (a), in detail: `sweep` restores what shipped. See PickRule. */
   pickRule?: PickRule
+  /**
+   * Give `disturb` each contact's TRUE velocity instead of the one
+   * `disturbDebris` reconstructs by nearest-neighbour matching.
+   *
+   * A diagnostic, not a mode: the app has no way to do this, because its
+   * contacts genuinely carry no identity between frames. It exists to answer
+   * whether a leak is in the shell's judgement or in the velocity the shell was
+   * handed, and the answer is in `playProbe.test.ts`.
+   */
+  trueVelocity?: boolean
   /** Per-tracker-update fingertip displacement, mm. 0 = a hand that never moves. */
   jitterMm?: number
   /**
@@ -267,18 +277,29 @@ class Picker {
   /** Fastest contact velocity `disturbDebris` ever computed, m/s. */
   fastest = 0
 
+  constructor(private readonly trueVelocity = false) {}
+
   run(sim: ShellSim, contacts: readonly SphereContact[], dt: number): void {
     if (dt <= 0) return
-    for (const c of contacts) {
+    for (let ci = 0; ci < contacts.length; ci++) {
+      const c = contacts[ci]!
       if (c.strength <= 0) continue
       let best = -1
       let bestD = Infinity
-      for (let i = 0; i < this.last.length; i++) {
-        const p = this.last[i]!
-        const d = (p.x - c.x) ** 2 + (p.y - c.y) ** 2 + (p.z - c.z) ** 2
-        if (d < bestD) {
-          bestD = d
-          best = i
+      if (this.trueVelocity) {
+        // By INDEX, which is identity the app does not have. Diagnostic only.
+        if (ci < this.last.length) {
+          best = ci
+          bestD = 0
+        }
+      } else {
+        for (let i = 0; i < this.last.length; i++) {
+          const p = this.last[i]!
+          const d = (p.x - c.x) ** 2 + (p.y - c.y) ** 2 + (p.z - c.z) ** 2
+          if (d < bestD) {
+            bestD = d
+            best = i
+          }
         }
       }
       if (best >= 0 && bestD < SAME_FINGER_M * SAME_FINGER_M) {
@@ -476,6 +497,8 @@ const CYCLE_LENGTH = CYCLE.close + CYCLE.hold + CYCLE.open + CYCLE.away
 
 /** How fast a fingertip is deliberately run across the coat, m/s. */
 export const STROKE_SPEED = 0.15
+/** How long a stroke is given to answer. See `platesPickedByDeliberateStroke`. */
+const STROKE_SECONDS = 5
 
 /**
  * Depth a `graze` presses in, mm.
@@ -545,7 +568,7 @@ export function play(phases: readonly Phase[], opts: PlayOptions = {}): PlayResu
   sim.setPickRule(opts.pickRule ?? 'flake')
 
   const n = shell.shards.length
-  const picker = new Picker()
+  const picker = new Picker(opts.trueVelocity ?? false)
   // A separate stream from the layout RNG, so changing the jitter cannot change
   // which plates the shell was built with.
   const jitter = new Jitter(
@@ -777,6 +800,15 @@ function heldRun(seconds: number, opts: PlayOptions): PlayResult {
 /**
  * Plates a deliberate stroke picks off a crazed coat. The main verb of the
  * reference footage, and the thing any fix to the pick path must not remove.
+ *
+ * FIVE SECONDS, not three, and the difference is the measurement rather than
+ * the gesture. `PICK_VELOCITY_TAU` is half a second and the stroke reverses at
+ * each end of a 115 mm stick every 0.77 s, so a good part of any short window is
+ * spent with the average still climbing. Measured after a full minute of play,
+ * plates taken per layout: 3 s reads 4, 2, 3, 0 and 5 s reads 4, 2, 6, 3, while
+ * 8 s adds nothing at all over 5. Three seconds was reporting that the toy had
+ * stopped answering when what had happened is that it had not been asked for
+ * long enough.
  */
 export function platesPickedByDeliberateStroke(opts: PlayOptions = LIVE_HAND): number {
   let least = Infinity
@@ -784,7 +816,7 @@ export function platesPickedByDeliberateStroke(opts: PlayOptions = LIVE_HAND): n
     const r = play(
       [
         { gesture: 'squeeze', seconds: 2 },
-        { gesture: 'stroke', seconds: 3 },
+        { gesture: 'stroke', seconds: STROKE_SECONDS },
       ],
       { ...opts, seed, jitterMm: 0 },
     )
@@ -804,29 +836,45 @@ export function platesPickedByDeliberateStroke(opts: PlayOptions = LIVE_HAND): n
  */
 export function platesPickedAfterAMinute(opts: PlayOptions = LIVE_HAND): number {
   let least = Infinity
-  for (const seed of platesPickedAfterAMinuteBySeed(opts)) least = Math.min(least, seed)
+  for (const seed of PLAY_SEEDS) {
+    const r = play(
+      [
+        { gesture: 'cycles', seconds: 60 },
+        { gesture: 'stroke', seconds: STROKE_SECONDS },
+      ],
+      { ...opts, seed },
+    )
+    least = Math.min(least, r.phases[1]!.fallenHere)
+  }
   return least
 }
 
 /**
- * Twice the usual four, and the second four are why.
+ * The same, layout by layout, over EIGHT seeds instead of four.
  *
- * `platesPickedAfterAMinute` reports the WORST layout, on the argument that a
- * stroke which works on three of four is a stroke that does not work. That
- * intent is right and the statistic was not: a minimum over four samples of a
- * strongly seed-dependent quantity is the most brittle form of the thing this
- * repo already knows not to do — `NEXT.md`, "any single-seed number is noise".
+ * `platesPickedAfterAMinute` reports the worst layout, on the argument that a
+ * stroke which works on three of four is a stroke that does not work. The
+ * intent is right; the statistic is not usable, and the cross below is why.
+ * Picks by layout, after sixty seconds of play:
  *
- * Measured over eight layouts, a 3 s stroke after a full minute of play:
+ * | stroke | depthTau | eight layouts        | min of 4 | min of 8 | mean |
+ * |--------|----------|----------------------|----------|----------|------|
+ * | 3 s    | 0 ms     | 4,2,3,0,1,0,0,3      | 0        | 0        | 1.63 |
+ * | 3 s    | 90 ms    | 3,0,0,5,0,3,0,0      | 0        | 0        | 1.38 |
+ * | 5 s    | 0 ms     | 4,2,6,3,2,0,0,3      | **2**    | 0        | 2.50 |
+ * | 5 s    | 90 ms    | 6,0,0,13,0,3,2,0     | 0        | 0        | 3.00 |
+ * | 8 s    | 0 ms     | 4,2,6,3,6,1,0,6      | 2        | 0        | 3.50 |
+ * | 8 s    | 90 ms    | 6,0,0,13,0,3,2,0     | 0        | 0        | 3.00 |
  *
- *   before the closure filter  6, 3, 4, 2, 2, 3, 0, 7   mean 3.38, 1 layout dead
- *   after it                   3, 0, 2, 9, 1, 5, 0, 0   mean 2.50, 3 layouts dead
+ * The minimum is 0 in EVERY cell once the fifth layout is included, including
+ * every "before" cell. The four probe seeds simply never contained a dead
+ * layout — so a bound on the minimum was passing on luck, and it did that both
+ * before and after the closure filter landed.
  *
- * So the original bound of "> 0" was already false on the fifth layout BEFORE
- * anything changed — the four it happened to use never contained it. And the
- * filter does cost something real, a quarter of the mean, which is the trade
- * `CLOSURE_TAU_MS` buys the tracker's 16 mm-per-substep hammer with. Both are
- * true and the gate now asserts the one that is a property rather than luck.
+ * What the same table says about the filter is the opposite of what a minimum
+ * said: at the corrected 5 s stroke the mean goes UP, 2.50 to 3.00, and the
+ * per-layout scatter is 0 to 13. A quantity with that spread cannot be gated on
+ * one tail.
  */
 export function platesPickedAfterAMinuteBySeed(opts: PlayOptions = LIVE_HAND): number[] {
   return [...PLAY_SEEDS, 5, 1234, 808, 60613].map(
@@ -834,7 +882,7 @@ export function platesPickedAfterAMinuteBySeed(opts: PlayOptions = LIVE_HAND): n
       play(
         [
           { gesture: 'cycles', seconds: 60 },
-          { gesture: 'stroke', seconds: 3 },
+          { gesture: 'stroke', seconds: STROKE_SECONDS },
         ],
         { ...opts, seed },
       ).phases[1]!.fallenHere,
