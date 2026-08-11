@@ -528,6 +528,14 @@ describe('ShellSim fatigue — working at one spot', () => {
       atCapacity: false,
       isLive: () => live,
       spawn: () => true,
+      // The double was missing this and only got away with it because nothing in
+      // this test had ever released more than a chip at a time. `Debris.spawn`
+      // is itself a one-member `spawnCompound` now, so a stub carrying only
+      // `spawn` stands in for an interface that no longer exists: the moment a
+      // press lifts a coherent multi-plate piece, ShellSim.release calls
+      // `spawnCompound` and the stub throws. Stiffening the grip was enough to
+      // make this press do that, but nothing about the defect needed it.
+      spawnCompound: () => true,
       reset: () => {},
       syncObstacles: () => {},
       nudge: () => live,

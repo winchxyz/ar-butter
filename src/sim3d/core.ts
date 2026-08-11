@@ -167,12 +167,18 @@ export interface SphereContact {
  * the grip target and each bound node is frozen at commit, and a force-limited
  * spring closes the gap.
  *
- * That force limit is the whole design. It sets how heavy the butter feels,
- * when your fingers slip, and — structurally — the ceiling on how much energy a
- * teleporting tracked landmark can inject. It is also the fix for latency you
- * cannot otherwise fix: a webcam pipeline is 50-100 ms end to end, and a rigid
- * attachment shows that lag as a visible gap between fingers and object, while a
- * force-limited spring turns exactly the same lag into a heavy, laggy mass.
+ * That force limit sets how heavy the butter feels and when your fingers slip.
+ * It is also the fix for latency you cannot otherwise fix: a webcam pipeline is
+ * 50-100 ms end to end, and a rigid attachment shows that lag as a visible gap
+ * between fingers and object, while a force-limited spring turns exactly the
+ * same lag into a heavy, laggy mass.
+ *
+ * It is NOT, however, the whole design, and this comment claimed twice over that
+ * it was. It does not bound the energy a teleporting landmark can inject —
+ * GRIP_MAX_SPEED does, and the measurement that says so is beside it. And on its
+ * own it cannot carry the object either: a spring soft enough to feel heavy sags
+ * g/w^2 under the body's weight, which cost a 20 mm lift 11 mm of its travel
+ * until `carryPieces` took the weight off it.
  */
 interface Grip {
   /** Bound node indices. */
@@ -192,7 +198,9 @@ interface Grip {
   /**
    * How far the grip target may travel before the material it holds would be
    * pushed through a playfield wall, per axis. Frozen at commit alongside the
-   * offsets.
+   * offsets, and measured over the PIECE in the hand — measuring it over the
+   * whole lattice left a torn half with a 0.4 mm window, set by where the other
+   * half happened to be.
    */
   reachXMin: number
   reachXMax: number
@@ -371,14 +379,47 @@ const TIP_RELIEF_FLOOR = 0.2
  *   50 mm    46             35           36
  *   90 mm   303, 50 off    225, 43      86, 4
  *
- * 0.6 m/s, and it costs nothing in normal play: a pick-up carries 12.2 mm and
- * lifts 9.0 mm identically at every speed in that table, because deliberate hand
- * motion inside a 280 mm playfield never approaches the limit. Only the
- * tracking-glitch case changes. The object already lags the hand heavily by
- * design — 9 mm of a requested 20 mm lift — so a rate-limited target reads as
- * the same heavy mass rather than as a new sluggishness.
+ * That sweep chose 0.6 m/s and cost nothing in normal play, because deliberate
+ * hand motion inside a 280 mm playfield never approaches the limit; only the
+ * tracking-glitch case changes. The shipped value is lower again for a reason
+ * that is about feel rather than safety — see `advanceGrips`.
+ *
+ * The last line of this comment used to read "the object already lags the hand
+ * heavily by design — 9 mm of a requested 20 mm lift — so a rate-limited target
+ * reads as the same heavy mass". That was true and is no longer: the 9 mm was
+ * not design, it was the grip spring's static sag, and `carryPieces` removes it.
+ * A 20 mm lift now delivers 19.0 mm. The slowness the genre wants lives in this
+ * ceiling, which is a bound on how fast the TARGET travels, and no longer in a
+ * permanent droop between the hand and the butter.
  */
 const GRIP_MAX_SPEED = 0.18
+
+/**
+ * Angular frequency of the whole-piece carry spring. See `carryPieces`.
+ *
+ * The per-node grip runs at 5 Hz and cannot go stiffer without shearing the
+ * boundary between held and unheld material. This one translates the piece
+ * rigidly, adds no internal strain at all, and so is free to be stiff. What sets
+ * it is the residual sag, g/w^2 — the 9.9 mm the 5 Hz spring alone was losing.
+ *
+ * Swept against a 20 mm lift and the ordinary pick-up, on this tree:
+ *
+ *   carry     delivered of 20 mm    open bonds of 444
+ *   off        9.0                    0
+ *    5 Hz     14.7                    0
+ *   10 Hz     17.9                    3
+ *   15 Hz     19.0                    6
+ *   20 Hz     19.4                   18
+ *   30 Hz     19.7                   42
+ *   40 Hz     19.8                   44
+ *
+ * 15 Hz. Past it the trade turns over hard: 15 -> 20 Hz costs twelve bonds for
+ * four tenths of a millimetre, and 30 Hz costs forty-two for seven. The residual
+ * is the prediction, not a fitted number — the carry and node springs act in
+ * parallel, so the sag is g/(w_carry^2 + w_node^2) = 9.81/(8883 + 987) = 0.99 mm
+ * against a measured 20.0 - 19.0 = 1.0 mm.
+ */
+const CARRY_OMEGA = 2 * Math.PI * 15
 
 /** Trilinear binding of an arbitrary point to the lattice. */
 export interface LatticeBinding {
@@ -462,6 +503,8 @@ export class CoreLattice {
   private readonly nodeEdgeStart: Int32Array
   private readonly nodeEdgeList: Int32Array
   private readonly frontHop: Int32Array
+  /** Nodes on the ACTIVE crack front. Cleared for a piece when it separates. */
+  private readonly frontSeed: Uint8Array
   private readonly edgeDamage: Float32Array
   private readonly bfsQueue: Int32Array
   /** Nodes held by a grip, contact, the ground or a wall. Cleared each step. */
@@ -470,8 +513,40 @@ export class CoreLattice {
   private readonly nodeHalo: Float32Array
   private readonly candIdx: Int32Array
   private readonly candExcess: Float32Array
-  /** True once anything has broken, so nucleation only ever happens once. */
-  private hasFront = false
+  /**
+   * Per PIECE: has this one already cracked, so it may only propagate?
+   *
+   * This was a single boolean for the whole object — "nucleation only ever
+   * happens once" — and once is what it meant. A half could not be halved: the
+   * middle of a half is far outside any existing front's process zone, so the
+   * only branch that could break it was the nucleation branch, and that branch
+   * was closed for the rest of the object's life the moment the first tear
+   * started. Measured on the shipped tree: pull a stick apart, let the halves
+   * settle, pull one half apart again for six seconds — 2 pieces, and the
+   * second crack never nucleated at all. The owner's "масло рвётся только на 2
+   * куска" was the flag, not a threshold.
+   *
+   * What the flag genuinely protects is the ONE-CRACK-PER-PIECE rule, and that
+   * survives: a field-wide test with no such rule broke 6166 of 10235 edges
+   * into 25 pieces with a flat break histogram — diffuse mush, not a tear. So
+   * eligibility is cleared per piece and only when a piece actually SPLITS,
+   * which `repartition` detects as a component that came out smaller than the
+   * one it came from. A crack that is still running has not split anything yet,
+   * so it cannot license a second crack alongside itself.
+   */
+  private readonly compHasFront: Uint8Array
+  /** Scratch for carrying compHasFront across a relabel. See repartition(). */
+  private readonly prevComp: Int32Array
+  private readonly prevCompNodes: Int32Array
+  private readonly prevHasFront: Uint8Array
+  private readonly compOrigin: Int32Array
+  /** Best nucleation candidate per piece, chosen in tearStep. */
+  private readonly nucBest: Int32Array
+  private readonly nucExcess: Float32Array
+  /** Net grip demand per piece, and how many hands are asking. See solveGrips. */
+  private readonly gripDemand: Float64Array
+  private readonly gripCountPer: Int32Array
+  private readonly gripForcePer: Float64Array
 
   /**
    * Edges the tear may break this RENDERED frame. Reset by the app outside its
@@ -640,6 +715,20 @@ export class CoreLattice {
     this.compMass = new Float64Array(this.count)
     this.compNodes = new Int32Array(this.count)
     this.ufParent = new Int32Array(this.count)
+    // One whole piece, and it has never cracked. compNodes has to be right from
+    // the start: repartition decides "is this the same piece I saw last step?"
+    // by comparing node counts, and a leading zero here reads as a split.
+    this.compNodes[0] = this.count
+    this.compHasFront = new Uint8Array(this.count)
+    this.prevComp = new Int32Array(this.count)
+    this.prevCompNodes = new Int32Array(this.count)
+    this.prevHasFront = new Uint8Array(this.count)
+    this.compOrigin = new Int32Array(this.count)
+    this.nucBest = new Int32Array(this.count)
+    this.nucExcess = new Float32Array(this.count)
+    this.gripDemand = new Float64Array(this.count * 3)
+    this.gripCountPer = new Int32Array(this.count)
+    this.gripForcePer = new Float64Array(this.count)
 
     // Weibull thresholds, median-normalised, deterministic in the edge index —
     // the same idiom as the shell's bondThresh, and hashed rather than
@@ -680,6 +769,7 @@ export class CoreLattice {
       this.nodeEdgeList[fill[this.eb[e]!]!++] = e
     }
     this.frontHop = new Int32Array(this.count)
+    this.frontSeed = new Uint8Array(this.count)
     this.edgeDamage = new Float32Array(this.ea.length)
     this.bfsQueue = new Int32Array(this.count)
 
@@ -865,9 +955,11 @@ export class CoreLattice {
     this.updateHalo()
     this.updateFront()
 
-    let best = -1
-    let bestExcess = 0
     let nCand = 0
+    for (let c = 0; c < this.compCount; c++) {
+      this.nucBest[c] = -1
+      this.nucExcess[c] = 0
+    }
 
     for (let e = 0; e < this.ea.length; e++) {
       if (!this.edgeAlive[e]) continue
@@ -906,18 +998,30 @@ export class CoreLattice {
         this.candIdx[nCand] = e
         this.candExcess[nCand] = load - 1
         nCand++
-      } else if (!this.hasFront && load - 1 > bestExcess) {
-        best = e
-        bestExcess = load - 1
+      } else {
+        // Outside it: a nucleation site, but only for a piece that has not
+        // cracked yet. Asked per piece, so a half that has just been torn off
+        // can start a crack of its own while the piece next to it cannot start
+        // a second one alongside the crack it already has.
+        const c = this.nodeComponent[a]!
+        if (!this.compHasFront[c] && load - 1 > this.nucExcess[c]!) {
+          this.nucBest[c] = e
+          this.nucExcess[c] = load - 1
+        }
       }
     }
 
-    if (!this.hasFront) {
-      if (best < 0) return
-      this.kill(best)
-      this.hasFront = true
-      return
+    // Nucleate at most one crack per piece, and never in the same step as
+    // propagation — the front has to exist before there is anything to run from.
+    let nucleated = false
+    for (let c = 0; c < this.compCount; c++) {
+      const e = this.nucBest[c]!
+      if (e < 0) continue
+      this.kill(e)
+      this.compHasFront[c] = 1
+      nucleated = true
     }
+    if (nucleated) return
     if (!nCand) return
 
     // Break the most overloaded first, up to the budget. Partial selection
@@ -942,6 +1046,8 @@ export class CoreLattice {
     this.edgeAlive[e] = 0
     this.deadIncident[this.ea[e]!]++
     this.deadIncident[this.eb[e]!]++
+    this.frontSeed[this.ea[e]!] = 1
+    this.frontSeed[this.eb[e]!] = 1
     this.breakBudget--
     this.partitionDirty = true
     for (let c = 0; c < this.va.length; c++) {
@@ -972,7 +1078,17 @@ export class CoreLattice {
     let head = 0
     let tail = 0
     for (let i = 0; i < this.count; i++) {
-      if (this.deadIncident[i]! > 0) {
+      // Seeded on the ACTIVE front, not on every edge that ever died. The two
+      // are the same thing right up until a piece comes off, and then they are
+      // not: the face a tear leaves behind is a free surface, and a free surface
+      // is not a loaded crack tip. Seeding from it made every later crack in
+      // that piece compete with its own history — measured on a half being
+      // pulled apart a second time, the half stretched to 1.97x its length and
+      // shed 43 edges in six seconds, against the 417 the first tear took 0.5 s
+      // to shed, because the candidate set was dominated by the old torn face
+      // and the fresh crack never got the budget to run. `repartition` clears
+      // these for a piece at the moment it separates.
+      if (this.frontSeed[i]!) {
         this.frontHop[i] = 0
         this.bfsQueue[tail++] = i
       }
@@ -1068,6 +1184,13 @@ export class CoreLattice {
       if (ra !== rb) uf[ra] = rb
     }
 
+    // Ids are handed out in node order, so they are not stable across a split:
+    // the piece that was 0 last step may be 1 this step. Anything carried
+    // per-component has to be carried through explicitly.
+    this.prevComp.set(this.nodeComponent)
+    this.prevCompNodes.set(this.compNodes)
+    this.prevHasFront.set(this.compHasFront)
+
     const label = new Map<number, number>()
     this.compMass.fill(0)
     this.compNodes.fill(0)
@@ -1077,12 +1200,37 @@ export class CoreLattice {
       if (id === undefined) {
         id = label.size
         label.set(r, id)
+        // Edges only ever die here, so a component can split but never merge.
+        // That makes every node of a new component a member of the same old
+        // one, and the first node found is enough to name it.
+        this.compOrigin[id] = this.prevComp[i]!
       }
       this.nodeComponent[i] = id
       this.compMass[id] += this.mass[i]!
       this.compNodes[id]++
     }
     this.compCount = label.size
+
+    // Who is allowed to start a NEW crack. A piece that came out of this relabel
+    // the same size as the one it came from is the same piece still cracking,
+    // and it keeps its front: that is what stops a running tear licensing a
+    // second crack beside itself and turning the stick to mush. A piece that
+    // came out SMALLER has just been separated, and its torn face is a free
+    // surface rather than a loaded crack tip, so it starts clean and can be torn
+    // again. This is the whole of "рвётся только на 2 куска".
+    for (let c = 0; c < this.compCount; c++) {
+      const from = this.compOrigin[c]!
+      const unchanged = this.compNodes[c] === this.prevCompNodes[from]!
+      this.compHasFront[c] = unchanged && this.prevHasFront[from]! ? 1 : 0
+    }
+    // A piece that just separated keeps no crack front either. Its torn face is
+    // finished material: it has already relieved everything it was ever going to
+    // relieve, and leaving it seeded makes the next tear in that piece fight it.
+    // Cleared here rather than in kill() because a crack that is still running
+    // has not separated anything yet and must keep the front it is running on.
+    for (let i = 0; i < this.count; i++) {
+      if (!this.compHasFront[this.nodeComponent[i]!]) this.frontSeed[i] = 0
+    }
     this.componentGeneration++
   }
 
@@ -1146,6 +1294,11 @@ export class CoreLattice {
     this.compCount = 1
     this.compMass.fill(0)
     this.compMass[0] = this.totalMass
+    // Same reason as in the constructor: repartition compares against these, so
+    // a stale count would read as a split and hand the fresh stick a free crack.
+    this.compNodes.fill(0)
+    this.compNodes[0] = this.count
+    this.compHasFront.fill(0)
     this.partitionDirty = false
     this.componentGeneration++
     this.deadIncident.fill(0)
@@ -1156,7 +1309,7 @@ export class CoreLattice {
     // stick tears the instant it is touched.
     this.edgeDamage.fill(0)
     this.frontHop.fill(PROCESS_ZONE + 1)
-    this.hasFront = false
+    this.frontSeed.fill(0)
     this.breakBudget = 0
 
     // Start RESTING on the tray, not hovering 55 mm above it. The rest lattice
@@ -2017,14 +2170,27 @@ export class CoreLattice {
     // boundYTop (50 mm, against an 18.5 mm half-height, so 31.5 mm of travel)
     // and opened 108 bonds in the remaining 20 mm the hand asked for and could
     // never get.
-    // Measured over the WHOLE body, not just the nodes in the hand. What meets
+    // Measured over the whole PIECE, not just the nodes in the hand. What meets
     // the ceiling is the top face of the stick, which sits about 8 mm above the
     // highest node any grip actually holds; limiting by the grip's own offsets
     // leaves exactly that much room to crush.
+    //
+    // The piece, though, and not the whole lattice — this loop ran over every
+    // node there was, and after a tear that includes material the hand is not
+    // holding and cannot move. Measured on a stick torn in two and then picked
+    // up by one half: the halves end up ~150 mm apart, so the far end of the
+    // OTHER half set offMaxX, and the surviving window came out
+    // 77.0..77.4 mm — 0.4 mm of travel, against 165 mm for the intact stick.
+    // The clamp is applied to the REQUEST in advanceGrips, so the target simply
+    // stopped moving: a half could be grabbed and then not carried, not lifted
+    // (reachYMax 10.5 mm against 31.6) and not pulled apart, because it could
+    // not be stretched. That is the "in frame it is permanently attached to
+    // something" report, and the something was the other half.
     let offMaxY = -Infinity
     let offMaxX = -Infinity
     let offMinX = Infinity
     for (let i = 0; i < this.count; i++) {
+      if (this.nodeComponent[i] !== piece) continue
       const ox = this.pos[i * 3]! - x
       const oy = this.pos[i * 3 + 1]! - y
       if (oy > offMaxY) offMaxY = oy
@@ -2122,6 +2288,8 @@ export class CoreLattice {
     const omega = 2 * Math.PI * 5
     const weight = this.totalMass * 9.81
 
+    this.carryPieces(h, weight)
+
     for (const g of this.grips.values()) {
       const fMax = (g.forceScale * weight) / g.nodes.length
       const maxLambda = fMax * h * h
@@ -2161,6 +2329,123 @@ export class CoreLattice {
         this.pos[i3 + 1] = this.pos[i3 + 1]! + dy * s
         this.pos[i3 + 2] = this.pos[i3 + 2]! + dz * s
       }
+    }
+  }
+
+  /**
+   * Carry each gripped piece bodily, instead of dragging it by its middle.
+   *
+   * THE measurement that asked for this: a requested 20 mm lift delivered 9.0 mm
+   * — and 40 mm delivered 29.0, and 60 mm delivered 49.0. A constant 11.0 mm
+   * short at every size, and holding the target still for two more seconds did
+   * not recover a millimetre of it. That is not lag, which would scale and then
+   * catch up. It is a static SAG, and its size is not a coincidence: a spring of
+   * angular frequency w hangs g/w^2 below its target under gravity, and
+   * 9.81 / (2*pi*5)^2 = 9.9 mm. The remaining ~1 mm is the body's own droop
+   * between the twelve held nodes and the other 413.
+   *
+   * So the per-node spring could never deliver a small gesture. Half of a 20 mm
+   * lift was being spent standing the object back up, every time, for ever.
+   *
+   * The fix is the one `NEXT.md` §1b names and nobody had built: accelerate the
+   * WHOLE body rather than pulling it by its middle. Binding more nodes was
+   * measured and is the wrong lever — 12 bonds open for authority over 12 nodes,
+   * 15 for a peaked kernel over 48, 25 for a flat one over 48, because a bigger
+   * bound region only means a longer boundary for the shell to craze along. A
+   * rigid translation has no boundary at all: it adds exactly zero internal
+   * strain, so it costs the coating nothing by construction.
+   *
+   * What it must not do is defeat the tear, and it does not, for the reason
+   * Newton gives. The term applied is the MEAN demand across the hands holding a
+   * piece, so two fists pulling apart ask for equal and opposite motion, sum to
+   * zero, and translate nothing — all of that pull goes into stretch, which is
+   * what tearing is. One hand asks for a net displacement and gets it. Net force
+   * moves the centre of mass; the difference deforms.
+   *
+   * The force limit survives as a cap on the piece's ACCELERATION: the hands'
+   * mean forceScale is a multiple of the whole body's weight, so the ceiling on
+   * a piece of mass m is forceScale*Mg/m, and a substep of it is that times h^2.
+   * At forceScale 12 that is 0.51 mm per substep, or 0.245 m/s sustained —
+   * comfortably above GRIP_MAX_SPEED, so deliberate play is never throttled by
+   * it and only a jump or a wall is.
+   */
+  private carryPieces(h: number, weight: number): void {
+    for (let c = 0; c < this.compCount; c++) {
+      this.gripDemand[c * 3] = 0
+      this.gripDemand[c * 3 + 1] = 0
+      this.gripDemand[c * 3 + 2] = 0
+      this.gripCountPer[c] = 0
+      this.gripForcePer[c] = 0
+    }
+
+    for (const g of this.grips.values()) {
+      if (!g.nodes.length) continue
+      // addGrip binds one piece only, so the first node names the whole grip.
+      const c = this.nodeComponent[g.nodes[0]!]!
+      let ex = 0
+      let ey = 0
+      let ez = 0
+      for (let k = 0; k < g.nodes.length; k++) {
+        const i3 = g.nodes[k]! * 3
+        ex += g.tx + g.offsets[k * 3]! - this.pos[i3]!
+        ey += g.ty + g.offsets[k * 3 + 1]! - this.pos[i3 + 1]!
+        ez += g.tz + g.offsets[k * 3 + 2]! - this.pos[i3 + 2]!
+      }
+      const inv = 1 / g.nodes.length
+      this.gripDemand[c * 3] += ex * inv
+      this.gripDemand[c * 3 + 1] += ey * inv
+      this.gripDemand[c * 3 + 2] += ez * inv
+      this.gripCountPer[c]++
+      this.gripForcePer[c] += g.forceScale
+    }
+
+    for (let c = 0; c < this.compCount; c++) {
+      const n = this.gripCountPer[c]!
+      if (!n) continue
+      const inv = 1 / n
+      let dx = this.gripDemand[c * 3]! * inv
+      let dy = this.gripDemand[c * 3 + 1]! * inv
+      let dz = this.gripDemand[c * 3 + 2]! * inv
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      if (d < 1e-12) continue
+      const mass = this.compMass[c]!
+      if (mass <= 0) continue
+
+      // A SPRING, not a drive to the target. Correcting the whole demand every
+      // substep and capping it at the force limit is bang-bang: full force all
+      // the way in, nothing slowing it down, so the piece arrives at the hand
+      // carrying every millimetre-per-second it accumulated getting there and
+      // rings about it. Measured that way, the lift was perfect — 20.0 mm of a
+      // requested 20 — and an ordinary pick-up went from 0 open bonds to 52,
+      // which is the coating paying for the ringing.
+      //
+      // The same XPBD compliance the per-node grip uses, sized against the
+      // PIECE's mass. It can be much stiffer than the per-node spring's 5 Hz
+      // precisely because it is a rigid translation: what forbade stiffening the
+      // node spring was the boundary it shears between held and unheld material,
+      // and a translation has no such boundary. At 20 Hz the residual sag is
+      // g/w^2 = 0.6 mm against the 9.9 mm the 5 Hz spring alone hangs at.
+      const alpha = 1 / (mass * CARRY_OMEGA * CARRY_OMEGA) / (h * h)
+      const w = 1 / mass
+      let dLambda = d / (w + alpha)
+      const maxLambda = this.gripForcePer[c]! * inv * weight * h * h
+      if (dLambda > maxLambda) dLambda = maxLambda
+      const s = (w * dLambda) / d
+      dx *= s
+      dy *= s
+      dz *= s
+      for (let i = 0; i < this.count; i++) {
+        if (this.nodeComponent[i] !== c) continue
+        const i3 = i * 3
+        this.pos[i3] = this.pos[i3]! + dx
+        this.pos[i3 + 1] = this.pos[i3 + 1]! + dy
+        this.pos[i3 + 2] = this.pos[i3 + 2]! + dz
+      }
+      // Deliberately NOT marked nodeConstrained. That flag feeds the tear halo,
+      // and flagging a whole piece would wrap every node in it in 8x threshold
+      // protection — the object would become untearable the moment a hand
+      // touched it. Only the nodes a hand actually holds are protected, which is
+      // what the halo was measured against.
     }
   }
 
