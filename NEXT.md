@@ -276,15 +276,62 @@ pinned the entire squeeze at maximum and made the tell a switch.
 
 The butter now lives in the player's own room by default: the webcam image fills
 the frame, the stick is composited over it, and an open palm held for 0.55 s
-calls it into your hand. All four verbs are reachable and measured through the
-shipped path — hover 0 bonds across five idle poses, squeeze 0 -> 158 -> 209
-bonds and 23 plates as the gap closes, lift 31.6 mm at 0 bonds, tear two pieces.
+calls it into your hand.
+
+**This section used to open by saying all four verbs were "reachable and measured
+through the shipped path", and quoted numbers for each. That sentence was true
+about the CODE PATH and false about the INPUT, and it is the single most
+expensive wrong claim this file has carried.** Every one of those figures —
+hover 0 bonds, squeeze 0 → 158 → 209, lift 31.6 mm — was produced by feeding
+`makeHand()` from `src/input/testing.ts`, which builds landmarks from
+parameters. The header of that very file admits real captures would be better
+fixtures. Nothing in that list had ever met a camera.
+
+Then the owner played the build on a webcam for an hour, and two screen
+recordings were scanned frame by frame — all 5827 of them, `docs/CAMERA-01.md`.
+What that found, against what this section claimed:
+
+| claimed here | measured on a camera |
+|---|---|
+| four verbs reachable | summon works; the caliper fires but its latch flickers in 1–3 frame bursts; **turning is not implemented at all** (`OrientationAccumulator`, zero production callers); tear and roll were never successfully performed in 194 s of play |
+| lift 31.6 mm | a requested 20 mm delivered **9.0 mm**, 40 delivered 29.0, 60 delivered 49.0 — a constant 11.0 mm short at every size |
+| "the lens sets SIZE only, and that IS an assumption" | the assumption was wrong by **2.0×**. Stick-length over hand-length measured **1.21** against a true 115/190 = 0.605 |
+| a 577 mm frame at 60° | **no such frame ever shipped.** The code held 45° at 0.5 m = 414 mm. `README.md` said 577 mm too. Neither number was the app's |
+
+Three of those are now fixed and one is not, and the fixes are worth reading for
+their mechanisms rather than their diffs:
+
+- **Size was two constants, not a bug.** The renderer was doing exactly what
+  `AR_DISTANCE` and `AR_HORIZONTAL_FOV` asked — predicted 533 px against 540
+  measured, +1.3 %. Now 0.6 m and 68.5°, framing 817 mm, a 1.978× shrink against
+  1.973× predicted. The cross-check that makes this trustworthy: the OLD
+  constants, re-emulated on the render, measure 28.13 % of frame against the
+  28.2 % segmented off the video by a completely separate route — 0.07 points
+  apart.
+- **"It is always tethered to something" was literally true, and the something
+  was its own other half.** `addGrip` measured its wall-reach clamp over the
+  whole lattice, so after a tear the far end of the OTHER piece set the limit:
+  the surviving window was **0.4 mm** wide against 165 mm for an intact stick.
+  Now 204.5 mm, and the gate is written as an identity so a wider frame cannot
+  rot it.
+- **"Cannot move it" was static sag, not lag.** The 11.0 mm constant shortfall
+  is g/ω² = 9.9 mm for the 5 Hz grip spring — half of every small gesture was
+  spent standing the object back up. `carryPieces` now translates the whole
+  piece rigidly toward the mean demand of the hands holding it, which is what
+  §1b named and nobody had built. 20 mm delivers 19.0, and because a rigid
+  translation adds no internal strain, an ordinary pick-up now opens **6 bonds
+  of 444 and drops nothing**, against 9–12 before. Two fists pulling apart sum
+  to zero, so the twelve tear gates are untouched.
+- **Still open: the shell is a ten-second resource.** Measured 0 → 77 plates
+  gone in ~10 s, after which every shell counter froze for the last 44 s of one
+  recording and 23 s of the other. The player spends most of a session working a
+  bare stick. Prime suspect, unproven: `main.ts` calls `disturb` every frame for
+  any contact above 0.05 m/s — the test rig sheds 3 plates where the live app
+  sheds 84.
 
 Alignment needs no calibration and gets none: landmarks arrive in normalised
 image coordinates, the video fills the viewport, and contacts are placed by
-raycasting the object's plane through those same coordinates. The lens sets SIZE
-only, and that IS an assumption — hands 0.5 m out in a 60-degree view, so a
-577 mm frame in which a stick covers a fifth of the width.
+raycasting the object's plane through those same coordinates.
 
 What the room broke that the studio had been hiding, all now fixed and each
 found by measuring rather than by looking: `solveGround` kept a floor under an
@@ -302,9 +349,23 @@ conspicuously cleaner than everything around it.
 
 Still open, and only a camera can close them:
 
-- **Scale.** `AR_DISTANCE` and `AR_HORIZONTAL_FOV` in `render3d/scene.ts` are the
-  only knobs, and position must not be touched to fix size.
-- **The summon threshold.** ~~`handOpenness` fires above 2.15 held 0.55 s; on
+- ~~**The tracker runs at 10 Hz and DECAYS AS YOU PLAY.**~~ Half answered, and
+  the half that survives is not the half that was suspected. The standing
+  hypothesis — that inference fights the renderer for the same GPU — is
+  SUPPORTED: replaying the owner's own session, `scene.render()` as a no-op
+  takes the tracker from 12.9 Hz to 21.7, three alternating pairs, tight on the
+  OFF side and scattered on the ON side. The decay with debris is NOT confirmed:
+  in one continuous run `fallen` only swept 11 to 40 and the rate moved with
+  render load rather than with the pile. Numbers, method and caveats below under
+  "the tracker loses to the renderer". The 25-32 px steps between updates are
+  real and are now partly bought back — see `maxExtrapolationMs`.
+- ~~**An invisible wall is about to appear INSIDE the picture.**~~ FIXED before
+  the lens landed, and derived from the lens rather than moved past 0.41, so the
+  next lens change cannot bring it back. `RECALL_DISTANCE` had the same disease
+  and was already inside the picture at the OLD lens. Both are in the table
+  further down; gated in `src/core/roomBounds.test.ts` against both lenses and
+  five window shapes.
+- ~~**The summon threshold.** `handOpenness` fires above 2.15 held 0.55 s; on
   synthetic poses a flat palm is 2.4, relaxed 1.9, a fist 1.2.~~ MEASURED, and
   every figure in that sentence was wrong including the threshold, which ships
   at 1.45. On 3318 frames of the owner's own sessions run back through MediaPipe
@@ -313,9 +374,10 @@ Still open, and only a camera can close them:
   **1.33**. Summon at 1.45 sits on the open side of the valley and is fine. What
   was not fine was `FIST_OPENNESS = 1.05`, which sat ON the closed-hand mode —
   see `grabLatch.ts`.
-- **Whether hands travel far enough to tear.** The augmented frame is 577 mm
-  rather than 165 mm, which makes the 1.53x stretch far more reachable than it
-  was, but nobody has done it on a camera.
+- **Whether hands travel far enough to tear.** Neither recording shows a
+  successful tear, twist or roll, so the 1.53x reach question is exactly as open
+  as it was — except that the frame is now 817 mm rather than the 414 mm that
+  shipped, which can only help.
 - **Contact shadow.** There is none in the room, because there is nothing to
   receive one. Correct for an object floating in front of you; worth revisiting
   if it reads as pasted on.
@@ -356,6 +418,22 @@ Gated in `src/core/roomBounds.test.ts` against BOTH lenses and five window
 shapes. When `youthful-curran` lands, re-point that gate at the
 `arFrameWidthMm()` it exports, so a third lens fails there rather than in
 somebody's hands.
+
+**A rebuild left the hand holding a grip that no longer existed.** Found with
+`__butter.grabProbe`, which runs the real `updateHandGrab` on a supplied frame.
+`rebuild()` replaces `core` and resets `handMapper`, but `handGrips` — the record
+of which hands are holding — lived on, so `updateHandGrab` took its "already
+held" branch and called `moveGrip` on ids belonging to a discarded lattice,
+forever. Pressing `R`, or changing coating with `1`-`5`, left the butter
+ungrabbable until the player opened their hand and closed it again. Measured: a
+real fist over the object produced 2 grips, then 0 after a rebuild, and 2 again
+with the maps cleared.
+
+Not gated, and that is worth saying plainly: `main.ts` builds a WebGL scene at
+module load, so vitest cannot import it and nothing in `updateHandGrab` can be
+reached by a test. The console probe is the only instrument that reaches it. If
+this bookkeeping bites a third time, the fix is to lift it out of `main.ts` into
+something importable rather than to keep probing by hand.
 
 Still open, and this one is NOT the input layer's to fix:
 
@@ -408,6 +486,83 @@ Still true regardless of room:
   takes two grips either side of the palm and the same gesture reads 72 degrees,
   about the stick's own axis (`twist.test.ts` gates both the angle and the
   axis).
+
+## 4b. The lens fix, as measured — the working for §4's numbers
+
+§4 above is the account of the scale defect and it is the one to read first.
+This section is the measurement record behind it, plus the one thing the fix
+breaks elsewhere.
+
+**Where the two numbers came from.** `AR_DISTANCE` 0.5 → **0.6 m** because the
+owner works at about 60 cm out in both recordings; `AR_HORIZONTAL_FOV` 45° →
+**68.5°** because that is what an 816 mm frame at 0.6 m implies, and it is an
+ordinary laptop-webcam figure rather than a value chosen to make a gate pass.
+The pair frames **817 mm**, mid-band of the measured 766-867, in which a stick
+is **14.1 %** against 27.8 % before. Nothing else moved: not the object, not
+the mesh scale, not the camera except through those two constants. Both sit
+next to their own working in `scene.ts`, including the two values that were
+tried and failed.
+
+**The gate.** `render3d/scene.test.ts` asserts on `arFrameWidthMm()` and
+`stickShareOfFrame()`, both exported from `scene.ts`. They read `applyLens`'s
+own arithmetic through a shared `arHalfFrameM()` rather than restating the
+formula — a gate against a second copy would have passed happily while the
+renderer framed 414 mm.
+
+**Measured on the actual render, not only on the arithmetic.** In room mode at
+1280x720, the object's opaque pixels segmented out of a transparent frame — the
+same measurement the recordings took, alpha instead of colour. The "before" is
+the old constants reproduced through `overrideView`, whose four parameters are
+the whole of what `applyLens` sets:
+
+| | camera | rendered width | share of frame |
+|---|---|---|---|
+| before, 45° at 0.5 m | z 0.500, fov 26.23 | 360 / 1280 px | **28.13 %** |
+| after, 68.5° at 0.6 m | z 0.600, fov 41.91 | 182 / 1280 px | **14.22 %** |
+
+28.13 % against the **28.2 %** measured off video A independently — 0.07
+points apart, so the emulated "before" really is what shipped and what the
+camera saw. The shipped share now reads 14.22 % against 14.08 % predicted,
++1.0 % relative, the balance being the wax shell standing proud of the core.
+Shrink **1.978x** measured against 1.973x predicted.
+
+`__butter.angles('ar-scale-before'/'-after')` — sixteen captures, sixteen
+distinct MD5s, so the repaired `angles()` is still rendering eight viewpoints
+rather than eight copies of the front. The object is intact from every side;
+a lens cannot deform geometry and did not. These two sets are also the worked
+example of the `angles()` caveat in "Known gaps": **do not read a size change
+off them.** It takes its orbit radius from the current camera, so at a fixed
+per-view fov the pair carries the 0.5 → 0.6 m move as an apparent **1.2x**
+shrink — a tool artefact, not the 1.97x fix. The fix is in the locked-off view,
+in the table above.
+
+### What the wider frame collides with — published, NOT fixed here
+
+Widening the lens does not move anything, but it changes what a world
+millimetre is worth on screen: `handContacts.ts:457-460` raycasts normalised
+image coordinates onto the object's plane, so the same hand gesture now drags
+the object **1.973x further in world mm**. Every constant pinned in world mm is
+therefore now a different fraction of the picture. Measured by building both
+cameras and raycasting them (three.js, viewport 1918x1080):
+
+| pinned in world mm | value | % of half-frame before | after |
+|---|---|---|---|
+| room wall `boundX`, `main.ts:463` | 320 mm | 154.5 % | **78.3 %** |
+| `RECALL_DISTANCE`, `main.ts:560` | 160 mm | 77.3 % | 39.2 % |
+| tear hand span, half of 239 mm | 119.5 mm | 57.7 % | 29.3 % |
+
+**One of these is a defect now**, and it is the `boundX` entry under "Still
+open" above. The room wall used to sit half again beyond the edge of the
+picture, so the object left the frame before it could reach it. It now sits
+**inside** the picture at 78 % of the way out — an invisible wall the player
+can push the butter into and watch it stop dead with a quarter of the screen
+still to go. `boundX` wants at least 0.41 to clear the frame, and probably
+~0.45 for margin. Dispatched to whoever holds `main.ts`.
+
+The other two shift but are not broken: recall becomes available at a shorter
+screen travel (still gated on an open palm as well), and tearing gets easier,
+which is the direction §4 above already wanted. All three live in `main.ts`,
+which the lens task did not own — hence published rather than changed.
 
 ## 5. Debris hardening — the live bug was not live
 
@@ -566,28 +721,48 @@ silence reads as a broken toy rather than as a reprimand.
 
 ## Known gaps and honest caveats
 
-- **`deformationRms` can return `Infinity` on a perfectly valid state**, and the
-  same code path silently disables shape matching. `polarRotation` rejects any
-  normalised `Apq` with `det <= 1e-9`; measured for `REAL_BUTTER` after a hard
-  pull, with 0/256 cells inverted and volume within 0.3 % of rest. When it fires
-  the object stops recovering its shape permanently, invisibly. Hours to fix, and
-  probably the best value-per-hour item in this file.
-- **The core unit tests run at `DT = 1/60` while the app runs at `PHYSICS_DT =
-  1/120`**, so every test exercises a body ~3.8× more sagged than the shipping
-  one — on a solver whose own docstring says the resting shape is a function of
-  h. `settle()` was fixed for exactly this reason; `core.test.ts` was not. This
-  is a prerequisite for trusting any threshold in that file.
-- **Two "KNOWN GAP" comment blocks in `core.test.ts` are stale by an order of
-  magnitude** and their thresholds are ~20× looser than reality. A regression
-  back to the 90 %-walk-home failure the tests exist to catch would pass
-  silently, and the comments actively mislead the next reader into re-debugging a
-  solver that was fixed.
+- **FIXED, AND THE DIAGNOSIS RECORDED HERE WAS WRONG ON ALL THREE COUNTS — read
+  this before trusting any other entry in this list.** The old text said
+  `deformationRms` could return `Infinity` on a valid state, that
+  `polarRotation`'s `det <= 1e-9` was a too-tight threshold rejecting good
+  states, and that the trace-normalisation which fixed `invert3` was the cure.
+  Measured, none of it holds:
+  - What fires is **exact rank deficiency**, not a tight bound. `cut(1)`
+    isolates a 25-node plane, every node sharing a rest x, so a column of `Apq`
+    is identically zero and the determinant is 0 rather than small. Slab sweep,
+    one to five layers: **0, 0.2011, 0.5037, 0.7965, 0.9296** — a cliff, not a
+    slope, which is why six orders of magnitude of headroom never mattered. The
+    whole suite never takes the normalised det below 4.8e-3 against a 1e-9 floor.
+  - **Renormalising cannot restore rank**, so the `invert3` precedent does not
+    transfer, and `polarRotation` already normalises anyway.
+  - **`deformationRms` stayed finite through every abort measured.** It is the
+    whole-body path and structurally cannot see a per-component degeneracy. And
+    `REAL_BUTTER` never tore in 45 grip geometries, so the scenario this entry
+    named cannot have produced the symptom it claimed.
+
+  The fix is a **band** around zero rather than a threshold, found by fuzzing 120
+  random action scripts: −2.04e-2 is a genuine fold and stays refused, −2.53e-5
+  is a coplanar piece tipped past zero by arithmetic and is now accepted. The
+  band, 1e-3, sits in an empty gap — full-rank pieces measure at least 0.055,
+  coplanar ones exactly 0. After: 0 of 120 seeds abort. **The finding worth
+  keeping is causal:** the deepest inversion anywhere fell from −2.04e-2 to
+  −3.54e-4, so the deep fold was a CONSEQUENCE of the freeze, not a separate
+  failure — a piece that cannot recover its shape keeps deforming until it folds
+  through itself. Read the "no self-collision" entry below in that light.
+- **FIXED: the core unit tests ran at `DT = 1/60` while the app runs at
+  `PHYSICS_DT = 1/120`**, so every test exercised a body ~3.8× more sagged than
+  the shipping one. `core.test.ts` is on `PHYSICS_DT`, and `expect(DT).toBe(
+  PHYSICS_DT)` is now a ratchet so putting it back is a failing test rather than
+  a one-character edit.
+- **Corrected: there is ONE "KNOWN GAP" block in `core.test.ts`, not two.** This
+  file claimed two. Do not trust a count in this document that you have not
+  grepped.
+- **FIXED: the headline silhouette gate is no longer `it.skip`.** It passes with
+  24 % margin (5 mm press → 4.975 mm of pressed-node travel against 4 mm) and it
+  is the test that distinguishes this lattice from the displacement-map build it
+  replaced. `it.skip` in `src/**/*.test.ts` is now zero — keep it that way.
 - **The momentum-conservation property has no regression test.** The comments
-  assert per-stage centroid drift of 0.0000 mm; nothing asserts it.
-- **The headline silhouette gate is still `it.skip`** although it now passes with
-  24 % margin (5 mm press → 4.975 mm of pressed-node travel against a 4 mm
-  threshold). It is the test that distinguishes this lattice from the
-  displacement-map build it replaced.
+  assert per-stage centroid drift of 0.0000 mm; nothing asserts it. Still open.
 - **`computeVertexNormals()` on the 11k-triangle core mesh every frame** is the
   single most expensive CPU item in the chain, measured around 0.5–0.8 ms.
 - **No self-collision.** Nothing stops the lattice folding through itself;
@@ -606,8 +781,29 @@ silence reads as a broken toy rather than as a reprimand.
 - **Dead code**: `src/sim3d/srf.ts` (238 lines + 305 lines of tests) and
   `src/input/mouseInput.ts` (117 lines) are imported by nothing. `mouseInput.ts`
   is worse than unused — it documents the *opposite* binding to the one `main.ts`
-  implements, so it is a trap. `ShellSim.parent` and `Shard.component` are
-  allocated, initialised and never read.
+  implements, so it is a trap. `Shard.component` is set to the shard index and
+  never updated, so anything reading it is reading a lie. `src/sim3d/__headSim.ts`
+  is gone — it was a 1138-line verbatim snapshot of `shellSim.ts` and it was
+  deleted with the ring work.
+- **EVERY GESTURE TEST IS FED A SYNTHETIC HAND, and green there means the code
+  ran, not that the gesture works.** `makeHand()` in `src/input/testing.ts`
+  builds landmarks from parameters; its own header admits real captures would be
+  better fixtures. This is not a small caveat: the grab hysteresis in
+  `handModel.ts` is written, tested and green (`input.test.ts:167`, "holds the
+  grab through the hysteresis band") and on a real hand the latch flickers in
+  1–3 frame bursts. Every "four verbs reachable and measured" figure that used
+  to head §4 came through this door. Until a recorded-landmark fixture exists in
+  the repository, treat that whole suite as untested.
+- **`__butter.angles()` was showing ONE view eight times, and habit 2 rests on
+  it.** Eight byte-identical JPEGs, one md5 across the set: it moved the camera,
+  then `capture → resize → applyLens` re-asserted the locked-off shot before
+  anything drew. Two chats found it independently on the same day, both on pixel
+  buffers rather than by looking. Fixed, and it now fingerprints its own captures
+  and throws if they all hash alike. **Every visual sign-off taken before that
+  fix saw the front, eight times** — which is worth remembering whenever this
+  document says something "was checked from every angle". One live caveat: it
+  takes its orbit radius from the current camera, so a lens change shows up in
+  those files as an apparent size change. Do not read size off `angles()`.
 - **The mechanical coating parameters are still estimates.** `epsFail`,
   `weibullM` and `branchP` came from a partial source after the coating research
   agent died twice on API errors. The cheapest fix is empirical: buy a butter

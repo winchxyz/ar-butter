@@ -47,9 +47,12 @@ Alignment needs no calibration. Landmarks arrive in normalised image
 coordinates, the video fills the viewport, and contacts are placed by raycasting
 the object's plane through those same coordinates, so a fingertip and the butter
 under it land on the same pixel whatever the webcam's field of view happens to
-be. The lens does set SIZE, and that part IS an assumption rather than a
-measurement: hands about half a metre out, in a 60-degree view, giving a 577 mm
-frame in which a stick covers a fifth of the width.
+be. The lens does set SIZE, and that part used to be an assumption: hands about
+half a metre out in a 60-degree view. Two recordings of a real session say
+otherwise — hands sit about 0.6 m out in a **68.5-degree view, giving a 817 mm
+frame in which a stick covers 14 per cent of the width**. The assumed values
+drew it at twice that share, so the butter was about 2.0x too big next to a real
+hand.
 
 **Close your hand into a fist to hold it.** That is the whole grab — a fist
 changes every landmark at once, so it survives the jitter a two-fingertip pinch

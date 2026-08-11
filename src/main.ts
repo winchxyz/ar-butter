@@ -110,6 +110,16 @@ function rebuild(next: CoatingMaterial): void {
   // onto the old stick would resume squeezing the new one without ever being
   // opened around it.
   handMapper.reset()
+  // And so do the GRIPS, which is worse, because the record of them is here
+  // rather than in the object. `core` is brand new and holds nothing, but
+  // `handGrips` still said the hand was holding — so `updateHandGrab` took its
+  // "already held" branch and called `moveGrip` on ids that no longer exist,
+  // forever. Measured through `__butter.grabProbe`: after a rebuild a real fist
+  // over the object produced 0 grips where the same frame produced 2 before it.
+  // Pressing `R`, or changing coating with `1`-`5`, left the butter ungrabbable
+  // until the player opened their hand and closed it again.
+  handGrips.clear()
+  handPlaneZ.clear()
 }
 
 // --- input -----------------------------------------------------------------
@@ -1198,6 +1208,40 @@ if (import.meta.env.DEV) {
       },
       get debris() {
         return debris
+      },
+      /**
+       * Run the real `updateHandGrab` on a supplied frame, and report what the
+       * solver ended up holding.
+       *
+       * The sibling of `mapHands`, and it exists because the last link of the
+       * twist could not be observed any other way. `twist.test.ts` gates the
+       * geometry and the lattice's response, but the WIRING — a fist arriving
+       * from the tracker turning into two grips rather than one — lives in
+       * `updateHandGrab`, and `main.ts` cannot be imported by vitest because it
+       * builds a WebGL scene at module load. Replaying a recording does not
+       * settle it either: tried, and the grips never formed, because a summoned
+       * object and a closed hand were never in the same place in that session.
+       */
+      grabProbe: (frame: InputFrame) => {
+        const before = core.gripCount
+        updateHandGrab(frame)
+        // The anchors the same code would place, recomputed here so the pair can
+        // be checked for actually straddling the palm rather than merely being
+        // two of something.
+        const anchors = frame.hands.map((h) => {
+          const [a, b] = twistArms(h, new Vector3())
+          return {
+            hand: h.index,
+            fist: h.fist,
+            armMm: +(a.distanceTo(b) * 500).toFixed(2),
+          }
+        })
+        return {
+          gripsBefore: before,
+          gripsAfter: core.gripCount,
+          holding: [...handGrips.entries()].filter(([, on]) => on).map(([id]) => id),
+          anchors,
+        }
       },
       /** Run the real mapper on a hand frame built by hand, for two-hand gates. */
       mapHands: (frame: InputFrame) =>

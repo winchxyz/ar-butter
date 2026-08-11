@@ -106,7 +106,22 @@ function severedAreaMm2(shell: Shell): number {
   return area
 }
 
-describe('ShellSim fatigue — working at one spot', () => {
+/*
+ * An explicit timeout, for the same reason `releaseProbe.test.ts` carries one.
+ *
+ * Every test in this block drives the solver for seconds of simulated time.
+ * Measured on an otherwise idle machine: 3.56 s for "accrues exactly nothing",
+ * 3.99 s for "does not rot", 2.65 s for "leaves a ductile coating alone" —
+ * 71 %, 80 % and 53 % of vitest's 5 s default. With the other fifteen files
+ * running on the remaining cores those go to 4.68 s and 4.38 s, and "accrues
+ * exactly nothing" was seen to fail outright at 5.02 s. It passes alone every
+ * time, which is the worst kind of red: the gate was reading machine load, not
+ * the shell.
+ *
+ * 20 s, not 6: the point is to be nowhere near the ceiling, so this never has
+ * to be measured again on a busier machine.
+ */
+describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => {
   function buildFalling(coating = HARD_WAX) {
     const shell = new Shell({
       shape: DEFAULT_STICK,
@@ -528,6 +543,14 @@ describe('ShellSim fatigue — working at one spot', () => {
       atCapacity: false,
       isLive: () => live,
       spawn: () => true,
+      // The double was missing this and only got away with it because nothing in
+      // this test had ever released more than a chip at a time. `Debris.spawn`
+      // is itself a one-member `spawnCompound` now, so a stub carrying only
+      // `spawn` stands in for an interface that no longer exists: the moment a
+      // press lifts a coherent multi-plate piece, ShellSim.release calls
+      // `spawnCompound` and the stub throws. Stiffening the grip was enough to
+      // make this press do that, but nothing about the defect needed it.
+      spawnCompound: () => true,
       reset: () => {},
       syncObstacles: () => {},
       nudge: () => live,
