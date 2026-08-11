@@ -71,6 +71,8 @@ export class ButterScene {
    * over the butter visibly touches it.
    */
   private readonly cursors: Mesh[] = []
+  /** Shared by all ten markers, and freed once. */
+  private readonly cursorGeometry: SphereGeometry
 
   aspect = 1
 
@@ -114,18 +116,26 @@ export class ButterScene {
   private baseEnv = 0.22
 
   constructor(
-    private readonly canvas: HTMLCanvasElement,
+    canvas: HTMLCanvasElement,
     shellData: Shell,
     coating: CoatingMaterial,
     shape: StickShape = DEFAULT_STICK,
   ) {
-    this.renderer = new WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
-      // For the augmented mode, where the webcam image shows through.
-      alpha: true,
-    })
+    // Before the context exists, or the baseline is short by everything the
+    // first scene uploaded. See `gpu()`.
+    installGpuCensus()
+    // Reused if this canvas already has one. See `renderers`.
+    const existing = renderers.get(canvas)
+    this.renderer =
+      existing ??
+      new WebGLRenderer({
+        canvas,
+        antialias: true,
+        powerPreference: 'high-performance',
+        // For the augmented mode, where the webcam image shows through.
+        alpha: true,
+      })
+    renderers.set(canvas, this.renderer)
     // OPAQUE by default. Asking for an alpha buffer flips three's default clear
     // alpha to 0, so the studio backdrop went see-through the moment the
     // augmented mode needed the buffer at all — the page's own background showed
@@ -312,7 +322,10 @@ export class ButterScene {
     // 6 mm this started at, and growing to 2.4x while squeezing, the markers
     // covered a third of the butter and hid the thing they exist to help you aim
     // at.
+    // One sphere for all ten, held so `dispose()` can free it exactly once.
+    // Disposing it per marker would delete the same GL buffers ten times over.
     const cursorGeo = new SphereGeometry(0.0035, 16, 12)
+    this.cursorGeometry = cursorGeo
     for (let i = 0; i < 10; i++) {
       const m = new Mesh(
         cursorGeo,
@@ -949,6 +962,36 @@ export class ButterScene {
     this.renderer.render(this.scene, this.camera)
   }
 
+  /**
+   * What this canvas's GL context is still holding, live. DEV only.
+   *
+   * `renderer.info` cannot see a rebuild leak, and that is a measurement rather
+   * than a caveat. `rebuild()` throws the whole `ButterScene` away and builds
+   * another over the SAME canvas — `getContext` hands the second renderer the
+   * first one's context — so `info.memory` is a fresh counter on a fresh
+   * renderer while everything the old one uploaded is still resident. Anything
+   * that reads `scene.renderer.info` across a rebuild is reading an instrument
+   * that was replaced along with the leak: measured across twelve rebuilds,
+   * `info.memory` sat at 8 textures and 3 geometries on every single one while
+   * the context's own live texture count climbed 12 -> 120.
+   *
+   * `createTexture`/`deleteTexture` on the context prototype is the one place
+   * the old renderer and the new one meet, so that is where this counts. It is
+   * installed from the constructor, before the context exists, so the baseline
+   * includes the first scene.
+   */
+  gpu(): GpuReading {
+    return {
+      live: { ...gpuLive },
+      info: {
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+        programs: this.renderer.info.programs?.length ?? 0,
+      },
+      shadowMaps: [this.key, this.above].filter((l) => l.shadow.map !== null).length,
+    }
+  }
+
   dispose(): void {
     this.coreBindings = null
     this.proxyBindings = null
@@ -963,6 +1006,23 @@ export class ButterScene {
     this.envTarget?.dispose()
     this.envTarget = null
     this.scene.environment = null
+    // The shadow maps, and they are most of the leak this method was missing.
+    //
+    // Each shadow-casting light lazily allocates a 2048x2048 render target with
+    // its own depth texture on the first frame it is drawn, and the lights are
+    // rebuilt with the scene. Nothing here reached them. Measured over twelve
+    // `rebuild()` calls in a mouse session, live GL textures on this canvas's
+    // context: 12 -> 120, exactly +9 a rebuild, of which these two lights are
+    // 4 textures and 2 framebuffers. `LightShadow.dispose()` frees the depth
+    // texture too — `deallocateRenderTarget` disposes `renderTarget.depthTexture`
+    // before it deletes the framebuffer.
+    this.key.shadow.dispose()
+    this.above.shadow.dispose()
+    // The fingertip markers. Ten materials over one shared sphere, and they
+    // upload nothing until a hand is actually tracked — which is why they are
+    // 0 of that +9 in a mouse session and are still a leak in a camera one.
+    for (const c of this.cursors) (c.material as MeshBasicMaterial).dispose()
+    this.cursorGeometry.dispose()
     // The tray is the only thing left holding GPU memory, and rebuild() runs on
     // every coating switch and every 'R'.
     this.scene.traverse((o) => {
@@ -972,8 +1032,107 @@ export class ButterScene {
         ;(m.material as MeshStandardMaterial).dispose()
       }
     })
-    this.renderer.dispose()
-    void this.canvas
+    // The renderer is deliberately NOT disposed, and the order above is why it
+    // can be: three only deletes a GL object from the renderer that uploaded
+    // it, and it only learns to from a `dispose` event, so everything freed
+    // here is freed while that renderer is still alive. `renderer.dispose()`
+    // used to be the last line and it gave nothing back — see `renderers`.
+  }
+}
+
+/**
+ * One renderer per canvas, and the reason is a measurement rather than tidiness.
+ *
+ * `rebuild()` throws this whole object away and builds another over the same
+ * canvas, and `getContext` hands every one of them the SAME WebGL2 context — so
+ * a second `WebGLRenderer` is not a second context, it is a second set of
+ * per-renderer GL objects sitting on the first one's context.
+ * `WebGLRenderer.dispose()` does not give those back: it clears `properties`,
+ * which is a WeakMap, and the caches, and nothing anywhere calls
+ * `deleteTexture`.
+ *
+ * Measured with the shadow maps already freed, twelve rebuilds still stranded
+ * +5 textures, +3 framebuffers and +4 programs each — 12 -> 72 textures,
+ * 6 -> 42 framebuffers — and every survivor traced to renderer-owned objects:
+ * four empty binding textures from `new WebGLState`, three utility framebuffers
+ * from `initGLContext`, the shared `emptyTexture` that `WebGLUniforms` uploads
+ * into every unused sampler slot, and the program cache. None of it is
+ * reachable from here, so the only way to give it back is to stop asking for
+ * new ones. With the renderer reused, all three series are flat.
+ *
+ * A `WeakMap` rather than a field: the app has exactly one canvas, but keying
+ * on the canvas is what makes the rule true by construction instead of by
+ * convention, and it lets the entry go when the canvas does.
+ */
+const renderers = new WeakMap<HTMLCanvasElement, WebGLRenderer>()
+
+/** Live WebGL objects on the shared context, created minus deleted. */
+export interface GpuCensus {
+  textures: number
+  buffers: number
+  programs: number
+  framebuffers: number
+  renderbuffers: number
+  vertexArrays: number
+}
+
+export interface GpuReading {
+  /** The context's own count, across every renderer that has owned it. */
+  live: GpuCensus
+  /** What the CURRENT renderer thinks it owns. Resets on every rebuild. */
+  info: { geometries: number; textures: number; programs: number }
+  /** How many of the two shadow-casting lights have allocated their map yet. */
+  shadowMaps: number
+}
+
+const gpuLive: GpuCensus = {
+  textures: 0,
+  buffers: 0,
+  programs: 0,
+  framebuffers: 0,
+  renderbuffers: 0,
+  vertexArrays: 0,
+}
+
+const GPU_KINDS: ReadonlyArray<[keyof GpuCensus, string, string]> = [
+  ['textures', 'createTexture', 'deleteTexture'],
+  ['buffers', 'createBuffer', 'deleteBuffer'],
+  ['programs', 'createProgram', 'deleteProgram'],
+  ['framebuffers', 'createFramebuffer', 'deleteFramebuffer'],
+  ['renderbuffers', 'createRenderbuffer', 'deleteRenderbuffer'],
+  ['vertexArrays', 'createVertexArray', 'deleteVertexArray'],
+]
+
+let gpuCensusInstalled = false
+
+/**
+ * Count GL objects at the context prototype, so the count outlives a renderer.
+ *
+ * Deliberately at the prototype and not on one context instance: the whole
+ * point is to be counting the same objects before and after `rebuild()` swaps
+ * the renderer underneath. `delete*` is only counted when it is handed a real
+ * object, because passing `null` is legal and a no-op.
+ */
+function installGpuCensus(): void {
+  if (gpuCensusInstalled || !import.meta.env.DEV) return
+  gpuCensusInstalled = true
+  const proto = (globalThis as unknown as {
+    WebGL2RenderingContext?: { prototype: Record<string, unknown> }
+  }).WebGL2RenderingContext?.prototype
+  if (!proto) return
+  for (const [kind, make, drop] of GPU_KINDS) {
+    const born = proto[make] as ((...a: unknown[]) => unknown) | undefined
+    const died = proto[drop] as ((...a: unknown[]) => unknown) | undefined
+    if (!born || !died) continue
+    proto[make] = function (this: unknown, ...a: unknown[]) {
+      const made = born.apply(this, a)
+      if (made) gpuLive[kind]++
+      return made
+    }
+    proto[drop] = function (this: unknown, ...a: unknown[]) {
+      if (a[0]) gpuLive[kind]--
+      return died.apply(this, a)
+    }
   }
 }
 
