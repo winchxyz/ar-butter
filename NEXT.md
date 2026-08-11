@@ -283,8 +283,12 @@ bonds and 23 plates as the gap closes, lift 31.6 mm at 0 bonds, tear two pieces.
 Alignment needs no calibration and gets none: landmarks arrive in normalised
 image coordinates, the video fills the viewport, and contacts are placed by
 raycasting the object's plane through those same coordinates. The lens sets SIZE
-only, and that IS an assumption — hands 0.5 m out in a 60-degree view, so a
-577 mm frame in which a stick covers a fifth of the width.
+only, and that was an assumption — hands 0.5 m out in a 60-degree view, so a
+577 mm frame in which a stick covers a fifth of the width. It is now a
+measurement: hands 0.6 m out in a 68.5-degree view, an **817 mm frame in which
+a stick covers 14 per cent**. See "The butter was twice the size it should be"
+below; note also that the paragraph above described 577 mm while the shipped
+constant framed 414, so neither number was ever what the app drew.
 
 What the room broke that the studio had been hiding, all now fixed and each
 found by measuring rather than by looking: `solveGround` kept a floor under an
@@ -302,14 +306,16 @@ conspicuously cleaner than everything around it.
 
 Still open, and only a camera can close them:
 
-- **Scale.** `AR_DISTANCE` and `AR_HORIZONTAL_FOV` in `render3d/scene.ts` are the
-  only knobs, and position must not be touched to fix size.
+- ~~**Scale.**~~ **Closed by a camera** — see "The butter was twice the size it
+  should be" below. `AR_DISTANCE` and `AR_HORIZONTAL_FOV` in `render3d/scene.ts`
+  were and remain the only knobs, and position was not touched to fix size.
 - **The summon threshold.** `handOpenness` fires above 2.15 held 0.55 s; on
   synthetic poses a flat palm is 2.4, relaxed 1.9, a fist 1.2, but the real
   tracker's world landmarks may sit elsewhere.
-- **Whether hands travel far enough to tear.** The augmented frame is 577 mm
-  rather than 165 mm, which makes the 1.53x stretch far more reachable than it
-  was, but nobody has done it on a camera.
+- **Whether hands travel far enough to tear.** The augmented frame is 817 mm
+  rather than 165 mm — and note that this bullet said 577 mm while the shipped
+  constant framed 414, so it was never describing the app. 817 makes the 1.53x
+  stretch far more reachable than either, but nobody has done it on a camera.
 - **Contact shadow.** There is none in the room, because there is nothing to
   receive one. Correct for an object floating in front of you; worth revisiting
   if it reads as pasted on.
@@ -325,6 +331,72 @@ Still true regardless of room:
   2-4x faster on a slow machine.
 - **Two-hand twist is computed every frame and voided.**
   `OrientationAccumulator` has four passing tests and zero production callers.
+
+## 4b. The butter was twice the size it should be — fixed, and the docs were wrong too
+
+The first thing a real camera closed. Two hour-long recordings of an actual
+session were measured frame by frame.
+
+**The measurement.** Rendered stick length over hand length came out at **1.21**
+(1.12-1.29 across three frames) where the physical truth is
+115 mm / 190 mm = **0.605**. That is **2.0x oversized**, not the 1.7x anyone had
+guessed. Hand length is the weak link there — the wrist crease is a judgement
+call at ±25 px — which is why three frames were taken rather than one.
+
+**A cross-check that never touches the hand, and it agrees.** The render covered
+**540/1918 = 28.2 %** of the viewport in video A and 27.9 % in video B. The
+shipped `AR_DISTANCE = 0.5` and `AR_HORIZONTAL_FOV = 45°` frame
+2·tan(22.5°)·0.5 = **414 mm**, in which 115 mm is **27.8 %** — predicting 533 px
+against 540 measured, **+1.3 %**. So this was never a rendering bug: the
+renderer was doing exactly what the two constants asked, and the constants were
+wrong. Inverting the same arithmetic on the hand (190 mm at 376-438 px) puts the
+real frame at **766-867 mm**.
+
+**The fix, which is two numbers.** `AR_DISTANCE` 0.5 → **0.6 m** (the owner
+works at about 60 cm out in both recordings) and `AR_HORIZONTAL_FOV` 45° →
+**68.5°** (an ordinary laptop-webcam figure, and what 816 mm at 0.6 m implies).
+That frames **817 mm**, mid-band of the measured 766-867, in which a stick is
+**14.1 %** instead of 27.8 % — a **1.97x** shrink against the 1.85-2.09x the
+hand asks for. Nothing else moved: not the object, not the mesh scale, not the
+camera except through those two constants.
+
+**The documentation described a third frame that never shipped.** `README.md`
+and §4 above both said "577 mm at 60°" while the code held 45°/414 mm. Neither
+number was the app's, and neither was the measured 766-867. Both are corrected.
+
+Gated in `render3d/scene.test.ts` against `arFrameWidthMm()` and
+`stickShareOfFrame()`, which read `applyLens`'s own arithmetic rather than a
+second copy of the formula — a gate against a copy would have passed happily
+while the renderer framed 414 mm.
+
+### What the wider frame collides with — published, NOT fixed here
+
+Widening the lens does not move anything, but it changes what a world
+millimetre is worth on screen: `handContacts.ts:457-460` raycasts normalised
+image coordinates onto the object's plane, so the same hand gesture now drags
+the object **1.973x further in world mm**. Every constant pinned in world mm is
+therefore now a different fraction of the picture. Measured by building both
+cameras and raycasting them (three.js, viewport 1918x1080):
+
+| pinned in world mm | value | % of half-frame before | after |
+|---|---|---|---|
+| room wall `boundX`, `main.ts:463` | 320 mm | 154.5 % | **78.3 %** |
+| `RECALL_DISTANCE`, `main.ts:560` | 160 mm | 77.3 % | 39.2 % |
+| tear hand span, half of 239 mm | 119.5 mm | 57.7 % | 29.3 % |
+
+**One of these is a defect now.** The room wall used to sit half again beyond
+the edge of the picture, so the object left the frame before it could reach it.
+It now sits **inside** the picture at 78 % of the way out — an invisible wall
+the player can push the butter into and watch it stop dead with a quarter of
+the screen still to go. `boundX` wants to be at least 0.41 to clear the frame,
+and probably ~0.45 for margin.
+
+The other two shift but are not broken: recall becomes available at a shorter
+screen travel (still gated on an open palm as well), and tearing gets easier,
+which is the direction §4 above already wanted.
+
+All three live in `main.ts`, which this task did not own — hence published
+rather than changed. Whoever takes `main.ts` next should take `boundX` with it.
 
 ## 5. Debris hardening — the live bug was not live
 
