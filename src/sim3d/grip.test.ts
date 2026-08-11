@@ -37,9 +37,9 @@ function seeded(seed: number): () => number {
  * the grip. The floor stays, because the object needs a defined rest pose to be
  * lifted FROM; only the ceiling is confounding.
  */
-function liftRig() {
+function liftRig(ceiling = 0.32) {
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
-  core.setBounds(DEFAULT_CORE.trayY, 0.32, 0.32)
+  core.setBounds(DEFAULT_CORE.trayY, 0.32, ceiling)
   for (let i = 0; i < Math.round(2 / PHYSICS_DT); i++) core.step(PHYSICS_DT, [])
   return core
 }
@@ -51,8 +51,8 @@ function liftRig() {
  * moves. `held` is the same body 2 s later with the target stationary, which
  * separates lag that catches up from sag that never does.
  */
-function deliveredLift(mm: number, up = true): { moving: number; held: number } {
-  const core = liftRig()
+function deliveredLift(mm: number, up = true, ceiling = 0.32): { moving: number; held: number } {
+  const core = liftRig(ceiling)
   const c = core.centroid(new Vector3())
   const axis = up ? 1 : 0
   const start = up ? c.y : c.x
@@ -272,6 +272,18 @@ describe('the hand moves the body', () => {
       )
     }
     console.log(`carry 20mm sideways -> ${side.moving.toFixed(1)}mm`)
+
+    // Same 20 mm lift under the STUDIO ceiling of 50 mm rather than the room's
+    // 320 mm, to show what this measurement is and is not a function of. It is
+    // taken in the lattice's own metres — this file imports nothing from
+    // render3d — so no lens, distance or field of view enters it, and the frame
+    // could double without moving a digit. The one thing that could reach it is
+    // reachYMax = boundYTop - offMaxY, and the stick's top face sits ~18.5 mm
+    // above the grip, so a 20 mm request needs a ceiling above ~38.5 mm and both
+    // configurations clear it. 60 mm does not, which is why the rig raises it.
+    const studio = deliveredLift(20, true, 0.05)
+    console.log(`lift 20mm under the 50mm studio ceiling -> ${studio.moving.toFixed(1)}mm`)
+    expect(studio.moving).toBeCloseTo(a.moving, 1)
     // A grip that binds 12 of 425 nodes drags the body by its middle: the held
     // material goes where the hand asks and the other 413 nodes follow through
     // the internal constraints, arriving late and short. Measured before the
@@ -308,14 +320,42 @@ describe('the hand moves the body', () => {
     expect(core.componentCount).toBeGreaterThanOrEqual(2)
     for (let i = 0; i < Math.round(1.5 / PHYSICS_DT); i++) core.step(PHYSICS_DT, [])
 
-    const { centre } = pieceAxis(core, largestComponent(core))
+    const comp = largestComponent(core)
+    const { centre } = pieceAxis(core, comp)
     expect(core.addGrip(7, centre.x, centre.y, centre.z, 0.03, 12)).toBe(true)
     const g = (core as unknown as { grips: Map<number, Record<string, number>> }).grips.get(7)!
     const windowMm = (Number(g.reachXMax) - Number(g.reachXMin)) * 1000
-    console.log(`reach window on a torn half: ${windowMm.toFixed(1)}mm`)
-    // A half is ~58 mm long inside 280 mm of playfield, so its honest window is
-    // most of that. Anything near zero means the clamp is reading other material.
-    expect(windowMm).toBeGreaterThan(150)
+
+    // Asserted as the IDENTITY it is, not as a millimetre threshold, because a
+    // millimetre threshold here would be pinned to today's playfield and the
+    // playfield is about to move. Substituting the definitions,
+    //   reachXMax - reachXMin = (boundX - offMaxX) - (-boundX - offMinX)
+    //                         = 2*boundX - (offMaxX - offMinX)
+    // and offMaxX - offMinX is just the x-extent of whatever the loop ran over.
+    // So the window is 2*boundX minus the extent of the material it measured,
+    // and the whole bug was that it measured the wrong material: over the whole
+    // lattice, with the other half ~150 mm away, the subtracted extent was both
+    // halves at once and the window collapsed to 0.4 mm. Over the piece in the
+    // hand it is the piece. This holds at any boundX and any camera.
+    const raw = core as unknown as { pos: Float32Array }
+    let lo = Infinity
+    let hi = -Infinity
+    for (let i = 0; i < core.count; i++) {
+      if (core.nodeComponent[i] !== comp) continue
+      const x = raw.pos[i * 3]!
+      if (x < lo) lo = x
+      if (x > hi) hi = x
+    }
+    const predicted = (2 * core.config.boundX - (hi - lo)) * 1000
+    console.log(
+      `reach window on a torn half: ${windowMm.toFixed(1)}mm,` +
+        ` 2*boundX - pieceExtent = ${predicted.toFixed(1)}mm`,
+    )
+    expect(windowMm).toBeCloseTo(predicted, 6)
+    // And it must be a usable window rather than a sliver, stated as a fraction
+    // of the playfield so it survives the frame widening: the piece is a stick
+    // fragment, so most of the playfield should remain.
+    expect(windowMm / (2 * core.config.boundX * 1000)).toBeGreaterThan(0.5)
   })
 
   it('costs the coating no more than an ordinary pick-up already cost', () => {
