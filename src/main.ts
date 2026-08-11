@@ -1248,6 +1248,22 @@ function frame(now: number): void {
           ? `hold it… ${'▮'.repeat(Math.round((openFor / SUMMON_DWELL_MS) * 8))}`
           : `open your palm to the camera  ${open.toFixed(2)} / ${SUMMON_OPENNESS}`
         : 'looking for a hand…'
+    } else if (augmented && openFor > 0) {
+      // The same progress bar with the butter already out, because the summon
+      // is now also the size knob and an invisible dwell is an undiscoverable
+      // gesture. It says what the size will BE rather than only that something
+      // is coming: the whole point of holding your palm nearer the lens is that
+      // the butter arrives bigger, and there is no other way to find that out.
+      const wanted = distanceForPalm(summonPalmSum / Math.max(summonPalmN, 1))
+      cameraHint.textContent = `${sizeRatioAt(wanted).toFixed(1)}x — ${Math.round(
+        stickShareOfFrame(wanted) * 100,
+      )}% of the frame  ${'▮'.repeat(Math.round((openFor / SUMMON_DWELL_MS) * 8))}`
+    } else if (augmented && recallFor === 0) {
+      // And clear it again, or the last size the player half-asked for stays on
+      // screen for the rest of the session. Not while the recall is counting —
+      // that writes its own line from inside the physics loop and this runs
+      // after it.
+      cameraHint.textContent = ''
     }
     // Markers ON the object. The preview proves the fingers are tracked; only
     // these say what that means for the butter, which is the difference between
