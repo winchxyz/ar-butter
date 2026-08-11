@@ -167,12 +167,18 @@ export interface SphereContact {
  * the grip target and each bound node is frozen at commit, and a force-limited
  * spring closes the gap.
  *
- * That force limit is the whole design. It sets how heavy the butter feels,
- * when your fingers slip, and — structurally — the ceiling on how much energy a
- * teleporting tracked landmark can inject. It is also the fix for latency you
- * cannot otherwise fix: a webcam pipeline is 50-100 ms end to end, and a rigid
- * attachment shows that lag as a visible gap between fingers and object, while a
- * force-limited spring turns exactly the same lag into a heavy, laggy mass.
+ * That force limit sets how heavy the butter feels and when your fingers slip.
+ * It is also the fix for latency you cannot otherwise fix: a webcam pipeline is
+ * 50-100 ms end to end, and a rigid attachment shows that lag as a visible gap
+ * between fingers and object, while a force-limited spring turns exactly the
+ * same lag into a heavy, laggy mass.
+ *
+ * It is NOT, however, the whole design, and this comment claimed twice over that
+ * it was. It does not bound the energy a teleporting landmark can inject —
+ * GRIP_MAX_SPEED does, and the measurement that says so is beside it. And on its
+ * own it cannot carry the object either: a spring soft enough to feel heavy sags
+ * g/w^2 under the body's weight, which cost a 20 mm lift 11 mm of its travel
+ * until `carryPieces` took the weight off it.
  */
 interface Grip {
   /** Bound node indices. */
@@ -192,7 +198,9 @@ interface Grip {
   /**
    * How far the grip target may travel before the material it holds would be
    * pushed through a playfield wall, per axis. Frozen at commit alongside the
-   * offsets.
+   * offsets, and measured over the PIECE in the hand — measuring it over the
+   * whole lattice left a torn half with a 0.4 mm window, set by where the other
+   * half happened to be.
    */
   reachXMin: number
   reachXMax: number
@@ -371,12 +379,18 @@ const TIP_RELIEF_FLOOR = 0.2
  *   50 mm    46             35           36
  *   90 mm   303, 50 off    225, 43      86, 4
  *
- * 0.6 m/s, and it costs nothing in normal play: a pick-up carries 12.2 mm and
- * lifts 9.0 mm identically at every speed in that table, because deliberate hand
- * motion inside a 280 mm playfield never approaches the limit. Only the
- * tracking-glitch case changes. The object already lags the hand heavily by
- * design — 9 mm of a requested 20 mm lift — so a rate-limited target reads as
- * the same heavy mass rather than as a new sluggishness.
+ * That sweep chose 0.6 m/s and cost nothing in normal play, because deliberate
+ * hand motion inside a 280 mm playfield never approaches the limit; only the
+ * tracking-glitch case changes. The shipped value is lower again for a reason
+ * that is about feel rather than safety — see `advanceGrips`.
+ *
+ * The last line of this comment used to read "the object already lags the hand
+ * heavily by design — 9 mm of a requested 20 mm lift — so a rate-limited target
+ * reads as the same heavy mass". That was true and is no longer: the 9 mm was
+ * not design, it was the grip spring's static sag, and `carryPieces` removes it.
+ * A 20 mm lift now delivers 19.0 mm. The slowness the genre wants lives in this
+ * ceiling, which is a bound on how fast the TARGET travels, and no longer in a
+ * permanent droop between the hand and the butter.
  */
 const GRIP_MAX_SPEED = 0.18
 
