@@ -35,9 +35,19 @@ const MAX_DEPTH = 0.006
 /** How far outside the object the chord rays start, metres. */
 const CAST_BACKOFF = 0.5
 /**
- * Slack on the straddle test, metres. Tracking noise on a fingertip is a few
- * millimetres; without slack the caliper would drop out of engagement whenever
- * a finger jittered a hair inside the silhouette.
+ * Slack on the straddle test, metres.
+ *
+ * THE UNITS ARE THE OPEN QUESTION, not the value. The justification for 4 mm is
+ * "tracking noise on a fingertip is a few millimetres" — but that noise lives in
+ * the IMAGE, in pixels, and this is a world length. The two are related by the
+ * lens: a fingertip's world position is its image position raycast onto the
+ * object's plane, so one pixel was worth 0.32 mm at the 414 mm frame and is
+ * worth 0.64 mm at the 817 mm one. The same 4 mm went from 12.3 px of slack to
+ * 6.3 px. The constant became twice as strict at the moment the lens was
+ * corrected, and nothing said so.
+ *
+ * Settable per mapper so a sweep can ask which SHAPE is right — a length, a
+ * fraction of the frame, or an angle — rather than which number.
  */
 const STRADDLE_TOL = 0.004
 /** cos(30 deg): how far a caliper may turn and still be the same caliper. */
@@ -115,6 +125,8 @@ export class HandContactMapper {
   private nowMs = 0
   /** Overridable so a sweep can measure the grace window against 0. */
   graceMs = CALIPER_GRACE_MS
+  /** Straddle slack, metres. See `STRADDLE_TOL` — the units are the question. */
+  straddleTolM: number = STRADDLE_TOL
   /** How many times a latch had to be earned again after being lost. */
   reEarned = 0
 
@@ -409,7 +421,7 @@ export class HandContactMapper {
     }
     mark('over')
 
-    if (ta <= span.lo + STRADDLE_TOL && tb >= span.hi - STRADDLE_TOL) {
+    if (ta <= span.lo + this.straddleTolM && tb >= span.hi - this.straddleTolM) {
       const held = this.engaged.get(latchKey)
       if (held) {
         held.axis.copy(_axis)
