@@ -25,10 +25,21 @@ import {
 } from 'three'
 import type { InputFrame } from '../core/types'
 import type { SphereContact } from '../sim3d/core'
+import {
+  buildCapsules,
+  capsuleContact,
+  FINGER_BONES,
+  PALM_BONES,
+  type Capsule,
+} from './handSkeleton'
 import { handOpenness, OPENNESS } from './handPose'
-import { LM } from './landmarks'
+import { LANDMARK_COUNT, LM } from './landmarks'
 
-/** Fingertip collider radius, metres. */
+/**
+ * Fingertip collider radius, metres. Kept only as the fallback for a hand whose
+ * palm cannot be measured — every real hand sizes its own bones from its own
+ * palm length instead. See `BONE_RADIUS`.
+ */
 const FINGER_RADIUS = 0.011
 /** Indentation at full press. */
 const MAX_DEPTH = 0.006
@@ -73,8 +84,23 @@ const AXIS_HOLD_COS = 0.87
 const CALIPER_GRACE_MS = 0
 /** How open both hands must be to count as palms rather than fingers. */
 const ROLL_OPENNESS = OPENNESS.ROLL
-/** A palm is a wide contact, not a point. Metres. */
+/**
+ * A palm is a wide contact, not a point. Metres.
+ *
+ * Only the fallback now, for a hand whose palm cannot be measured — see
+ * `PALM_FACE_RADIUS`, which is the same idea expressed as a fraction of the
+ * hand so it follows the lens instead of contradicting it.
+ */
 const PALM_RADIUS = 0.028
+/**
+ * Half a palm's WIDTH, as a fraction of its length. An adult palm is about
+ * 85 mm across and 95-100 mm from wrist to middle knuckle.
+ *
+ * Distinct from `BONE_RADIUS.palm`, which is half its THICKNESS: a spar laid
+ * through the palm is as thick as the palm, a palm laid flat on something is as
+ * wide as it.
+ */
+const PALM_FACE_RADIUS = 0.4
 /**
  * Opposed fingertip pairs, by index into `fingertips` (thumb, index, middle,
  * ring, pinky). Thumb against index is the pinch everyone reaches for first;
@@ -151,6 +177,7 @@ export class HandContactMapper {
 
     this.cursors.length = 0
     this.caliper.clear()
+    this.skeletons.clear()
 
     for (const hand of frame.hands) {
       this.caliper.set(hand.index, 'off')
@@ -187,6 +214,67 @@ export class HandContactMapper {
   }
 
   private readonly everLatched = new Set<number>()
+
+  /**
+   * This frame's hands, flattened onto the object's plane, by hand index.
+   *
+   * Built once per hand per frame because three separate consumers want it —
+   * both caliper pairs and the roll — and each landmark costs a ray/plane
+   * intersection. Cleared at the top of `map`, so nothing can read a stale
+   * pose from the frame before.
+   */
+  private readonly skeletons = new Map<number, HandSkeleton | null>()
+
+  /**
+   * All twenty-one landmarks on the object's plane, plus the hand's own scale.
+   *
+   * `palmLength` is the projected wrist-to-middle-knuckle distance and it is
+   * what every bone radius is a fraction of — so a hand held further from the
+   * lens, which lands smaller on the plane, gets thinner bones rather than the
+   * same fixed 11 mm it used to get at every distance.
+   *
+   * Returns null when the hand cannot be projected at all: at the very edge of
+   * frame the ray runs parallel to the plane and misses. A bone with a missing
+   * end is dropped rather than guessed at.
+   */
+  private skeleton(
+    hand: InputFrame['hands'][number],
+    camera: Camera,
+    target: Object3D,
+    aspect: number,
+  ): HandSkeleton | null {
+    const cached = this.skeletons.get(hand.index)
+    if (cached !== undefined) return cached
+
+    let built: HandSkeleton | null = null
+    if (hand.points.length >= LANDMARK_COUNT * 2) {
+      const points: Array<Vector3 | null> = []
+      for (let i = 0; i < LANDMARK_COUNT; i++) {
+        const p = this.onPlane(hand.points[i * 2]!, hand.points[i * 2 + 1]!, camera, target, aspect, _scan)
+        points.push(p ? p.clone() : null)
+      }
+      const wrist = points[LM.WRIST]
+      const knuckle = points[LM.MIDDLE_MCP]
+      const palmLength = wrist && knuckle ? wrist.distanceTo(knuckle) : 0
+      // NO PALM, NO HAND. An all-zeros `points` array — which is what every
+      // gesture test written before this change carries, and what a half-lost
+      // detection can produce — puts all twenty-one landmarks on the same ray
+      // and therefore on the same point of the object's plane. Sized off a
+      // default radius that built twenty zero-length capsules stacked at the
+      // centre of the butter and pushed it apart from the inside. There is no
+      // safe guess here, so the caller falls back to the fingertip sphere.
+      built = palmLength > 0.002 ? { points, palmLength } : null
+    }
+    this.skeletons.set(hand.index, built)
+    return built
+  }
+
+  /** The capsules of one finger, in world space. Empty if it is not tracked. */
+  private fingerCapsules(skeleton: HandSkeleton, finger: number): Capsule[] {
+    const bones = FINGER_BONES[finger]
+    if (!bones) return []
+    return buildCapsules(bones, (i) => skeleton.points[i] ?? null, skeleton.palmLength)
+  }
 
   /** Forget every latched caliper. Call when the object is replaced. */
   reset(): void {
@@ -461,23 +549,51 @@ export class HandContactMapper {
     ca.squeeze = depth
     cb.squeeze = depth
 
-    // One sphere per finger, each pushed in along the axis by half the closure.
-    for (const [p, sign] of [
-      [pa, 1],
-      [pb, -1],
+    // THE FINGERS, not their tips.
+    //
+    // This used to push one sphere per fingertip, and that is the whole of what
+    // the owner meant by "только кончики пальца трекаются": a caliper closing on
+    // the butter touched it at two points the size of a pea, at the exact
+    // moment a real hand would be laying two whole fingers along it. Each jaw
+    // is now the finger's three phalanges, displaced RIGIDLY by the same amount
+    // the sphere used to be, so the closure the gesture measured is unchanged
+    // and only the shape that delivers it has moved.
+    //
+    // The displacement is computed from the TIP capsule's radius, which is what
+    // makes the skin of the fingertip land exactly where the single sphere's
+    // did: at `depth` past the tracked landmark.
+    const skeleton = this.skeleton(hand, camera, target, aspect)
+    for (const [index, sign] of [
+      [ia, 1],
+      [ib, -1],
     ] as const) {
-      _hit.copy(p).addScaledVector(_axis, sign * (FINGER_RADIUS - depth))
-      const local = _hit.applyMatrix4(this.inverse)
-      out.push({
-        x: local.x,
-        y: local.y,
-        z: local.z,
-        radius: FINGER_RADIUS,
-        strength: hand.confidence,
+      const capsules = skeleton ? this.fingerCapsules(skeleton, index) : []
+      if (capsules.length === 0) {
+        // No bones for this finger — a half-tracked hand, or a test feeding
+        // fingertips with no landmarks behind them. Fall back to the sphere
+        // this replaced, so nothing that used to work stops working.
+        const p = sign > 0 ? pa : pb
+        _hit.copy(p).addScaledVector(_axis, sign * (FINGER_RADIUS - depth))
+        const local = _hit.applyMatrix4(this.inverse)
+        out.push({
+          x: local.x,
+          y: local.y,
+          z: local.z,
+          radius: FINGER_RADIUS,
+          strength: hand.confidence,
+          balanced: true,
+        })
+        continue
+      }
+      const tipRadius = capsules[capsules.length - 1]!.radius
+      const shift = sign * (tipRadius - depth)
+      for (const capsule of capsules) {
         // The two halves of a caliper push toward each other; between them they
         // must not move the butter anywhere.
-        balanced: true,
-      })
+        out.push(
+          capsuleContact(capsule, _axis, shift, this.inverse, hand.confidence, true, _scratch),
+        )
+      }
     }
   }
 
@@ -533,21 +649,51 @@ export class HandContactMapper {
     const depth = Math.min(MAX_DEPTH * 2, compression * 0.5)
     const strength = Math.min(h1.confidence, h2.confidence)
     const mid = _mid.copy(p1).add(p2).multiplyScalar(0.5)
+    // The palm seen FACE ON, for the view-axis pair below.
+    //
+    // Not the same quantity as a palm capsule's radius, and the difference
+    // matters: a spar across the palm is as thick as the palm (0.17 of its
+    // length), while a palm pressed flat against something is as wide as the
+    // palm (about 0.85 of its length, so 0.4 as a radius). Scaled off the hand
+    // rather than fixed, because a fixed 28 mm beside a plate that scales meant
+    // that at the narrow lens — where a hand projects half size — two constant
+    // balls swamped a 5.5 mm plate and the invention outvoted the palms. At the
+    // lens that ships this lands on 28.8 mm against the 28 mm it replaces, so
+    // the roll's feel does not move.
+    let palmR = 0
+    for (const h of [h1, h2]) {
+      const s = this.skeleton(h, camera, target, aspect)
+      if (s) palmR = Math.max(palmR, PALM_FACE_RADIUS * s.palmLength)
+    }
+    if (palmR <= 0) palmR = PALM_RADIUS
 
-    for (const [p, sign] of [
-      [p1, 1],
-      [p2, -1],
+    // THE PALM AS A PLATE, not as one 28 mm ball.
+    //
+    // "Ладонь становится поверхностью." A single sphere on the palm centre
+    // pressed a stick into one round dimple 50 mm across whatever the hand was
+    // doing; four capsules spanning wrist to knuckles press along the whole
+    // length of the palm that is actually touching. Measured on a real open
+    // palm laid across the stick — the before and after are in `handContacts.
+    // test.ts`, and the point of the number is the SHAPE of the footprint, not
+    // its area.
+    for (const [hand, p, sign] of [
+      [h1, p1, 1],
+      [h2, p2, -1],
     ] as const) {
-      _hit.copy(p).addScaledVector(_axis, sign * (PALM_RADIUS - depth))
-      const local = _hit.applyMatrix4(this.inverse)
-      out.push({
-        x: local.x,
-        y: local.y,
-        z: local.z,
-        radius: PALM_RADIUS,
-        strength,
-        balanced: true,
-      })
+      const skeleton = this.skeleton(hand, camera, target, aspect)
+      const capsules = skeleton
+        ? buildCapsules(PALM_BONES, (i) => skeleton.points[i] ?? null, skeleton.palmLength)
+        : []
+      if (capsules.length === 0) {
+        _hit.copy(p).addScaledVector(_axis, sign * (PALM_RADIUS - depth))
+        const local = _hit.applyMatrix4(this.inverse)
+        out.push({ x: local.x, y: local.y, z: local.z, radius: PALM_RADIUS, strength, balanced: true })
+      } else {
+        const shift = sign * (capsules[0]!.radius - depth)
+        for (const capsule of capsules) {
+          out.push(capsuleContact(capsule, _axis, shift, this.inverse, strength, true, _scratch))
+        }
+      }
       this.cursors.push({ point: p.clone(), state: 'squeeze', squeeze: depth })
     }
 
@@ -573,15 +719,13 @@ export class HandContactMapper {
     if (wanted <= 0) return
     const dz = Math.min(MAX_DEPTH * 2, wanted * 0.5)
     for (const sign of [1, -1] as const) {
-      _hit
-        .copy(mid)
-        .addScaledVector(_n, sign * ((through / 2) + PALM_RADIUS - dz))
+      _hit.copy(mid).addScaledVector(_n, sign * ((through / 2) + palmR - dz))
       const local = _hit.applyMatrix4(this.inverse)
       out.push({
         x: local.x,
         y: local.y,
         z: local.z,
-        radius: PALM_RADIUS,
+        radius: palmR,
         strength,
         balanced: true,
       })
@@ -709,8 +853,17 @@ export class HandContactMapper {
   }
 }
 
+/** All twenty-one landmarks on the object's plane, plus the hand's own scale. */
+interface HandSkeleton {
+  points: Array<Vector3 | null>
+  /** Projected wrist-to-middle-knuckle distance, metres. Sizes every bone. */
+  palmLength: number
+}
+
 const _pa = new Vector3()
 const _pb = new Vector3()
+const _scan = new Vector3()
+const _scratch: [Vector3, Vector3] = [new Vector3(), new Vector3()]
 const _axis = new Vector3()
 const _hit = new Vector3()
 const _centre = new Vector3()

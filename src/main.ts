@@ -558,6 +558,10 @@ function setAugmented(on: boolean): void {
   augmented = on
   scene.setAugmented(on)
   cameraPanel.classList.toggle('ar', on)
+  // The room draws the SOLID hand — the twenty capsules the physics collides
+  // with — where it used to draw nothing at all. The corner panel keeps the
+  // wireframe: at 240 px a filled hand is a blob.
+  overlay.room = on
   // No floor and much wider walls: the room is the player's, and the visible
   // frame is 577 mm across rather than the studio's 165 mm.
   if (!on) {

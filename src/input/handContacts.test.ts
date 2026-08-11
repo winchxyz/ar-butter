@@ -2,6 +2,7 @@ import { BoxGeometry, Mesh, MeshBasicMaterial, PerspectiveCamera } from 'three'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Fingertip, HandState, InputFrame } from '../core/types'
 import { HandContactMapper } from './handContacts'
+import { LM } from './landmarks'
 
 /**
  * The object stands in for the butter: a box 115 x 37 x 30 mm at the origin,
@@ -260,10 +261,19 @@ describe('HandContactMapper — rolling it between two palms', () => {
       world[tip * 3] = spread * reach
       world[tip * 3 + 1] = reach
     }
-    points[0] = cx
-    points[1] = cy - 0.05
-    points[9 * 2] = cx
-    points[9 * 2 + 1] = cy + 0.05
+    // The palm plate needs KNUCKLES, not just a wrist and a middle MCP. Before
+    // the palm became a surface this helper set two landmarks and left the
+    // other nineteen at the stage origin, which was harmless while the palm was
+    // one sphere on a point midway between them — and would have built a plate
+    // with two of its four spars running to (0, 0).
+    points[LM.WRIST * 2] = cx
+    points[LM.WRIST * 2 + 1] = cy - 0.05
+    points[LM.MIDDLE_MCP * 2] = cx
+    points[LM.MIDDLE_MCP * 2 + 1] = cy + 0.05
+    points[LM.INDEX_MCP * 2] = cx - 0.04
+    points[LM.INDEX_MCP * 2 + 1] = cy + 0.04
+    points[LM.PINKY_MCP * 2] = cx + 0.04
+    points[LM.PINKY_MCP * 2 + 1] = cy + 0.04
     const fingertips = [0, 1, 2, 3, 4].map((i) => tip(cx, cy, i))
     return {
       index,
@@ -298,12 +308,24 @@ describe('HandContactMapper — rolling it between two palms', () => {
     const { target, camera } = makeScene()
     const mapper = new HandContactMapper()
     const r = mapper.map(frameOf([palm(0, 0, 0.25), palm(1, 0, -0.25)]), camera, target, ASPECT, tick())
-    expect(r.contacts.length).toBe(4)
+    // Five palm capsules per hand plus the two view-axis spheres. It was 4 when
+    // each palm was a single ball; the count went up because the palm gained a
+    // shape, not because it gained authority — every one of these is still
+    // balanced and the closure driving them is the same number.
+    expect(r.contacts.length).toBe(12)
     // Every one of them balanced: two palms closing must not throw the object.
     expect(r.contacts.every((c) => c.balanced)).toBe(true)
     // And two distinct axes are represented, or it is not cupping anything.
-    const axes = new Set(r.contacts.map((c) => (Math.abs(c.z) > 0.02 ? 'depth' : 'plane')))
-    expect(axes.size).toBe(2)
+    //
+    // Asked exactly rather than against a threshold. The palms are projected
+    // onto the object's plane and then displaced along an axis that lies IN
+    // that plane, so every palm capsule has z identically zero; the view-axis
+    // pair is the only thing that can have any z at all. The old form of this
+    // compared |z| against 0.02, which was really a restatement of the 28 mm
+    // the cupping sphere used to be — it started failing the moment that became
+    // a fraction of the hand, while the property it names stayed true.
+    expect(r.contacts.some((c) => Math.abs(c.z) > 1e-9)).toBe(true)
+    expect(r.contacts.some((c) => Math.abs(c.z) <= 1e-9)).toBe(true)
   })
 
   it('needs both hands open, and both of them', () => {

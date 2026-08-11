@@ -53,10 +53,19 @@
 
       /*
        * Augmented: the preview stops being a preview and becomes the room. Full
-       * bleed, behind the canvas, and the skeleton overlay comes off — you are
-       * looking at your own hands, and a wireframe drawn over them is noise
-       * rather than reassurance. The corner panel earns its keep only while the
-       * butter lives in a studio somewhere else.
+       * bleed, and behind the object's canvas.
+       *
+       * The overlay used to be `display: none` here, on the argument that you
+       * are looking at your own hands and a wireframe over them is noise rather
+       * than reassurance. Measured, that cost the player the only aiming aid in
+       * the mode that ships: `docs/CAMERA-01.md` Q1 scanned both recordings
+       * frame by frame and the panel appears on none of them, while the owner's
+       * report was "до сих пор целиться нормально невозможно".
+       *
+       * The argument was wrong about what is being drawn. What you need to see
+       * is not your hand — it is the HAND THE SIMULATION HAS, which is thicker
+       * than a wireframe, flat in depth, and often somewhere your real hand is
+       * not. `HandOverlay.room` draws that instead.
        */
       #camera-panel.ar {
         inset: 0;
@@ -71,7 +80,6 @@
         background: #000;
         z-index: 1;
       }
-      #camera-panel.ar #camera-overlay { display: none; }
       #camera-panel.ar #camera-hint {
         background: none;
         bottom: 1.2rem;
