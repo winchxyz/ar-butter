@@ -242,7 +242,23 @@ export const HARD_WAX: CoatingMaterial = {
   // plates at the 81 mm² median, which is RESEARCH-04's "5-12 large first-break
   // plates". At 90 the measured release was 0-2 plates — still chips.
   flakeAreaMm2: 400,
-  adhesion: 0.35,
+  // 0.45, not the 0.35 that shipped. `ShellSim` reads this as the fraction of
+  // plates that cling, and at 0.35 two thirds of the coat is stuck to nothing:
+  // any plate the ring router cuts free simply drops. Measured on the play rig
+  // (`playProbe.ts`, the live 90-plate layout, a 12 mm caliper, four layout
+  // seeds), plates still on the object after sixty seconds of squeezing:
+  //
+  //   0.35   39.0   (44, 38, 43, 31 by seed — one layout under the 36 gate)
+  //   0.45   45.8   (51, 42, 52, 38 — every layout clear)
+  //   0.55   53.5   but largestRelease collapses to 5,9,4,1
+  //
+  // 0.55 is where it stops being free: `releaseProbe` at 8 mm/2 s holds
+  // 5,9,20,6 at both 0.35 and 0.45 and falls apart above, because the majority
+  // rule releases a k-plate piece with P(Binom(k, adhesion) < k/2), which is
+  // flat in k below 0.5 and collapses with k above it. 0.45 is the last value
+  // on the safe side of that, and it is still a coat that is mostly not stuck —
+  // nowhere near the 100 % the README's `S` key hints at.
+  adhesion: 0.45,
   ductility: 0.05,
   thicknessMm: 1.2,
   appearance: {

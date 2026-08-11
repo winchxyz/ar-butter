@@ -56,6 +56,104 @@ under load (0.451 ms before fatigue, so +9 %); 0.167 ms to skin 5,883 core verts
 
 ---
 
+## 0. The ten-second coat — measured, split and fixed
+
+HANDOFF's item 2 was "the coating is a ten-second resource and then the toy is
+inert", with a prime suspect (`disturb` fires on any contact above 0.05 m/s) and
+a headline of "the test rig sheds 3 plates where the live app sheds 84".
+
+**The headline compared two different quantities.** 84 is a TOTAL fallen count
+off the HUD; 3 was `releaseProbe`'s LARGEST SINGLE-STEP RELEASE. On the same
+quantity the old rig sheds 14–30 of 150 in a 2 s squeeze. The gap is real but it
+is between two DRIVE LOOPS, not between two shells: `releaseProbe` steps
+`core.step` then `sim.step`, and `main.ts:814` runs `disturbDebris` between them.
+
+### The rig that reproduces it — `src/sim3d/playProbe.ts`
+
+Five things had to be right before the live number came out, and each was worth
+a plate count on its own:
+
+| | value | source |
+|---|---|---|
+| plates | **90**, not 150 | `main.ts:50`, and the HUD in both recordings |
+| caliper depth | **12 mm** | `handContacts.ts:283`, `min(MAX_DEPTH*2, …)` |
+| contacts | **4** — two opposed pairs | `CALIPER_PAIRS`, thumb+index AND thumb+middle |
+| shake | **6 mm at 10 Hz** | CAMERA-01 Q4 (25–32 px) and Q2 (10 Hz) |
+| the hand moves | wanders 40 mm, squeezes every 3 s | CAMERA-01 Q7 |
+
+The rig also has to **follow the object**: the core is plastic and keeps its
+dent, so a rig reaching for `DEFAULT_STICK`'s analytic half-extent stops touching
+the thing it is squeezing. Missing that read 12.5 plates left where the correct
+rig reads 39.8.
+
+**Reproduced: 78.5 of 90 gone in ten seconds (76, 82, 75, 81 by layout) against
+the recordings' 84, and 88.0 in sixty against their 84 with the counters frozen.**
+
+### The split, at that reproduction point
+
+Two independent switches, `pickRule` and `ClingHold`, both on `ShellSim`:
+
+```
+neither switch          19.5 plates gone in 10 s
++ (b) the cling rule    +8.0    -> 27.5
++ (a) the pick path    +59.0    -> 78.5
+both                            -> 78.5
+interaction            -8.0     (a) absorbs (b) exactly
+```
+
+**(a) is the whole of it, and (b) contributes nothing while (a) is running** —
+`disturb` clears `cling` before detaching, so the release rule never gets asked.
+The curator's second suspect is real arithmetic and costs 8 plates in 10 s, but
+it is invisible behind the first.
+
+**The mechanism inside (a) is aliasing, not speed.** `main.ts:770` divides the
+change in contact position by one 120 Hz step while landmarks arrive at 10 Hz, so
+a fingertip that is merely shaking hands the pick path 0.72 m/s once every twelve
+steps — and `disturb` then took EVERY cracked plate within `radius * 1.6` =
+17.6 mm. With the shake switched off and everything else identical the pick path
+fires on **zero** contact-steps of an ordinary squeeze: the caliper closes 12 mm
+in 0.4 s, which is 0.030 m/s. Every pick in the live app was a sampling artefact.
+
+### What changed, and what it cost
+
+All in `shellSim.ts` and `presets.ts`; `main.ts` was not touched.
+
+- **`disturb` judges the AVERAGED velocity**, over `PICK_VELOCITY_TAU` = 0.35 s,
+  not the value of one call. A shake is zero-mean and reads ~0.023 m/s; a stroke
+  reads 0.150. Two earlier attempts are recorded in the file because both are
+  obvious and both died on measurement — raising `PICK_SPEED` cannot work at all
+  against a 0.72 m/s spike, and requiring net displacement from a low-passed
+  anchor has no stable value (20 mm still picked 29 plates a minute, 24 mm killed
+  the gesture).
+- **`PICK_SPEED` 0.05 → 0.09**, because on the corrected quantity a squeeze plus
+  a shake is ~0.053 and clears the old line. Closing two fingers on something IS
+  motion; the separation available is 0.053 against 0.150.
+- **One flake per pick**, the nearest, paced by `PICK_SPACING` = 12 mm — one
+  plate. A severed piece still leaves whole, which is what `release` is for.
+- **Every released piece must have visibly parted**, single plates included. The
+  exemption was where most of a session's coat went, and it costs the sheet
+  nothing: `largestRelease` at 8 mm reads the same either way.
+- **`GAP_TO_FALL` 1.5 → 2.0 mm** and **`HARD_WAX.adhesion` 0.35 → 0.45**, both
+  swept with their numbers in the file. 3.5 mm and 0.55 both measure better on
+  lifetime and were rejected for taking `largestRelease` below the gate.
+
+**Lifetime, four layouts, sixty seconds of play: 2.0 plates left → 39.8.**
+Ten seconds: 11.5 → 62.5. The 8 mm release gate is unmoved at 5, 9, 4, 6.
+
+### Published, NOT fixed — it belongs to the contact path
+
+**The shake is a 10 Hz hammer, not only a harvester.** A 6 mm landmark step is
+6 mm of contact DEPTH as much as 6 mm across the coat, because
+`handContacts.ts:283` makes depth a function of finger separation. So a hand the
+player believes is holding still is poking the object several millimetres deep
+ten times a second, and the release rule answers whatever the pick path does.
+Measured, worst layout, thirty seconds of light hold: the pick path now takes
+**0**, and the shake still costs **2** plates through that other route. A gate in
+`playProbe.test.ts` holds it at ≤ 6 so it cannot get worse. Fixing it means
+smoothing depth in `handContacts`/`main.ts`, which this chat did not own.
+
+---
+
 ## 1. Big pieces — diagnosed properly, designed, not yet built
 
 A sixteen-agent design pass settled this. The plan is in `docs/RING-PLAN.md`,
