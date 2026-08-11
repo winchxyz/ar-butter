@@ -38,7 +38,11 @@ const TWIST_ARM = 0.013
  * marker points. Unweighted, because every node in this lattice carries
  * comparable mass and the alternative is reaching into a private array.
  */
-function rotationDeg(before: Float32Array, after: Float32Array, count: number): number {
+function rotationOf(
+  before: Float32Array,
+  after: Float32Array,
+  count: number,
+): { deg: number; axis: [number, number, number] } {
   const centroid = (p: Float32Array): [number, number, number] => {
     let x = 0
     let y = 0
@@ -72,9 +76,17 @@ function rotationDeg(before: Float32Array, after: Float32Array, count: number): 
     apq[8]! += pz * qz
   }
   const r = polarRotation(apq, new Float64Array(9))
-  if (!r) return 0
+  if (!r) return { deg: 0, axis: [0, 0, 0] }
+  // Column-major, so element (row i, col j) is r[j * 3 + i].
   const trace = r[0]! + r[4]! + r[8]!
-  return (Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2))) * 180) / Math.PI
+  const deg = (Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2))) * 180) / Math.PI
+  // The axis is the antisymmetric part. Degenerate at 0 and 180 degrees, which
+  // is why the caller checks the angle is a real one before reading it.
+  const ax = r[5]! - r[7]!
+  const ay = r[6]! - r[2]!
+  const az = r[1]! - r[3]!
+  const len = Math.hypot(ax, ay, az) || 1
+  return { deg, axis: [ax / len, ay / len, az / len] }
 }
 
 /**
@@ -84,7 +96,7 @@ function rotationDeg(before: Float32Array, after: Float32Array, count: number): 
  * @param arms 2 = the shipped fix, one grip either side of each palm.
  *             1 = what shipped before, a single grip at the palm centre.
  */
-function twistBy(turnDeg: number, arms: 1 | 2): number {
+function twistBy(turnDeg: number, arms: 1 | 2): { deg: number; axis: [number, number, number] } {
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
   for (let i = 0; i < 120; i++) core.step(PHYSICS_DT, [])
 
@@ -138,28 +150,45 @@ function twistBy(turnDeg: number, arms: 1 | 2): number {
   }
 
   const after = Float32Array.from(core.pos.subarray(0, core.count * 3))
-  return rotationDeg(before, after, core.count)
+  return rotationOf(before, after, core.count)
 }
 
 describe('twist — two fists turning the object', () => {
   it('turns the body when both fists roll 90 degrees', () => {
     // The gate the task was set: the object has to come round with the hands.
-    const deg = twistBy(90, 2)
+    expect(twistBy(90, 2).deg).toBeGreaterThan(30)
+  })
+
+  it('ROLLS about the stick, rather than tumbling', () => {
+    // An angle on its own is not the gesture. Two hands hauling the object
+    // end-over-end would satisfy "> 30 degrees" and be a completely different
+    // thing to hold, so the axis is gated too: the stick's long axis is x, and
+    // the best-fit rotation has to be within 20 degrees of it.
+    //
+    // Worth pinning because it is exactly what a picture cannot settle. Rendered
+    // in the studio, a 90 degree twist LOOKS like a tumble — the body is
+    // resting on a tray, so it rolls, binds on the tray and yaws, and the
+    // capture shows a stick lying diagonally. That is the tray, not the
+    // gesture; here the core floats.
+    const { deg, axis } = twistBy(90, 2)
     expect(deg).toBeGreaterThan(30)
+    expect(Math.abs(axis[0]), `axis ${axis.map((v) => v.toFixed(2)).join(', ')}`).toBeGreaterThan(
+      Math.cos((20 * Math.PI) / 180),
+    )
   })
 
   it('barely moves it with one grip per fist, which is what shipped', () => {
     // The refutation of the old docblock, kept as a test so the claim cannot
     // come back without a number attached. A point grip carries no orientation,
     // so the identical hand motion does essentially nothing.
-    const oneArm = twistBy(90, 1)
-    const twoArm = twistBy(90, 2)
+    const oneArm = twistBy(90, 1).deg
+    const twoArm = twistBy(90, 2).deg
     expect(oneArm).toBeLessThan(5)
     expect(twoArm).toBeGreaterThan(oneArm * 5)
   })
 
   it('turns further for a bigger turn', () => {
     // A twist that saturates is a switch, not a gesture.
-    expect(twistBy(90, 2)).toBeGreaterThan(twistBy(30, 2) + 5)
+    expect(twistBy(90, 2).deg).toBeGreaterThan(twistBy(30, 2).deg + 5)
   })
 })

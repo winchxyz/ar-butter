@@ -1359,6 +1359,55 @@ if (import.meta.env.DEV) {
         core.releaseGrip(102)
       },
       /**
+       * Two fists, turned — from the console, so it can be LOOKED at.
+       *
+       * `twist.test.ts` gates the angle, but an angle is not an appearance: a
+       * body that rotates while its shell shears off, or that corkscrews rather
+       * than rolls, would pass the number and fail the eye. Leaves the object
+       * turned so `__butter.angles('twist')` can go round it.
+       */
+      twistTest: (turnDeg = 90, seconds = 1.2) => {
+        const c = core.centroid(new Vector3())
+        const reach = (DEFAULT_STICK.length / 2) * 0.75
+        const before = { cracks: sim.openBondCount, fallen: sim.fallenCount }
+        const place = (angle: number, first: boolean): void => {
+          // The palm normal of a fist rolled about the stick's long axis.
+          const off: [number, number, number] = [0, Math.cos(angle), Math.sin(angle)]
+          for (let h = 0; h < 2; h++) {
+            const ex = c.x + (h ? reach : -reach)
+            for (let k = 0; k < 2; k++) {
+              const s = k ? -1 : 1
+              const p = [
+                ex + off[0] * s * TWIST_ARM,
+                c.y + off[1] * s * TWIST_ARM,
+                c.z + off[2] * s * TWIST_ARM,
+              ] as const
+              const id = 300 + h * 2 + k
+              if (first) core.addGrip(id, p[0], p[1], p[2], TWIST_BIND_RADIUS, 20)
+              else core.moveGrip(id, p[0], p[1], p[2])
+            }
+          }
+        }
+        place(0, true)
+        const steps = Math.round(seconds / PHYSICS_DT)
+        for (let s = 1; s <= steps; s++) {
+          place((((turnDeg * s) / steps) * Math.PI) / 180, false)
+          core.beginFrame()
+          core.step(PHYSICS_DT, [])
+          sim.step(PHYSICS_DT)
+        }
+        return {
+          turnedDeg: turnDeg,
+          crackedBy: sim.openBondCount - before.cracks,
+          fellBy: sim.fallenCount - before.fallen,
+          squashMm: +(core.deformationRms * 1000).toFixed(3),
+        }
+      },
+      /** Drop the twist grips, so the turned object is free to be looked at. */
+      releaseTwist: () => {
+        for (let id = 300; id < 304; id++) core.releaseGrip(id)
+      },
+      /**
        * Drive the REAL input path with a synthetic hand, from the console.
        *
        * The only honest way to check what a hand does to the butter without a

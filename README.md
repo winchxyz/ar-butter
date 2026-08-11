@@ -57,6 +57,21 @@ does not, and it is what a hand does when it takes hold of something. A fist in
 each hand gives you both ends: pull them apart to tear it, turn them to twist
 it. A pinch still works if you prefer one.
 
+The fist is a PAIR of grips, one either side of the palm, and that is what makes
+the twist real rather than promised. A grip in the solver is a point, so a single
+one per hand carries no orientation at all: roll your wrists about the stick's
+own axis and a palm centre barely moves, which measured as exactly 0.00 degrees
+of object rotation for 90 degrees of hand. Two anchors turn the same motion into
+a couple, and the shape matcher carries the body round — 72 degrees for the same
+90, crazing the coating without shedding it.
+
+Where the thresholds come from: `handOpenness` is a ratio within one hand, so it
+does not care how far away you are, and on 3318 frames of real tracking it is
+bimodal — a closed hand at 1.10, an open palm at 1.67, and a clean valley
+between them at 1.33. The grab closes at 1.33 and does not let go until 1.45,
+with a 100 ms debounce, because a single inference of ordinary noise moves that
+signal by as much as the whole distance from the fist to the valley.
+
 **Two open palms either side of it, closing and sliding, roll it round.** The
 palms press in the screen plane and through the view axis at once — one camera
 can never see a hand behind the object, so the depth half is an interpretation

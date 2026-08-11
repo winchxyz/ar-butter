@@ -304,9 +304,15 @@ Still open, and only a camera can close them:
 
 - **Scale.** `AR_DISTANCE` and `AR_HORIZONTAL_FOV` in `render3d/scene.ts` are the
   only knobs, and position must not be touched to fix size.
-- **The summon threshold.** `handOpenness` fires above 2.15 held 0.55 s; on
-  synthetic poses a flat palm is 2.4, relaxed 1.9, a fist 1.2, but the real
-  tracker's world landmarks may sit elsewhere.
+- **The summon threshold.** ~~`handOpenness` fires above 2.15 held 0.55 s; on
+  synthetic poses a flat palm is 2.4, relaxed 1.9, a fist 1.2.~~ MEASURED, and
+  every figure in that sentence was wrong including the threshold, which ships
+  at 1.45. On 3318 frames of the owner's own sessions run back through MediaPipe
+  (`__butter.scanVideo`), `handOpenness` is bimodal: a closed hand peaks at
+  **1.10**, an open palm at **1.67**, and the valley between them is at
+  **1.33**. Summon at 1.45 sits on the open side of the valley and is fine. What
+  was not fine was `FIST_OPENNESS = 1.05`, which sat ON the closed-hand mode —
+  see `grabLatch.ts`.
 - **Whether hands travel far enough to tear.** The augmented frame is 577 mm
   rather than 165 mm, which makes the 1.53x stretch far more reachable than it
   was, but nobody has done it on a camera.
@@ -318,13 +324,57 @@ Still open, and only a camera can close them:
   and 14 is a reasoned guess at putting it back rather than a measurement. Judge
   it against a real sensor.
 
+Still open, and this one is NOT the input layer's to fix:
+
+- **The tracker loses to the renderer for the GPU, and it is worth 2x.** The
+  whole hand stack can now be run without a camera — `__butter.replay(url)`
+  points the real `HandTracker` at a recording and everything downstream behaves
+  as if it were a webcam. Replaying video B on the machine that recorded it,
+  alternating conditions on the same 12 s of video and discarding a warm-up run
+  that read 2.5 Hz against 15 for every later run of the same condition:
+
+  | condition | detections | median interval | p90 |
+  |---|---|---|---|
+  | `scene.render()` normal | 12.9 Hz | 77 ms | 259-486 ms |
+  | `scene.render()` a no-op | 21.7 Hz | 46 ms | 82-199 ms |
+
+  Three alternating pairs, tight on the OFF side and scattered on the ON side —
+  so the renderer both slows inference and makes it erratic. Debris load is a
+  separate question and is NOT answered: `fallen` only swept 11 to 40 inside
+  that run.
+
+  Caveats worth keeping, because this rig is not the shipping one: the pane it
+  was measured in does not composite, the source is a file rather than a live
+  camera, and an hour of `setCoating` rebuilds degraded an earlier session's
+  numbers to noise until the page was reloaded. Anyone taking this should
+  reproduce it on a real camera first. The levers are in `render3d/scene.ts`
+  (renderer settings, which this task was not allowed to touch) and in
+  `handTracker.ts` (`createImageBitmap` currently uploads the full 1280x720 to
+  the GPU every inference; `resizeWidth` is untested).
+
 Still true regardless of room:
 
 - **Press smoothing is frame-rate dependent.** `press += (target - press) * 0.2`
   lives in `currentContacts()`, which runs once per SUBSTEP, so a tap ramps
   2-4x faster on a slow machine.
-- **Two-hand twist is computed every frame and voided.**
-  `OrientationAccumulator` has four passing tests and zero production callers.
+- **The caliper's `squeeze` state has no hysteresis.** `compression = chord -
+  gap` is tested against zero bare, and at the moment of closing that is exactly
+  where the signal sits, so the marker chatters — which is what
+  `docs/CAMERA-01.md` Q4 read as orange present at f717, gone f718-723, back
+  f724-726. Not reproduced in the replay rig and so not fixed: the replayed
+  object is parked where the summon put it while the recorded player was
+  carrying theirs, so the two never line up long enough. Reproducing it needs
+  the object to follow the hand, which the grab now does.
+- ~~**Two-hand twist is computed every frame and voided.**
+  `OrientationAccumulator` has four passing tests and zero production callers.~~
+  Stale twice over. The class was already gone — `grep OrientationAccumulator`
+  over `src/` returns nothing, tests included — and the twist it was supposed to
+  drive did not exist either way: `handContacts.rotation()` returns a hardcoded
+  zero, and the docblock claiming the physics did the job instead was wrong,
+  measured at 0.00 degrees of body rotation for 90 degrees of hand. A fist now
+  takes two grips either side of the palm and the same gesture reads 72 degrees,
+  about the stick's own axis (`twist.test.ts` gates both the angle and the
+  axis).
 
 ## 5. Debris hardening — the live bug was not live
 
