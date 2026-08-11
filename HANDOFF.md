@@ -81,6 +81,23 @@ turned on a person instead of a gate, and it cost a day. When the owner reports
 how something behaves under their own hands, that report IS the measurement;
 the job is to find the mechanism, never to litigate the symptom.
 
+**8. Three different fixes and the same complaint means the MODEL is wrong, not
+the constants.** This is the counterpart to habit 1, and it is the one the
+curator missed for a full day. Told the interaction was unusable, it dispatched
+four tasks — which flag is wrong, which two constants are wrong, which threshold
+chatters, which release rule is wrong — and every one of them found something
+real. `angles()` really was showing one view eight times; the object really was
+tethered to its own other half by a 0.4 mm window; the stick really was 2.0×
+oversized. Each success confirmed the digging was in the right place, and the
+digging was in the right place inside the wrong frame. What none of it could
+ever produce was the owner's actual diagnosis, arrived at in an hour with no
+access to the code: **there are no hands in this build, only spheres on
+fingertips** — a statement about the model, unreachable by measuring any
+constant. The same failure ran through the video analysis: eight questions were
+asked of 5827 frames and all eight were framed inside the existing design, so
+the answer could not come back. When a user reports the same class of failure
+after two separate fixes, stop tuning and ask what the thing is modelled as.
+
 ---
 
 ## The state of it
