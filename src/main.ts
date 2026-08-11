@@ -24,7 +24,7 @@ import { CaptureRecorder, type LandmarkCapture } from './input/capture'
 import { GestureTrace, summarise, type GestureSample } from './input/gestureTrace'
 import { fistArm, handOpenness, OPENNESS } from './input/handPose'
 import { estimateGrain, estimateRoomLight } from './input/roomLight'
-import { LM } from './input/landmarks'
+import { LANDMARK_COUNT, LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
 import { HandOverlay } from './input/handOverlay'
 import { HandTracker, landmarkerPaths } from './input/handTracker'
@@ -558,6 +558,10 @@ function setAugmented(on: boolean): void {
   augmented = on
   scene.setAugmented(on)
   cameraPanel.classList.toggle('ar', on)
+  // The room draws the SOLID hand — the twenty capsules the physics collides
+  // with — where it used to draw nothing at all. The corner panel keeps the
+  // wireframe: at 240 px a filled hand is a blob.
+  overlay.room = on
   // No floor and much wider walls: the room is the player's, and the visible
   // frame is 577 mm across rather than the studio's 165 mm.
   if (!on) {
@@ -1520,8 +1524,28 @@ if (import.meta.env.DEV) {
        * camera: it goes through HandContactMapper, the core solver and the shell
        * exactly as a tracked hand would. `tips` are stage-space [x, y] pairs for
        * thumb, index, middle, ring, pinky.
+       *
+       * `lm` is the twenty-one NORMALIZED IMAGE landmarks, and without it this
+       * probe cannot see the hand's body at all. It used to pass an all-zeros
+       * `points` array, which was harmless when a contact was a fingertip
+       * sphere and is now the case `handContacts.ts` explicitly refuses — every
+       * landmark on one ray is not a hand, and sizing bones off it built twenty
+       * zero-length capsules inside the butter. So without `lm` this measures
+       * the FALLBACK path, which is correct and is what the mouse still uses,
+       * but it is not a hand with bones. Pass a row out of
+       * `src/input/fixtures/hands-real.json` to measure one.
        */
-      handProbe: (tips: Array<[number, number]>, seconds = 3) => {
+      handProbe: (tips: Array<[number, number]>, seconds = 3, lm?: number[]) => {
+        const points = new Float32Array(LANDMARK_COUNT * 2)
+        if (lm) {
+          // The same mapping `Slot.ingest` applies: normalized image -> stage,
+          // mirrored, x carrying the aspect.
+          const stride = lm.length >= LANDMARK_COUNT * 3 ? 3 : 2
+          for (let i = 0; i < LANDMARK_COUNT; i++) {
+            points[i * 2] = (1 - 2 * lm[i * stride]!) * scene.aspect
+            points[i * 2 + 1] = 1 - 2 * lm[i * stride + 1]!
+          }
+        }
         const fingertips = tips.map(([x, y], i) => ({
           x,
           y,
@@ -1537,7 +1561,7 @@ if (import.meta.env.DEV) {
             {
               index: 0,
               handedness: 'Right' as const,
-              points: new Float32Array(42),
+              points,
               world: new Float32Array(63),
               fingertips,
               pinch: 0,
@@ -1556,15 +1580,25 @@ if (import.meta.env.DEV) {
         }
         const before = { open: sim.openBondCount, fallen: sim.fallenCount }
         let contacts = 0
+        let capsules = 0
+        let widestMm = 0
         for (let f = 0; f < Math.round(seconds / PHYSICS_DT); f++) {
           const r = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect, f * PHYSICS_DT * 1000)
           contacts = r.contacts.length
+          capsules = r.contacts.filter((c) => c.bx !== undefined).length
+          for (const c of r.contacts) {
+            if (c.bx === undefined) continue
+            widestMm = Math.max(widestMm, Math.hypot(c.bx - c.x, c.by! - c.y, c.bz! - c.z) * 1000)
+          }
           core.beginFrame()
           core.step(PHYSICS_DT, r.contacts)
           sim.step(PHYSICS_DT)
         }
         return {
           contacts,
+          // How many of them are bones. Zero means the fallback ran — see `lm`.
+          capsules,
+          longestBoneMm: +widestMm.toFixed(1),
           openedBonds: sim.openBondCount - before.open,
           plateseFallen: sim.fallenCount - before.fallen,
           deformationMm: +(core.deformationRms * 1000).toFixed(3),

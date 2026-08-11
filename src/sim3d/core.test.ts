@@ -831,6 +831,83 @@ describe('CoreLattice binding', () => {
   })
 })
 
+describe('CoreLattice contacts are capsules', () => {
+  /** A press held for `seconds`, with the body pinned so it cannot be shoved. */
+  function hold(contact: SphereContact, seconds = 0.4): CoreLattice {
+    const core = makeCore()
+    const held = core.centroid(new Vector3())
+    core.addGrip(99, held.x, held.y, held.z, 0.03, 20)
+    const steps = Math.round(seconds / DT)
+    for (let i = 0; i < steps; i++) core.step(DT, [contact])
+    return core
+  }
+
+  const centre = (): { x: number; y: number; z: number; radius: number; strength: number } => ({
+    x: 0,
+    y: 0,
+    z: DEFAULT_STICK.halfDepth + 0.012 - 0.005,
+    radius: 0.012,
+    strength: 1,
+  })
+
+  it('degenerates to the sphere it grew out of', () => {
+    // THE compatibility gate. A capsule whose two ends coincide must be the
+    // sphere this used to be, term for term — the mouse path, `pressFace`
+    // above, and every test written before hands had bones all feed spheres,
+    // and they must keep meaning what they meant.
+    //
+    // Bit-for-bit, not approximately: with B absent the segment length is zero,
+    // the parameter is pinned at zero and the closest point IS A, so there is
+    // no arithmetic left to differ.
+    const s = centre()
+    const sphere = hold({ ...s })
+    const degenerate = hold({ ...s, bx: s.x, by: s.y, bz: s.z })
+    expect(Array.from(degenerate.pos)).toEqual(Array.from(sphere.pos))
+  })
+
+  it('spreads the same press along its length instead of into one dimple', () => {
+    // What the capsule is FOR. A finger is a rod: the same indentation
+    // delivered along 40 mm of bone loads far more material far less hard than
+    // the same indentation delivered by a ball, and it is the peak that breaks
+    // bonds. Measured here on the lattice itself rather than argued.
+    const s = centre()
+    const sphere = hold({ ...s })
+    const rod = hold({ ...s, x: -0.02, bx: 0.02 })
+
+    const dented = (core: CoreLattice, min: number): number => {
+      const rest = makeCore()
+      let n = 0
+      for (let i = 0; i < core.count; i++) {
+        if (rest.pos[i * 3 + 2]! - core.pos[i * 3 + 2]! > min) n++
+      }
+      return n
+    }
+    const deepest = (core: CoreLattice): number => {
+      const rest = makeCore()
+      let d = 0
+      for (let i = 0; i < core.count; i++) {
+        d = Math.max(d, rest.pos[i * 3 + 2]! - core.pos[i * 3 + 2]!)
+      }
+      return d
+    }
+    // Wider: the rod touches more of the surface than the ball does.
+    expect(dented(rod, 0.0005)).toBeGreaterThan(dented(sphere, 0.0005) * 1.5)
+    // And no deeper, because the closure asked for is the same one.
+    expect(deepest(rod)).toBeLessThan(deepest(sphere) * 1.3)
+  })
+
+  it('pushes out of the segment, not out of its ends', () => {
+    // The failure a naive capsule makes: treating A and B as two spheres and
+    // ignoring the shaft between them, so a node halfway along sits inside the
+    // collider untouched and the finger has a hole in the middle of it.
+    const core = hold({ x: -0.03, y: 0, z: DEFAULT_STICK.halfDepth + 0.007, bx: 0.03, by: 0, bz: DEFAULT_STICK.halfDepth + 0.007, radius: 0.012, strength: 1 })
+    const rest = makeCore()
+    const { nx, ny, nz } = core.config
+    const mid = ((nx - 1) >> 1) + ((ny - 1) >> 1) * nx + (nz - 1) * nx * ny
+    expect(rest.pos[mid * 3 + 2]! - core.pos[mid * 3 + 2]!).toBeGreaterThan(0.001)
+  })
+})
+
 /** Near-face minus far-face z at mid-length: the thickness under the contact. */
 function localThickness(core: CoreLattice): number {
   const { nx, ny, nz } = core.config

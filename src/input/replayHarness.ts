@@ -107,6 +107,14 @@ export interface ReplayOptions {
   tauMs?: number
   /** Which lens to measure through. Every screen-space number depends on it. */
   lens?: { distance: number; hFov: number }
+  /** Straddle slack as a world length, metres. */
+  straddleTolM?: number
+  /**
+   * Straddle slack as a FRACTION OF THE FRAME's width, which is the shape it
+   * would take if the quantity it defends against is image-space noise. Takes
+   * precedence over `straddleTolM`.
+   */
+  straddleTolFrame?: number
   /**
    * Keep the object under the palm on EVERY frame, not just at the summon.
    *
@@ -235,12 +243,16 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   const tuning = opts.tuning ?? GRAB_LATCH
   const aspect = opts.aspect ?? capture.videoWidth / Math.max(capture.videoHeight, 1)
 
-  const { camera, target } = augmentedRig(aspect, opts.lens ?? LENSES.narrow)
+  const lens = opts.lens ?? LENSES.narrow
+  const frameWidthM = 2 * Math.tan(lens.hFov / 2) * lens.distance
+  const { camera, target } = augmentedRig(aspect, lens)
   const model = new HandInputModel(tuning)
   model.aspect = aspect
   if (opts.tauMs !== undefined) model.extrapolationTauMs = opts.tauMs
   const mapper = new HandContactMapper()
   if (opts.caliperGraceMs !== undefined) mapper.graceMs = opts.caliperGraceMs
+  if (opts.straddleTolFrame !== undefined) mapper.straddleTolM = opts.straddleTolFrame * frameWidthM
+  else if (opts.straddleTolM !== undefined) mapper.straddleTolM = opts.straddleTolM
 
   const samples: GestureSample[] = []
   const sampleStep = 1000 / sampleHz

@@ -2,6 +2,7 @@ import { BoxGeometry, Mesh, MeshBasicMaterial, PerspectiveCamera } from 'three'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Fingertip, HandState, InputFrame } from '../core/types'
 import { HandContactMapper } from './handContacts'
+import { LM } from './landmarks'
 
 /**
  * The object stands in for the butter: a box 115 x 37 x 30 mm at the origin,
@@ -58,6 +59,30 @@ beforeEach(() => {
   clock = 0
 })
 
+/**
+ * Hold a pose for `ms` of real time, and answer the last result.
+ *
+ * Every test in this file used to close the hand in ONE 16 ms frame, from a
+ * finger gap of 65 mm to 2 mm. That is 3.8 m/s of fingertip travel and no hand
+ * does it — it was only ever expressible because contact depth followed the
+ * landmarks with no filter at all, which is the defect `settle` exists to fix
+ * (see `CLOSURE_TAU_MS`, and the 16 mm-per-substep worst case it was measured
+ * at). Held for 250 ms, which is a fast but human close, the same poses assert
+ * exactly what they asserted before.
+ */
+function hold(
+  mapper: HandContactMapper,
+  frame: InputFrame,
+  camera: PerspectiveCamera,
+  target: Mesh,
+  aspect: number,
+  ms = 250,
+): ReturnType<HandContactMapper['map']> {
+  let r = mapper.map(frame, camera, target, aspect, tick())
+  for (let t = 1000 / 60; t < ms; t += 1000 / 60) r = mapper.map(frame, camera, target, aspect, tick())
+  return r
+}
+
 describe('HandContactMapper — the caliper', () => {
   const ASPECT = 16 / 9
 
@@ -80,7 +105,7 @@ describe('HandContactMapper — the caliper', () => {
     // latch in handContacts.ts, which exists because without it two fingers laid
     // 25 mm apart along a 115 mm stick read as 90 mm of crush.
     mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-    const closed = mapper.map(handWithGap(0.05), camera, target, ASPECT, tick())
+    const closed = hold(mapper, handWithGap(0.05), camera, target, ASPECT)
     expect(closed.contacts.length).toBeGreaterThan(0)
   })
 
@@ -99,7 +124,7 @@ describe('HandContactMapper — the caliper', () => {
     const { target, camera } = makeScene()
     const mapper = new HandContactMapper()
     mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-    expect(mapper.map(handWithGap(0.05), camera, target, ASPECT, tick()).contacts.length).toBeGreaterThan(0)
+    expect(hold(mapper, handWithGap(0.05), camera, target, ASPECT).contacts.length).toBeGreaterThan(0)
 
     // Hand moves well off to the side, still pinched, for longer than the
     // grace window — a caliper survives ONE bad inference, not a hand that has
@@ -108,8 +133,9 @@ describe('HandContactMapper — the caliper', () => {
     for (const t of away.fingertips) t.x += 1.4
     for (let i = 0; i < 12; i++) mapper.map(away, camera, target, ASPECT, tick())
 
-    // Back over the object, still pinched, never re-opened: inert.
-    expect(mapper.map(handWithGap(0.05), camera, target, ASPECT, tick()).contacts).toHaveLength(0)
+    // Back over the object, still pinched, never re-opened: inert. Held for a
+    // quarter of a second, so this cannot pass merely by being early.
+    expect(hold(mapper, handWithGap(0.05), camera, target, ASPECT).contacts).toHaveLength(0)
   })
 
   it('squeezes harder the further the fingers close', () => {
@@ -118,7 +144,7 @@ describe('HandContactMapper — the caliper', () => {
 
     const depthAt = (gap: number): number => {
       mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-      mapper.map(handWithGap(gap), camera, target, ASPECT, tick())
+      hold(mapper, handWithGap(gap), camera, target, ASPECT, 500)
       let d = 0
       for (const c of mapper.cursors) if (c.squeeze > d) d = c.squeeze
       return d
@@ -194,7 +220,7 @@ describe('HandContactMapper — the caliper', () => {
     const { target, camera } = makeScene()
     const mapper = new HandContactMapper()
     mapper.map(handWithGap(1.4), camera, target, ASPECT, tick())
-    expect(mapper.map(handWithGap(0.5), camera, target, ASPECT, tick()).contacts.length).toBeGreaterThan(0)
+    expect(hold(mapper, handWithGap(0.5), camera, target, ASPECT).contacts.length).toBeGreaterThan(0)
 
     // Same fingers, turned 90 degrees: along the stick, 20 mm apart.
     const along = handWithGap(0.05)
@@ -236,7 +262,7 @@ describe('HandContactMapper — the caliper', () => {
     expect(mapper.cursors.some((c) => c.state === 'ready')).toBe(true)
 
     // Closing on it: squeezing.
-    mapper.map(handWithGap(0.5), camera, target, ASPECT, tick())
+    hold(mapper, handWithGap(0.5), camera, target, ASPECT)
     expect(mapper.cursors.some((c) => c.state === 'squeeze')).toBe(true)
   })
 })
@@ -260,10 +286,19 @@ describe('HandContactMapper — rolling it between two palms', () => {
       world[tip * 3] = spread * reach
       world[tip * 3 + 1] = reach
     }
-    points[0] = cx
-    points[1] = cy - 0.05
-    points[9 * 2] = cx
-    points[9 * 2 + 1] = cy + 0.05
+    // The palm plate needs KNUCKLES, not just a wrist and a middle MCP. Before
+    // the palm became a surface this helper set two landmarks and left the
+    // other nineteen at the stage origin, which was harmless while the palm was
+    // one sphere on a point midway between them — and would have built a plate
+    // with two of its four spars running to (0, 0).
+    points[LM.WRIST * 2] = cx
+    points[LM.WRIST * 2 + 1] = cy - 0.05
+    points[LM.MIDDLE_MCP * 2] = cx
+    points[LM.MIDDLE_MCP * 2 + 1] = cy + 0.05
+    points[LM.INDEX_MCP * 2] = cx - 0.04
+    points[LM.INDEX_MCP * 2 + 1] = cy + 0.04
+    points[LM.PINKY_MCP * 2] = cx + 0.04
+    points[LM.PINKY_MCP * 2 + 1] = cy + 0.04
     const fingertips = [0, 1, 2, 3, 4].map((i) => tip(cx, cy, i))
     return {
       index,
@@ -298,12 +333,24 @@ describe('HandContactMapper — rolling it between two palms', () => {
     const { target, camera } = makeScene()
     const mapper = new HandContactMapper()
     const r = mapper.map(frameOf([palm(0, 0, 0.25), palm(1, 0, -0.25)]), camera, target, ASPECT, tick())
-    expect(r.contacts.length).toBe(4)
+    // Five palm capsules per hand plus the two view-axis spheres. It was 4 when
+    // each palm was a single ball; the count went up because the palm gained a
+    // shape, not because it gained authority — every one of these is still
+    // balanced and the closure driving them is the same number.
+    expect(r.contacts.length).toBe(12)
     // Every one of them balanced: two palms closing must not throw the object.
     expect(r.contacts.every((c) => c.balanced)).toBe(true)
     // And two distinct axes are represented, or it is not cupping anything.
-    const axes = new Set(r.contacts.map((c) => (Math.abs(c.z) > 0.02 ? 'depth' : 'plane')))
-    expect(axes.size).toBe(2)
+    //
+    // Asked exactly rather than against a threshold. The palms are projected
+    // onto the object's plane and then displaced along an axis that lies IN
+    // that plane, so every palm capsule has z identically zero; the view-axis
+    // pair is the only thing that can have any z at all. The old form of this
+    // compared |z| against 0.02, which was really a restatement of the 28 mm
+    // the cupping sphere used to be — it started failing the moment that became
+    // a fraction of the hand, while the property it names stayed true.
+    expect(r.contacts.some((c) => Math.abs(c.z) > 1e-9)).toBe(true)
+    expect(r.contacts.some((c) => Math.abs(c.z) <= 1e-9)).toBe(true)
   })
 
   it('needs both hands open, and both of them', () => {

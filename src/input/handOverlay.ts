@@ -13,6 +13,7 @@
  * hand on screen goes right, and every correction you make is backwards.
  */
 import type { HandState } from '../core/types'
+import { BONE_RADIUS, HAND_BONES } from './handSkeleton'
 import { HAND_CONNECTIONS, LM } from './landmarks'
 
 /** Colours by state, so the drawing answers "what is it about to do?". */
@@ -31,8 +32,104 @@ const COLOUR = {
 
 const TIPS = [LM.THUMB_TIP, LM.INDEX_TIP, LM.MIDDLE_TIP, LM.RING_TIP, LM.PINKY_TIP] as const
 
+/** One drawn capsule, in canvas pixels. */
+export interface DrawnCapsule {
+  ax: number
+  ay: number
+  bx: number
+  by: number
+  r: number
+}
+
+/**
+ * The solid hand's geometry, in canvas pixels — everything about the drawing
+ * except the drawing.
+ *
+ * Split out because `main.ts` builds a WebGL scene at module load and vitest
+ * has no DOM, so nothing that touches a canvas can be reached by a test. This
+ * can: it is arithmetic, and `handDrawnPixels` turns it into the one number the
+ * room-mode gate needs. The paint path below consumes exactly this, so a gate
+ * on it is a gate on what is actually drawn — not on a second implementation.
+ *
+ * Returns an empty list for a hand whose landmarks are not there, or whose palm
+ * has collapsed to a point; both would otherwise draw a smear at the origin.
+ */
+export function solidHandGeometry(
+  hand: Pick<HandState, 'points'>,
+  w: number,
+  h: number,
+  aspect: number,
+): DrawnCapsule[] {
+  const p = hand.points
+  if (p.length < 42) return []
+  const a = Math.max(aspect, 0.001)
+  const x = (i: number) => ((1 - p[i * 2]! / a) / 2) * w
+  const y = (i: number) => ((1 - p[i * 2 + 1]!) / 2) * h
+  const palmPx = Math.hypot(x(LM.MIDDLE_MCP) - x(LM.WRIST), y(LM.MIDDLE_MCP) - y(LM.WRIST))
+  if (!(palmPx > 1)) return []
+  return HAND_BONES.map((bone) => ({
+    ax: x(bone.a),
+    ay: y(bone.a),
+    bx: x(bone.b),
+    by: y(bone.b),
+    r: BONE_RADIUS[bone.part] * palmPx,
+  }))
+}
+
+/**
+ * How much of the canvas the solid hand covers, in pixels.
+ *
+ * Sampled on a grid rather than integrated, because the capsules overlap
+ * heavily — a palm's four spars share most of their area — and summing capsule
+ * areas would count the palm three times over and report a hand larger than the
+ * screen. `step` is the grid pitch in pixels.
+ *
+ * This is the room-mode gate. It read 0 before, and that zero was a CSS rule.
+ */
+export function handDrawnPixels(capsules: readonly DrawnCapsule[], w: number, h: number, step = 4): number {
+  if (capsules.length === 0) return 0
+  let hits = 0
+  for (let py = step / 2; py < h; py += step) {
+    for (let px = step / 2; px < w; px += step) {
+      for (const c of capsules) {
+        const ex = c.bx - c.ax
+        const ey = c.by - c.ay
+        const ee = ex * ex + ey * ey
+        let t = 0
+        if (ee > 1e-9) {
+          t = ((px - c.ax) * ex + (py - c.ay) * ey) / ee
+          t = t < 0 ? 0 : t > 1 ? 1 : t
+        }
+        if (Math.hypot(px - c.ax - ex * t, py - c.ay - ey * t) < c.r) {
+          hits++
+          break
+        }
+      }
+    }
+  }
+  return hits * step * step
+}
+
 export class HandOverlay {
   private readonly ctx: CanvasRenderingContext2D | null
+
+  /**
+   * Draw the SOLID hand rather than the wireframe. Set in the augmented room.
+   *
+   * The room used to draw nothing at all — `index.html` carried
+   * `#camera-panel.ar #camera-overlay { display: none }`, and the reasoning
+   * beside it was that you are looking at your own hands so a wireframe over
+   * them is noise. Confirmed by frame-by-frame scan: `docs/CAMERA-01.md` Q1,
+   * "the panel does not appear on a single frame of either recording."
+   *
+   * That reasoning was wrong for the same reason the whole complaint is: what
+   * the player needs to see is not their hand, it is where the SYSTEM thinks
+   * their hand is and how thick it thinks it is. "До сих пор целиться нормально
+   * невозможно" is not solved by looking at your own fingers. So this draws the
+   * same twenty capsules the physics collides with, at the same radii — the
+   * picture is the collider, not a decoration of it.
+   */
+  room = false
 
   constructor(
     private readonly panel: HTMLElement,
@@ -78,13 +175,78 @@ export class HandOverlay {
     }
     ctx.clearRect(0, 0, w, h)
 
-    for (const hand of hands) this.drawHand(ctx, hand, w, h, Math.max(aspect, 0.001))
+    for (const hand of hands) {
+      if (this.room) this.drawSolidHand(ctx, hand, w, h, Math.max(aspect, 0.001))
+      else this.drawHand(ctx, hand, w, h, Math.max(aspect, 0.001))
+    }
 
     this.hint.textContent = !tracking
       ? 'no hand — hold it up, palm toward the camera'
       : hands.length > 1
         ? 'two hands'
         : 'pinch to grab · poke to press'
+  }
+
+  /**
+   * The hand as the simulation actually holds it: twenty capsules.
+   *
+   * Drawn with round line caps, which IS a capsule — a segment swept by a
+   * circle — so the picture and `solveContacts` are the same shape and cannot
+   * drift apart. Radii come from `BONE_RADIUS` against this hand's own palm
+   * length in pixels, exactly as `handContacts.ts` sizes them against the same
+   * distance in metres.
+   *
+   * Two passes, dark under light, because a single stroke over a live camera
+   * image is invisible against half the kitchens it will be seen in.
+   *
+   * What this CANNOT show, and the player should not be led to expect: depth.
+   * Every bone here is flat in the screen plane, which is exactly what the
+   * physics believes too — see the header of `handSkeleton.ts`. A hand held in
+   * front of the butter and a hand held level with it draw identically.
+   */
+  private drawSolidHand(
+    ctx: CanvasRenderingContext2D,
+    hand: HandState,
+    w: number,
+    h: number,
+    aspect: number,
+  ): void {
+    const capsules = solidHandGeometry(hand, w, h, aspect)
+    if (capsules.length === 0) return
+    const p = hand.points
+    const a = Math.max(aspect, 0.001)
+    const x = (i: number) => ((1 - p[i * 2]! / a) / 2) * w
+    const y = (i: number) => ((1 - p[i * 2 + 1]!) / 2) * h
+    const palmPx = Math.hypot(x(LM.MIDDLE_MCP) - x(LM.WRIST), y(LM.MIDDLE_MCP) - y(LM.WRIST))
+
+    const pressing = hand.fingertips.reduce((m, f) => Math.max(m, f?.press ?? 0), 0)
+    const skin = hand.grabbing ? COLOUR.grabbing : pressing > 0.15 ? COLOUR.pressing : COLOUR.tip
+
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const pass of [0, 1] as const) {
+      ctx.globalAlpha = pass === 0 ? Math.max(0.2, hand.confidence) * 0.55 : Math.max(0.25, hand.confidence) * 0.4
+      ctx.strokeStyle = pass === 0 ? 'rgba(0, 0, 0, 0.85)' : skin
+      for (const c of capsules) {
+        ctx.lineWidth = 2 * c.r + (pass === 0 ? 2.5 : 0)
+        ctx.beginPath()
+        ctx.moveTo(c.ax, c.ay)
+        ctx.lineTo(c.bx, c.by)
+        ctx.stroke()
+      }
+    }
+
+    // The joints on top, so the drawing still says "all twenty-one landmarks
+    // are tracked" — which was the whole point of the wireframe and is the one
+    // thing a solid silhouette hides.
+    ctx.globalAlpha = Math.max(0.35, hand.confidence)
+    ctx.fillStyle = COLOUR.joint
+    for (let i = 0; i < 21; i++) {
+      ctx.beginPath()
+      ctx.arc(x(i), y(i), Math.max(1.5, palmPx * 0.022), 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
   }
 
   private drawHand(

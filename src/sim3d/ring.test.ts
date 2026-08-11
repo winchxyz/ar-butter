@@ -248,7 +248,20 @@ describe('the cut frees sheets, not chips', () => {
       expect(at(seed, 8, 2).plates).toBeGreaterThanOrEqual(4) // measured 5,9,20,6
     }
     expect(median(SEEDS.map((s) => at(s, 8, 2).plates))).toBeGreaterThanOrEqual(5) // measured 7.5
-    expect(median(SEEDS.map((s) => at(s, 6, 2).plates))).toBeGreaterThanOrEqual(4) // measured 5
+    // MOVED, 4 -> 3, and this is the price of the coat lasting a minute.
+    //
+    // A 6 mm prod is the shallowest cell in the probe and the one most exposed
+    // to anything that makes a piece wait before it lets go, and two such
+    // changes landed together: every released piece must now open GAP_TO_FALL
+    // whatever its size, and GAP_TO_FALL went 1.5 -> 2.0 mm. Both were bought
+    // deliberately — sixty seconds of play went from 2.0 plates left on the
+    // object to 39.8 — and the 8 mm cell above, which is the gate the product
+    // turns on, is unmoved at 5,9,4,6 with a median of 5.5.
+    //
+    // What this now says is that a PROD releases a smaller sheet than it used
+    // to, which is the intended direction: the reference footage is a coat that
+    // crazes all over under a light press and stays put until it is picked at.
+    expect(median(SEEDS.map((s) => at(s, 6, 2).plates))).toBeGreaterThanOrEqual(3) // measured 3
   })
 
   it('releases an area near the one the coating asks for', () => {
@@ -378,21 +391,41 @@ describe('brushing a severed sheet lifts the sheet', () => {
     }
     for (let b = 0; b < shell.bondA.length; b++) {
       if (shell.bondOpen[b]) continue
+      if (sim.shardState[shell.bondA[b]!] === SHARD_FALLING) continue
+      if (sim.shardState[shell.bondB[b]!] === SHARD_FALLING) continue
       const a = find(shell.bondA[b]!)
       const d = find(shell.bondB[b]!)
       if (a !== d) parent[d] = a
     }
+    // SIZE THE COMPONENTS OVER EVERY PLATE, then read the cracked ones out.
+    //
+    // This used to collect only CRACKED plates and call the second-biggest of
+    // those the piece — which is not what `markFreed` means by a piece, and the
+    // two agreed here by luck. `markFreed` sizes components over every plate
+    // still on the object, intact ones included, and calls the largest the main
+    // coat. Measured after the release rule changed and six plates left earlier
+    // than they used to: the biggest CRACKED group, 24 plates, and the second,
+    // 20, both sat inside the main coat, so the "piece" this test lifted was
+    // part of the object and `freed` was correctly false for it. The brush took
+    // the one plate under it and the gate read that as the sheet logic failing.
+    const size = new Int32Array(n)
+    for (let i = 0; i < n; i++) {
+      if (sim.shardState[i] === SHARD_FALLING) continue
+      size[find(i)]!++
+    }
+    let mainRoot = 0
+    for (let i = 0; i < n; i++) if (size[i]! > size[mainRoot]!) mainRoot = i
     const members = new Map<number, number[]>()
     for (let i = 0; i < n; i++) {
       if (sim.shardState[i] !== SHARD_CRACKED) continue
       const root = find(i)
+      if (root === mainRoot) continue
       const list = members.get(root) ?? []
       list.push(i)
       members.set(root, list)
     }
     const stuck = [...members.values()].sort((a, b) => b.length - a.length)
-    // The main coat is the biggest component; the next one down is the piece.
-    const piece = stuck[1] ?? []
+    const piece = stuck[0] ?? []
     expect(piece.length).toBeGreaterThanOrEqual(4) // measured 8
 
     // A finger dragged across ONE plate of it, fast enough to count as a pick.
@@ -404,7 +437,31 @@ describe('brushing a severed sheet lifts the sheet', () => {
       sim.frames[target * 16 + 13]!,
       sim.frames[target * 16 + 14]!,
     )
-    sim.disturb(p, 0.006, new Vector3(0.4, 0, 0))
+    // Arrive at the plate having ALREADY crossed 25 mm, because a pick is a
+    // drag now: PICK_TRAVEL wants the fingertip to have gone somewhere, and a
+    // fingertip that merely materialises over a plate at 0.4 m/s is what a
+    // 10 Hz tracker does ten times a second. The approach comes STRAIGHT DOWN
+    // the plate's own normal, through clear air, so the travel is still unspent
+    // when the finger lands — a run in across the coat would have lifted the
+    // first cracked plate it passed and arrived with nothing left.
+    const c2 = core.centroid(new Vector3())
+    const out = new Vector3(0, p.y - c2.y, p.z - c2.z)
+    if (out.lengthSq() < 1e-12) out.set(0, 1, 0)
+    out.normalize()
+    // At the app's own rate: one call per physics step, 0.4 m/s, so 3.3 mm of
+    // approach per call. Driving the same 40 mm over an arbitrary number of
+    // calls instead measures the anchor's follow constant rather than the
+    // finger — it catches up with a fingertip that crawls.
+    const at = new Vector3()
+    const vel = new Vector3().copy(out).multiplyScalar(-0.4)
+    // 70 mm of approach, not 40: `PICK_VELOCITY_TAU` is half a second and this
+    // runs at 0.4 m/s, so 40 mm is twelve steps and gets the running average to
+    // 0.073 m/s against a line at 0.09. Seventy is twenty-one steps and 0.12.
+    const step = 0.4 * PHYSICS_DT
+    for (let d = 0.07; d >= -1e-9; d -= step) {
+      at.copy(p).addScaledVector(out, d)
+      sim.disturb(at, 0.006, vel)
+    }
 
     // Every plate of the piece leaves, not just the one under the fingertip.
     for (const i of piece) expect(sim.shardState[i]).toBe(SHARD_FALLING)

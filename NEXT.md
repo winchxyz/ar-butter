@@ -56,6 +56,160 @@ under load (0.451 ms before fatigue, so +9 %); 0.167 ms to skin 5,883 core verts
 
 ---
 
+## 0. The ten-second coat — measured, split and fixed
+
+HANDOFF's item 2 was "the coating is a ten-second resource and then the toy is
+inert", with a prime suspect (`disturb` fires on any contact above 0.05 m/s) and
+a headline of "the test rig sheds 3 plates where the live app sheds 84".
+
+**The headline compared two different quantities.** 84 is a TOTAL fallen count
+off the HUD; 3 was `releaseProbe`'s LARGEST SINGLE-STEP RELEASE. On the same
+quantity the old rig sheds 14–30 of 150 in a 2 s squeeze. The gap is real but it
+is between two DRIVE LOOPS, not between two shells: `releaseProbe` steps
+`core.step` then `sim.step`, and `main.ts:814` runs `disturbDebris` between them.
+
+### The rig that reproduces it — `src/sim3d/playProbe.ts`
+
+Five things had to be right before the live number came out, and each was worth
+a plate count on its own:
+
+| | value | source |
+|---|---|---|
+| plates | **90**, not 150 | `main.ts:50`, and the HUD in both recordings |
+| caliper depth | **12 mm** | `handContacts.ts:283`, `min(MAX_DEPTH*2, …)` |
+| contacts | **4** — two opposed pairs | `CALIPER_PAIRS`, thumb+index AND thumb+middle |
+| shake | **6 mm at 10 Hz** | CAMERA-01 Q4 (25–32 px) and Q2 (10 Hz) |
+| the hand moves | wanders 40 mm, squeezes every 3 s | CAMERA-01 Q7 |
+
+The rig also has to **follow the object**: the core is plastic and keeps its
+dent, so a rig reaching for `DEFAULT_STICK`'s analytic half-extent stops touching
+the thing it is squeezing. Missing that read 12.5 plates left where the correct
+rig reads 45.8.
+
+**Reproduced: 78.5 of 90 gone in ten seconds (76, 82, 75, 81 by layout) against
+the recordings' 84, and 88.0 in sixty against their 84 with the counters frozen.**
+
+### Did the ring router make it worse? No — it made it better
+
+The recordings predate the ring: the majority cling rule landed in `501e6e8`
+(08-10) and the ring in `5f686e3` (08-10 23:48), which reached `main` only on
+08-11. So the 84 was measured on a tree that had the rule and not the ring. That
+tree is `85492bb`, and the same rig runs on it — hard wax at 90 plates,
+adhesion 0.35, `GAP_TO_FALL` 1.5, `PICK_SPEED` 0.05:
+
+| ten seconds, four layouts | pre-ring `85492bb` | today's `main` |
+|---|---|---|
+| gone, pick path on | **86.5** (86, 85, 88, 87) | **78.5** |
+| gone, pick path off | **65.5** | **27.5** |
+
+The recorded 84 sits between them and nearest the pre-ring tree, which is what
+you would expect if that is the build the owner was running.
+
+**HANDOFF's note that the ring "makes item 2 worse, not better" is refuted.** It
+more than halved what comes off unaided — 65.5 plates per ten seconds to 27.5 —
+because a mesh perforates plates individually and they drop freely, while a ring
+cuts a coherent piece that then has to open a gap and lose its cling majority
+before it can go. The worry that big pieces plus the majority rule would invert
+and accelerate the spend is real arithmetic (it is worth 8 plates in ten
+seconds, measured below) and it is swamped by the effect going the other way.
+
+### The split, at that reproduction point
+
+Two independent switches, `pickRule` and `ClingHold`, both on `ShellSim`:
+
+```
+neither switch          19.5 plates gone in 10 s
++ (b) the cling rule    +8.0    -> 27.5
++ (a) the pick path    +59.0    -> 78.5
+both                            -> 78.5
+interaction            -8.0     (a) absorbs (b) exactly
+```
+
+**(a) is the whole of it, and (b) contributes nothing while (a) is running** —
+`disturb` clears `cling` before detaching, so the release rule never gets asked.
+The curator's second suspect is real arithmetic and costs 8 plates in 10 s, but
+it is invisible behind the first.
+
+**The mechanism inside (a) is aliasing, not speed.** `main.ts:770` divides the
+change in contact position by one 120 Hz step while landmarks arrive at 10 Hz, so
+a fingertip that is merely shaking hands the pick path 0.72 m/s once every twelve
+steps — and `disturb` then took EVERY cracked plate within `radius * 1.6` =
+17.6 mm. With the shake switched off and everything else identical the pick path
+fires on **zero** contact-steps of an ordinary squeeze: the caliper closes 12 mm
+in 0.4 s, which is 0.030 m/s. Every pick in the live app was a sampling artefact.
+
+### What changed, and what it cost
+
+All in `shellSim.ts` and `presets.ts`; `main.ts` was not touched.
+
+- **`disturb` judges the AVERAGED velocity**, over `PICK_VELOCITY_TAU` = 0.5 s,
+  not the value of one call. A shake is zero-mean and reads ~0.023 m/s; a stroke
+  reads 0.150. Two earlier attempts are recorded in the file because both are
+  obvious and both died on measurement — raising `PICK_SPEED` cannot work at all
+  against a 0.72 m/s spike, and requiring net displacement from a low-passed
+  anchor has no stable value (20 mm still picked 29 plates a minute, 24 mm killed
+  the gesture).
+- **`PICK_SPEED` 0.05 → 0.09**, because on the corrected quantity a squeeze plus
+  a shake is ~0.053 and clears the old line. Closing two fingers on something IS
+  motion; the separation available is 0.053 against 0.150.
+- **One flake per pick**, the nearest, paced by `PICK_SPACING` = 12 mm — one
+  plate. A severed piece still leaves whole, which is what `release` is for.
+- **Every released piece must have visibly parted**, single plates included. The
+  exemption was where most of a session's coat went, and it costs the sheet
+  nothing: `largestRelease` at 8 mm reads the same either way.
+- **`GAP_TO_FALL` 1.5 → 2.0 mm** and **`HARD_WAX.adhesion` 0.35 → 0.45**, both
+  swept with their numbers in the file. 3.5 mm and 0.55 both measure better on
+  lifetime and were rejected for taking `largestRelease` below the gate.
+
+**Lifetime, four layouts, sixty seconds of play: 2.0 plates left → 45.8**
+(1, 0, 3, 4 → 47, 46, 42, 48). Ten seconds: 11.5 → 62.5. The 8 mm release gate is
+unmoved at 5, 9, 4, 6.
+
+### Built to survive the hand rewrite
+
+`hand-body` is replacing up to twelve independent fingertip spheres with a
+capsule rig expected to produce fewer than six, so nothing here may be tuned
+against today's contact count. Nothing is, and there is a gate that says so
+rather than a promise: `PICK_SPEED` applies to a fingertip's own averaged
+velocity, `PICK_SPACING` is a plate width, `MAX_PICK_ANCHORS` is a ceiling above
+both models.
+
+**The averaging window is the one constant that had to be chosen for this**, and
+it is why it is 0.5 s and not 0.35. A shake's running average is a random walk,
+so a spurious pick is a tail event — once per fingertip, so more fingertips means
+more rolls of the same dice. Plates picked during a twenty-second shaky hold:
+
+| `PICK_VELOCITY_TAU` | 1 pair | 2 | 3 | 4 | deliberate stroke |
+|---|---|---|---|---|---|
+| 0.35 s | 0 | 0 | 2 | 9 | 8, 2, 3, 12 |
+| **0.50 s** | **0** | **0** | **0** | **0** | **1, 2, 3, 3** |
+| 0.70 s | 0 | 0 | 0 | 0 | 0, 0, 1, 0 — gesture dead |
+
+0.35 would have passed today and broken the moment the hand changed size.
+
+For the record, the leak at 0.35 is NOT `disturbDebris` mis-matching fingertips:
+feeding `disturb` each contact's true velocity by index — which the app cannot
+do, and which the rig can — gives exactly the same 2 and 9.
+
+**`LIVE_HAND` in `playProbe.ts` is the rig's model of a hand and it is
+provisional.** Its `pairs: 2` and `jitterMm: 6` describe `handContacts` as it is
+today. When the capsule rig lands, that object is what needs revisiting — not the
+constants in `shellSim`.
+
+### Published, NOT fixed — it belongs to the contact path
+
+**The shake is a 10 Hz hammer, not only a harvester.** A 6 mm landmark step is
+6 mm of contact DEPTH as much as 6 mm across the coat, because
+`handContacts.ts:283` makes depth a function of finger separation. So a hand the
+player believes is holding still is poking the object several millimetres deep
+ten times a second, and the release rule answers whatever the pick path does.
+Measured, worst layout, thirty seconds of light hold: the pick path now takes
+**0**, and the shake still costs **2** plates through that other route. A gate in
+`playProbe.test.ts` holds it at ≤ 6 so it cannot get worse. Fixing it means
+smoothing depth in `handContacts`/`main.ts`, which this chat did not own.
+
+---
+
 ## 1. Big pieces — BUILT AND SHIPPED. Do not dispatch this again.
 
 **Everything in this section below the next four paragraphs describes the world
@@ -372,6 +526,122 @@ drives the rig's gain, colour cast and key bearing off the frame, and
 `estimateGrain` mixes the camera's own sensor noise into the object so it is not
 conspicuously cleaner than everything around it.
 
+**The hand is now a body, and measuring it corrected the brief that asked for
+it.** The task was dispatched on "two hands are up to twelve independent
+full-authority presses, expect about twelve when you measure". Twelve is the
+DESIGN's ceiling — two hands, two caliper pairs, two spheres each, plus four
+palm balls — and it is not what a hand did. Taken on the owner's own landmarks
+through the real mapper, core and shell, before any edit:
+
+| | 414 mm lens (what the owner played) | 817 mm lens (ships) |
+|---|---|---|
+| open hand travelling onto the object | **0** contacts, **0** bonds | 0, 0 |
+| open over it, then relax — the pose a hand rests in | **4** contacts on 55/60 frames, **57 bonds** in 1 s | **0** on 60/60 |
+| the recording replayed, object under the palm | peak 4, mean 0.07–0.20 | peak 4, mean 0.03–0.07 |
+| palm patch with the hand turned 90° | 43.1 mm and 43.1 mm | same |
+
+So "только я навожу руку — сразу масло ломается" is real and reproduces — at
+the lens the owner played, where a 100–120 mm resting hand span meets a 115 mm
+stick and IS a caliper closure. At the lens that ships it has inverted: the
+hand mostly does nothing, which is the same defect from the other side and
+agrees with the 0-of-7953 figure above. Either inert, or a 12 mm stamp; the
+imposed depth hit its cap in every case, so geometry never limited anything.
+
+After, with the same landmarks, the same closure and the same imposed depth —
+only the SHAPE delivering it changed:
+
+- **57 → 15 bonds** in that first second. A rod loads more material less hard
+  than a ball, and it is the peak that breaks bonds (§1z's "the loaded region
+  is far too narrow" seen from the other end).
+- **The palm patch follows the hand**: 43.1 mm at both orientations before,
+  57.5 → 115.0 mm after. The before figure was identical *to the digit* when
+  the hand was turned through 90°, which is the whole of what "точка, а не
+  поверхность" means.
+- **0.439 → 0.466 ms** per 120 Hz step for one hand, 0.556 for two rolling.
+
+Twenty capsules per hand — fifteen phalanges, a five-spar palm plate — sized off
+that hand's own projected palm length rather than a fixed 11 mm. The room draws
+them, where `#camera-panel.ar #camera-overlay { display: none }` drew nothing:
+it draws the collider itself, so what the player aims with is what touches the
+butter.
+
+Depth is invented and the code says where: every bone is flattened onto the
+object's mid-depth plane and MediaPipe's z is ignored, exactly as the grab
+already ignores it. Not a VR hand, and it cannot be one from one camera.
+
+**The other half of the aliasing, handed over by `wax-economy` and closed
+here.** That chat found the tracker harvesting the coat through the PICKING
+path — contact velocity divided by one 120 Hz step while landmarks arrive at
+10 — and cured it by judging speed averaged over 0.35 s. It published the half
+it could not reach: the same landmark step is contact DEPTH as well as contact
+travel, because `compression = chord - gap` is a difference of two tracked
+fingertips and then becomes a penetration.
+
+Measured on the owner's own landmarks, fed at the rate the live tracker managed
+and sampled at the physics rate, the step in depth from one substep to the next
+at the lens that ships:
+
+| window | median | p99 | worst |
+|---|---|---|---|
+| hold | 0.06 mm | 3.56 | **16.05** |
+| squeeze | 0.03 | 1.91 | **34.82** |
+| flicker | 0.06 | 6.49 | 13.13 |
+
+against a DELIBERATE squeeze — 12 mm of finger travel over 0.4 s — at
+**0.125 mm** per substep. So the tracker's p99 is 28–52× the player's and its
+worst is more than the entire 12 mm depth cap arriving inside one 8.3 ms step.
+Worse than the 6 mm the rig assumed, because a difference of two noisy points
+carries about root-two of each one's noise while its signal is small.
+
+The cure is a first-order filter on the finger GAP, `CLOSURE_TAU_MS = 90`,
+swept rather than chosen — the sweep is beside the constant. It smooths the
+DERIVED quantity and leaves fingertip positions raw, because position lag is
+aiming lag and aiming is the complaint; it is time-based, not per-call, because
+`map` runs once per substep and a flat fraction would be the frame-rate bug
+`PRESS_TAU` already exists to have fixed. Results: worst step 16.05 → 1.01 mm;
+`platesLostToJitterAlone` **2 → 0**; coat at sixty seconds **39.75 → 42.25**;
+onset of a gesture from a step change +100 ms, which is what it costs.
+
+**Two things that measuring this corrected, and neither was in the brief.**
+Filtering `chord - gap` instead of `gap` took an ordinary open-then-relax from
+contact on 55 frames of 60 to 0 — the filter burned its whole response climbing
+from −60 mm to +15 mm through ground the clamp throws away. And every caliper
+test in `handContacts.test.ts` closed the hand in ONE 16 ms frame, 65 mm of
+finger gap to 2 mm, which is 3.8 m/s of fingertip travel and was only ever
+expressible because depth was unfiltered.
+
+**`platesPickedAfterAMinute` was hit by two chats on the same day from opposite
+sides, and both were right.** `wax-economy` found the STROKE was three seconds,
+too short to find out whether the coat answers, and lengthened it to five — the
+third probe in that file reading its own window. This chat widened the seed set
+and found the gate's statistic — the MINIMUM over four layouts — reads 0 on the
+fifth layout in every configuration either of us measured, before any filter
+existed. The cross is kept on `platesPickedAfterAMinuteBySeed`:
+
+| stroke | depthTau | eight layouts | min of 4 | min of 8 | mean |
+|---|---|---|---|---|---|
+| 3 s | 0 | 4,2,3,0,1,0,0,3 | 0 | 0 | 1.63 |
+| 5 s | 0 | 4,2,6,3,2,0,0,3 | **2** | 0 | 2.50 |
+| 5 s | 90 | 6,0,0,13,0,3,2,0 | 0 | 0 | 3.00 |
+| 8 s | 0 | 4,2,6,3,6,1,0,6 | 2 | 0 | 3.50 |
+
+The quantity scatters 0 to 13 across layouts, so a bound on its lowest tail was
+passing on which four seeds the list happened to hold. It gates the mean now.
+And note what the corrected measurement says about the filter, which is the
+reverse of what the minimum said: at the right stroke length the mean goes UP,
+2.50 → 3.00. The filter does not cost the gesture.
+
+**What this deliberately did NOT do, and what should go next.** The gestures are
+untouched — caliper, fist, summon, roll all decide exactly what they decided
+before. That means the biggest thing between the owner and the toy at the
+shipped lens is still open: **a single hand's caliper cannot reach.** A 190 mm
+hand has to converge on a 37 mm stick and the straddle latch demands the fingers
+start outside it. Now that a hand has a palm and fingers with real extent, the
+obvious jaw pair is thumb against fingers-and-palm rather than thumb against one
+fingertip — which is what a hand actually does — and that is a gesture change
+with a body to build it on. `STRADDLE_TOL`'s units are still wrong and still not
+the lever; see the sweep above.
+
 Still open, and only a camera can close them:
 
 - ~~**The tracker runs at 10 Hz and DECAYS AS YOU PLAY.**~~ Half answered, and
@@ -509,6 +779,51 @@ does have to converge on a 37 mm stick. Physically correct, and considerably
 harder than what the owner's hands have learned. `STRADDLE_TOL` is an absolute
 4 mm and may want to scale with the hand rather than the world.
 
+**`STRADDLE_TOL` has the wrong UNITS, and fixing them is still not the lever.**
+The constant is 4 mm of world length, justified by "tracking noise on a
+fingertip is a few millimetres" — but that noise lives in the image, and a
+fingertip's world position is its image position raycast onto the object's
+plane. One pixel was worth 0.32 mm at the 414 mm frame and is worth 0.64 mm at
+the 817 mm one, so the same 4 mm went from 12.4 px of slack to 6.3 px. It became
+twice as strict the moment the lens was corrected, and nothing said so.
+
+Swept at the lens that now ships, over every capture:
+
+| tol | px | frames reaching `squeeze` | marker-outs |
+|---|---|---|---|
+| 0 mm | 0 | 0 | 20 |
+| 4 mm (shipped) | 6.3 | 0 | 27 |
+| 8 mm | 12.5 | 19 | 32 |
+| 16 mm | 25.1 | 61 | 38 |
+| 48 mm | 75.2 | 178 | 63 |
+
+And expressed as a FRACTION OF THE FRAME — the shape it should take if what it
+defends against is image-space noise — replayed at both lenses:
+
+| fraction | 414 mm | 817 mm | ratio |
+|---|---|---|---|
+| 0.0097 (= the shipped 4 mm at the old frame) | 440 | 19 | 0.04 |
+| 0.02 | 518 | 61 | 0.12 |
+| 0.06 | 1014 | 178 | 0.18 |
+
+**The ratio never approaches 1.** Restoring the same pixel slack does not restore
+the same behaviour, so the units are genuinely wrong and genuinely not the
+mechanism: the four-fold difficulty is the hand's world span having doubled
+against a fixed-size object, and no tolerance recovers that. Correct the units
+because they are incorrect, not because it will fix the squeeze.
+
+**A relaxed hand is now exactly as wide as the stick, and that is new.** The
+inert-pose guard in `handContacts.test.ts` includes "relaxed pinch along the
+stick", fingers at stage ±0.25. At the old frame that was ±28.7 mm, comfortably
+inside a stick whose ends are at ±57.5 mm. At the new frame it is ±57.4 mm — on
+them. So that pose stops being idle and becomes a legitimate lengthwise caliper,
+and it is the ONLY one of the six that fires (verified by attribution, at every
+tolerance above zero). Not a phantom-contact regression: the guard poses are
+lens-coupled too and were chosen against a 414 mm frame. But it says something
+real about the shipped scale — an adult thumb-to-middle span is 100-120 mm and
+the stick is 115 mm, so "a finger at each end" is now the RESTING hand rather
+than a deliberate gesture.
+
 **`rebuild()` degrades the tracker, and it recovers — which names the
 mechanism.** Measured on a fresh page replaying one fixed window, doing nothing
 but calling `setCoating` between measurements:
@@ -530,7 +845,14 @@ straight into this — and it is a far better fit for "портится тем �
 дольше играешь" than the debris hypothesis, which did NOT reproduce (see below).
 
 Not fixed here: `render3d/scene.ts` owns the renderer's lifetime and this task
-does not. The measurement is reproducible in about a minute with
+does not. The best guess to start from, so the next chat does not spend an hour
+on the wrong thing: **the shadow map.** `key.shadow.mapSize.set(2048, 2048)` at
+`scene.ts:377` allocates a 2048x2048 depth target on first render, `dispose()`
+never calls `light.shadow.dispose()`, and the lights are rebuilt with the scene —
+so every `R` leaks one. Ruled out already: the PMREM output IS captured in
+`envTarget` and disposed, and a second `WebGLRenderer` on the same canvas shares
+its context rather than allocating a new one. `forceContextLoss()` appears
+nowhere. The measurement is reproducible in about a minute with
 `__butter.replay` plus `__butter.record`.
 
 **The debris hypothesis did not reproduce.** Three repeats of 0 fallen against
@@ -893,7 +1215,14 @@ silence reads as a broken toy rather than as a reprimand.
 - **EVERY GESTURE TEST IS FED A SYNTHETIC HAND, and green there means the code
   ran, not that the gesture works.** `makeHand()` in `src/input/testing.ts`
   builds landmarks from parameters; its own header admits real captures would be
-  better fixtures. This is not a small caveat: the grab hysteresis in
+  better fixtures. Worse than the header knew: it fills every landmark with the
+  hand's centre and then overwrites only nine of the twenty-one, so every PIP
+  and DIP sits on top of the wrist. A skeleton built from one is not a hand,
+  which is why `handSkeleton.test.ts` is on the recorded fixture throughout. The
+  same hole bit `handContacts.test.ts`'s own `palm()` helper, which set a wrist
+  and a middle knuckle and nothing else — harmless while a palm was one sphere
+  between them, and two spars running to the stage origin the moment it became
+  a plate. This is not a small caveat: the grab hysteresis in
   `handModel.ts` is written, tested and green (`input.test.ts:167`, "holds the
   grab through the hysteresis band") and on a real hand the latch flickers in
   1–3 frame bursts. Every "four verbs reachable and measured" figure that used

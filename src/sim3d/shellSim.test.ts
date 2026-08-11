@@ -175,7 +175,43 @@ describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => 
     }
   }
 
-  function idle(core: CoreLattice, sim: ShellSim, seconds: number): void {
+  /**
+ * Run a fingertip ACROSS the coat, the way a player picks at it.
+ *
+ * Three tests below used to call `disturb` ONCE with a velocity in it, which
+ * measured the speed gate and nothing else — and the speed gate is precisely the
+ * one a 10 Hz tracker fools, because it is handed a per-step delta over a
+ * 120 Hz step. The pick gate now judges the AVERAGED velocity, so a pick is a
+ * sustained drag: a fingertip that has only just arrived has no average yet and
+ * correctly takes nothing.
+ *
+ * 120 mm in 0.8 s — 0.15 m/s, a deliberate stroke, held long enough to be
+ * recognised as one. `PICK_VELOCITY_TAU` is half a second, so a 0.4 s drag only
+ * gets the running average to 0.083 m/s against a line at 0.09, and reports that
+ * a stroke does not pick. That is the window, not the gesture.
+ */
+function drag(
+  core: CoreLattice,
+  sim: ShellSim,
+  u: number,
+  v: number,
+  mm = 120,
+  seconds = 0.8,
+): number {
+  const a = surfacePoint(u, v, DEFAULT_STICK, new Vector3()).add(core.centroid(new Vector3()))
+  const steps = Math.round(seconds / PHYSICS_DT)
+  const step = mm / 1000 / steps
+  const vel = new Vector3(step / PHYSICS_DT, 0, 0)
+  const at = new Vector3()
+  let picked = 0
+  for (let i = 0; i < steps; i++) {
+    at.set(a.x - mm / 2000 + step * i, a.y, a.z)
+    picked += sim.disturb(at, 0.02, vel)
+  }
+  return picked
+}
+
+function idle(core: CoreLattice, sim: ShellSim, seconds: number): void {
     for (let i = 0; i < Math.round(seconds / PHYSICS_DT); i++) {
       core.step(PHYSICS_DT, [])
       sim.step(PHYSICS_DT)
@@ -582,7 +618,11 @@ describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => 
     )
     sim.settle()
 
-    poke(core, sim, 0.5, 0.02, 8, 1.2)
+    // 12 mm, not 8. This test is about WHERE a fallen plate is drawn, so all it
+    // needs is for one to fall — and since every released piece now has to open
+    // GAP_TO_FALL first, single plates included, an 8 mm poke no longer parts
+    // anything far enough to let go. The crush depth does.
+    poke(core, sim, 0.5, 0.02, 12, 1.2)
     idle(core, sim, 1)
     const fallen: number[] = []
     for (let i = 0; i < sim.shardState.length; i++) {
@@ -613,12 +653,54 @@ describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => 
     expect(sim.crackedCount).toBeGreaterThan(5)
   })
 
-  it('drops plates freely when nothing clings', () => {
+  it('drops plates freely when nothing clings, once they have parted', () => {
+    // The second clause is new and it narrows what stickiness 0 promises. Every
+    // released piece now has to open GAP_TO_FALL first, single plates included;
+    // the exemption that let a lone plate leave without showing anything was
+    // where most of a session's coat went (see `updateComponents`). So a shallow
+    // poke that is then released drops nothing, because nothing ever parted —
+    // and a working squeeze still drops plates, which is what this asserts.
     const { core, sim } = buildFalling()
     sim.setStickiness(0)
-    for (let i = 0; i < 4; i++) poke(core, sim, 0.5, 0.02, 7)
+    for (let i = 0; i < 4; i++) poke(core, sim, 0.5, 0.02, 12)
     idle(core, sim, 3)
     expect(sim.fallenCount).toBeGreaterThan(0)
+  })
+
+  it('will not pick for a contact that shakes without going anywhere', () => {
+    // THE tracker gate, and the mechanism behind "the coating is a ten-second
+    // resource". `main.ts` divides the change in contact position by one 120 Hz
+    // step while landmarks arrive at 10 Hz, so a fingertip that is merely
+    // shaking hands the pick path 0.72 m/s once every twelve steps. Measured on
+    // the play rig before PICK_TRAVEL existed, that alone took 67.5 of 90 plates
+    // in ten seconds; the shake has to take none.
+    const { core, sim } = buildFalling()
+    sim.setStickiness(1)
+    for (let i = 0; i < 3; i++) poke(core, sim, 0.5, 0.02, 7)
+    idle(core, sim, 2)
+
+    const a = surfacePoint(0.5, 0.02, DEFAULT_STICK, new Vector3())
+    a.add(core.centroid(new Vector3()))
+    // Six millimetres per tracker update, the CAMERA-01 figure, resampled every
+    // twelve steps and never accumulating — which is exactly what a hand that
+    // is not going anywhere looks like to a 10 Hz tracker.
+    const rng = seeded(31337)
+    const at = new Vector3().copy(a)
+    const prev = new Vector3().copy(a)
+    const vel = new Vector3()
+    let picked = 0
+    // A hundred tracker updates is ten seconds of shaking at 10 Hz.
+    for (let i = 0; i < 100; i++) {
+      const z = rng() * 2 - 1
+      const th = rng() * Math.PI * 2
+      const r = Math.sqrt(Math.max(0, 1 - z * z)) * 0.006
+      at.set(a.x + r * Math.cos(th), a.y + r * Math.sin(th), a.z + z * 0.006)
+      vel.copy(at).sub(prev).multiplyScalar(1 / PHYSICS_DT)
+      prev.copy(at)
+      picked += sim.disturb(at, 0.02, vel)
+    }
+    expect(picked).toBe(0)
+    expect(sim.fallenCount).toBe(0)
   })
 
   it('lets a moving contact pick a clinging plate off', () => {
@@ -630,11 +712,9 @@ describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => 
     idle(core, sim, 2)
     expect(sim.fallenCount).toBe(0)
 
-    // Drag across the cracked patch. A press alone must not do this, so the
-    // velocity is what makes it a pick.
-    const p = surfacePoint(0.5, 0.02, DEFAULT_STICK, new Vector3())
-    p.add(core.centroid(new Vector3()))
-    const picked = sim.disturb(p, 0.02, new Vector3(0.4, 0, 0))
+    // Drag across the cracked patch. A press alone must not do this, and
+    // neither must a fingertip that merely arrived fast — see `drag`.
+    const picked = drag(core, sim, 0.5, 0.02)
     expect(picked).toBeGreaterThan(0)
     expect(sim.fallenCount).toBeGreaterThan(0)
   })
@@ -662,9 +742,7 @@ describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => 
     for (let i = 0; i < 3; i++) poke(core, sim, 0.5, 0.02, 7)
     idle(core, sim, 2)
 
-    const p = surfacePoint(0.5, 0.02, DEFAULT_STICK, new Vector3())
-    p.add(core.centroid(new Vector3()))
-    sim.disturb(p, 0.02, new Vector3(0.4, 0, 0))
+    drag(core, sim, 0.5, 0.02)
     // `disturb` runs BETWEEN steps, which is how main.ts drives it, so its
     // events have to survive into the next step's batch. They did not: step()
     // cleared the queue on entry and every pick sound was discarded unheard.

@@ -162,6 +162,59 @@ const TAU_RELAX = 2.0
  */
 const HELD_RELAX_SPEEDUP = 20
 
+/**
+ * How much of a severed piece has to still be stuck for the piece to stay on.
+ *
+ * `majority` — a piece goes once fewer than half its plates cling. `any` — one
+ * clinging plate anchors the whole piece, which is what shipped before the ring
+ * router. The two are OPPOSITE FUNCTIONS OF SIZE at a fixed cling probability
+ * p: `any` holds a k-plate piece with probability 1-(1-p)^k, which rises to 1
+ * with size, while `majority` holds it with P(Binomial(k,p) >= k/2), which for
+ * p < 0.5 falls to 0 with size. At the shipped p = 0.35 they part company
+ * exactly where the ring router put the pieces.
+ *
+ * This is a switch and not a knob because the two were measured against each
+ * other; see `playProbe.ts` and the numbers in NEXT.md §4.
+ */
+export type ClingHold = 'majority' | 'any'
+
+/**
+ * What a moving contact takes off the coat.
+ *
+ * `flake` — one piece per pick, the nearest, and only for a fingertip whose
+ * AVERAGED velocity clears PICK_SPEED. `sweep` — every cracked plate inside the
+ * reach, on any contact above PICK_SPEED, which is what shipped and what turned
+ * a 10 Hz tracker's shake into a harvester. Kept switchable for the same reason
+ * `ClingHold` is: the two were measured against each other, and the number that
+ * says so has to stay reproducible.
+ */
+export type PickRule = 'flake' | 'sweep'
+
+/**
+ * What `ShellSim` remembers about one fingertip between calls to `disturb`.
+ *
+ * It has to remember anything at all because contacts carry no identity —
+ * `main.ts` rebuilds the array every substep and matches by nearest neighbour
+ * to get a velocity out of them — and because the single most useful fact about
+ * a fingertip, whether it is going anywhere, cannot be read from one frame of
+ * a signal that arrives at a twelfth of the frame rate.
+ */
+interface PickAnchor {
+  /** Where it was last seen. Used only to match it to itself next call. */
+  x: number
+  y: number
+  z: number
+  /** Velocity averaged over PICK_VELOCITY_TAU. THE hand speed. */
+  vx: number
+  vy: number
+  vz: number
+  /** Where it last took a flake, and whether it has taken one at all. */
+  lx: number
+  ly: number
+  lz: number
+  lifted: boolean
+}
+
 export const SHARD_INTACT = 0
 /**
  * Unbonded from at least one neighbour, but still riding the core.
@@ -180,8 +233,19 @@ export const SHARD_INTACT = 0
 export const SHARD_CRACKED = 1
 export const SHARD_FALLING = 2
 
-/** Gap at which a cracked plate finally lets go, metres. */
-const GAP_TO_FALL = 0.0015
+/**
+ * Gap at which a cracked plate finally lets go, metres.
+ *
+ * Left at 1.5. Raising it is the obvious lever on how long the coat lasts and it
+ * measures well on that alone — 3.5 mm takes sixty seconds of play from 38.3
+ * plates left to 51.0 — but it is bought from the wrong account: the same sweep
+ * takes `releaseProbe`'s largest unaided release at 8 mm/2 s from 5,9,20,6 to
+ * 11,0,0,6, i.e. two of four layouts stop releasing a sheet at all. A static
+ * squeeze does not open 3.5 mm of boundary gap, so the piece the ring router
+ * cut is left sitting there. Lifetime has to come from somewhere that is not the
+ * sheet.
+ */
+const GAP_TO_FALL = 0.002
 
 /**
  * How hard a fingertip has to be moving to knock a plate loose, m/s.
@@ -189,8 +253,123 @@ const GAP_TO_FALL = 0.0015
  * Below this a contact resting on the shell is just a press; above it, it is a
  * pick. Set so that deliberately dragging a finger across the surface picks,
  * and holding still while the object settles under it does not.
+ *
+ * IT DOES NOT DO THAT ON ITS OWN, and the reason is that the speed it is handed
+ * is not a hand speed. `main.ts:770` divides the change in contact position by
+ * PHYSICS_DT — one 120 Hz step — while the tracker delivers new landmarks at
+ * 10 Hz (`CAMERA-01` Q2, read off the HUD on every sampled frame of both
+ * recordings). So a fingertip that is merely shaking sits still for eleven steps
+ * and then jumps a whole tracker interval's worth in one, and 6 mm in 1/120 s
+ * reads as 0.72 m/s. Measured on the play rig: with the shake turned off, the
+ * pick path fires on ZERO of 1200 contact-steps of an ordinary squeeze — the
+ * caliper closes 12 mm in 0.4 s, which is 0.030 m/s and under this line — and
+ * with the shake turned on it fires on 7.9 % of them and takes 78.5 of 90
+ * plates in ten seconds, which is CAMERA-01's 84 to within the layout spread.
+ * Every pick in the live app is aliasing.
+ *
+ * SO BOTH THE QUANTITY AND THE LINE MOVED. The quantity is now the velocity
+ * averaged over PICK_VELOCITY_TAU, which is a hand speed rather than a sampling
+ * artefact; and the line is 0.09 rather than 0.05, because measured on that
+ * quantity an ordinary squeeze is not far below the old one:
+ *
+ *   the tracker's shake, averaged      ~0.023 m/s
+ *   the caliper closing                 0.030      12 mm in 0.4 s
+ *   both at once                       ~0.053      <- clears 0.05. It leaked.
+ *   a deliberate stroke                 0.150
+ *
+ * 0.05 was chosen against instantaneous speed and there was never a version of
+ * this that worked, because closing two fingers on something IS motion — the
+ * separation is between 0.053 and 0.150 and nothing else. Measured at 0.05 with
+ * the averaging in place, sixty seconds of play still picked 49 of 90 plates.
+ * At 0.09 the same minute picks 9.5, a thirty-second shaky hold picks 0, and a
+ * deliberate stroke still lifts flakes — see `playProbe.test.ts`.
  */
-const PICK_SPEED = 0.05
+export const PICK_SPEED = 0.09
+/**
+ * Averaging time for a contact's velocity before PICK_SPEED is applied to it,
+ * seconds.
+ *
+ * THE fix, and it is one line of arithmetic. A shake and a stroke are not
+ * separable by instantaneous speed at all — the tracker hands both to
+ * `disturb` as the same 0.72 m/s spike once every twelve steps — but they are
+ * trivially separable by MEAN velocity, because a shake is zero-mean and a
+ * stroke is not. Averaging the VECTOR rather than the magnitude is what does
+ * it:
+ *
+ *   the tracker's shake     6 mm steps in random directions   -> ~0.02 m/s
+ *   the caliper closing     12 mm in 0.4 s                    ->  0.030 m/s
+ *   a deliberate stroke     15 mm per tracker update          ->  0.150 m/s
+ *
+ * HOW LONG IS SET BY THE CONTACT COUNT, and that is the one place this file
+ * had to be made to outlive the hand model. The shake's average is a random
+ * walk, so its magnitude falls as the window lengthens — roughly the per-update
+ * 0.06 m/s over the square root of the updates in the window — and the chance of
+ * a spurious pick is a TAIL of that, once per contact. More fingertips, more
+ * rolls of the same dice. Measured, plates picked during a twenty-second shaky
+ * hold, against caliper pairs (two spheres each):
+ *
+ *          1 pair   2 pairs   3 pairs   4 pairs    a deliberate stroke
+ *   0.35     0         0         2         9         8, 2, 3, 12
+ *   0.50     0         0         0         0         1, 2, 3,  3
+ *   0.70     0         0         0         0         0, 0, 1,  0   <- gesture dead
+ *
+ * 0.35 was tuned against today's four contacts and would have broken the moment
+ * the hand grew or shrank; 0.70 averages the gesture away with the noise. Half a
+ * second holds from two spheres to eight, which brackets both the twelve
+ * `handContacts` can produce today and the fewer-than-six the capsule rig is
+ * expected to.
+ *
+ * TWO EARLIER ATTEMPTS ARE RECORDED HERE because they are the obvious ones and
+ * both died on measurement. Raising PICK_SPEED cannot work at all: the spike is
+ * 0.72 m/s and no threshold under that survives a stroke. Requiring net
+ * DISPLACEMENT from a low-passed anchor is the next idea and it is unstable —
+ * the line has to clear a squeeze-plus-shake at ~16 mm and stay under a stroke
+ * at ~30 mm, and every value between either leaked (20 mm still picked 29 of 90
+ * plates in a minute) or killed the gesture outright (24 mm picked 0). It also
+ * has to sit under whatever radius says "same fingertip", which a fast hand then
+ * exceeds, orphaning its own anchor and starting over. Mean velocity has none of
+ * those couplings.
+ */
+const PICK_VELOCITY_TAU = 0.5
+/**
+ * How far the fingertip must move between one flake and the next, metres.
+ *
+ * A pace, not a discriminator — PICK_VELOCITY_TAU is the discriminator. Without
+ * it a stroke satisfies the speed test on every one of the 120 steps per second
+ * it is moving, and takes 120 flakes a second. One plate at the shipped
+ * 90-plate layout is about 12 mm across, and that is the honest unit: to lift
+ * the next flake you have to be over it.
+ */
+const PICK_SPACING = 0.012
+/**
+ * How far apart two contacts have to be to be different fingertips, metres.
+ * The same 30 mm `main.ts:768` uses to decide the same question.
+ *
+ * Sharing one is no longer harmful, which is why this can simply be the app's
+ * own number: an anchor now carries a VELOCITY, and the two fingertips of one
+ * caliper are moving together, so a shared anchor holds the right answer for
+ * both. The displacement version could not say that — there, sharing was the
+ * whole bug.
+ */
+const PICK_ANCHOR_MATCH = 0.03
+/**
+ * Fingertips tracked at once.
+ *
+ * THE ONE NUMBER HERE THAT THE HAND MODEL CAN INVALIDATE, so it is set above
+ * both models rather than to either. Today `handContacts` can put up to twelve
+ * independent `SphereContact`s on the object — five fingertips per hand through
+ * two caliper pairs, plus palms — and the hand-body work replacing them with a
+ * capsule rig expects fewer than six. Eight would have been right for the
+ * second and would thrash on the first: an over-full list evicts the oldest
+ * anchor, and a fingertip whose anchor was evicted comes back with no history,
+ * which is the one state in which this file cannot tell a shake from a stroke.
+ *
+ * Sixteen is above both. It is a ceiling and not a tuning: nothing about the
+ * behaviour changes while the list is not full, so raising it cannot cost
+ * anything and lowering it can.
+ */
+const MAX_PICK_ANCHORS = 16
+
 /** How hard a pick throws what it dislodges. */
 const PICK_IMPULSE = 0.35
 
@@ -327,6 +506,10 @@ export class ShellSim {
   private readonly cling: Uint8Array
   /** 0 = every plate drops freely, 1 = none drop unless picked at. */
   private stickiness: number
+  /** Which adhesion rule decides whether a severed piece leaves. See ClingHold. */
+  private clingHold: ClingHold = 'majority'
+  /** What a moving contact takes. See PickRule. */
+  private pickRule: PickRule = 'flake'
 
   /** 1 - ductility. Soft wax at 0.80 fatigues five times slower than hard wax. */
   private readonly brittle: number
@@ -346,6 +529,8 @@ export class ShellSim {
   private readonly compSize: Int32Array
   /** Live cuts. Each carries the piece it is freeing. */
   private rings: Ring[] = []
+  /** One per fingertip in play. See `trackContact`. */
+  private pickAnchors: PickAnchor[] = []
 
   readonly events: FractureEvent[] = []
   /** Reused every frame; one entry per live piece of the core. */
@@ -412,6 +597,7 @@ export class ShellSim {
     this.bondPeak.fill(0)
     this.rollCling()
     this.rings = []
+    this.pickAnchors = []
     this.freed.fill(0)
     for (let i = 0; i < this.shell.shards.length; i++) this.parent[i] = i
     this.events.length = 0
@@ -1165,8 +1351,10 @@ export class ShellSim {
       //
       // One clinging plate used to anchor a whole component, and that is why
       // sheets never came off however well the crack enclosed them. It is
-      // arithmetic: hard wax clings at 0.35, so the chance a 24-plate component
-      // contains no clinging plate at all is 0.65^24, about two in ten thousand.
+      // arithmetic: hard wax clung at 0.35 when this was written, so the chance
+      // a 24-plate component contains no clinging plate at all is 0.65^24, about
+      // two in ten thousand — and at today's 0.45 it is 0.55^24, one in a
+      // hundred thousand. The argument gets stronger, not weaker.
       // Measured on the shipping build, the largest component of a squeeze was
       // 24 plates with a widest boundary gap of 4.25 mm against a GAP_TO_FALL of
       // 1.5 — long past ready to leave — and held by six of its own plates.
@@ -1176,12 +1364,34 @@ export class ShellSim {
       // component goes when fewer than half of it is still stuck. At full
       // stickiness every plate clings, the fraction is 1, and nothing leaves
       // unaided — which is what that mode is for.
-      if (clings[root]! * 2 >= size[root]!) continue
+      if (this.clingHold === 'any' ? clings[root]! > 0 : clings[root]! * 2 >= size[root]!) continue
       if (!cracked[root]) continue
-      // A piece of one plate with no closed bonds left is held by adhesion
-      // alone and goes as soon as the core stops supporting it; a piece with
-      // any internal bond has to have visibly parted first.
-      if (size[root]! > 1 && widest[root]! <= GAP_TO_FALL) continue
+      // EVERY piece has to have visibly parted first, one plate included.
+      //
+      // The exemption that used to sit here — "a piece of one plate with no
+      // closed bonds left is held by adhesion alone and goes as soon as the core
+      // stops supporting it" — is true about adhesion and wrong about what the
+      // player sees, because it is the single-plate case that carries the coat
+      // away. Measured on the play rig (`playProbe.ts`, 90 plates, a 12 mm
+      // caliper, four layout seeds, sixty seconds of squeezing), A/B with the
+      // pick path already fixed — plates still on the object, and in brackets
+      // what the release rule dropped:
+      //
+      //   adhesion   singles exempt    gap for all
+      //     0.35      28.5 (54.8)      39.0 (44.3)
+      //     0.45      38.5 (45.3)      45.8 (38.0)
+      //     0.55      48.8 (36.5)      53.5 (31.8)
+      //
+      // Nothing about the exemption was load-bearing for a SHEET, and the same
+      // sweep says so: `releaseProbe`'s largest unaided release at 8 mm/2 s
+      // reads 5,9,20,6 either way at both 0.35 and 0.45, because a multi-plate
+      // piece already had to open the gap. The exemption's entire effect was to
+      // let the one case that produces most of the loss leave without showing
+      // the player anything, and removing it costs the sheet nothing.
+      //
+      // It does narrow what `setStickiness(0)` promises: plates still drop
+      // freely, but only once they have parted. See the gate that says so.
+      if (widest[root]! <= GAP_TO_FALL) continue
       let group = byRoot.get(root)
       if (!group) byRoot.set(root, (group = []))
       group.push(i)
@@ -1332,6 +1542,16 @@ export class ShellSim {
     return this.stickiness
   }
 
+  /** Swap the adhesion rule. Exists so the two can be measured against each other. */
+  setClingHold(rule: ClingHold): void {
+    this.clingHold = rule
+  }
+
+  /** Swap the pick rule, for the same reason. See PickRule. */
+  setPickRule(rule: PickRule): void {
+    this.pickRule = rule
+  }
+
   /**
    * Pick at the shell and knock the loose pieces about.
    *
@@ -1341,14 +1561,25 @@ export class ShellSim {
    * way a clinging plate ever comes away. A plate already lying on the tray is
    * woken and shoved, so debris stops being scenery.
    *
-   * `velocity` is the contact's own, in m/s; below PICK_SPEED nothing happens,
-   * so resting a fingertip on the shell is still a press and not a demolition.
+   * `velocity` is the contact's own, in m/s. Whether it counts as a pick is
+   * decided from its AVERAGE over PICK_VELOCITY_TAU rather than from the value
+   * of this one call, which at a 10 Hz tracker against a 120 Hz sim is a spike
+   * and not a hand speed. Shoving fallen debris about still goes on the
+   * instantaneous value: that is scenery, and a shake may fairly rattle it.
    */
   disturb(point: Vector3, radius: number, velocity: Vector3): number {
     const speed = velocity.length()
-    if (speed < PICK_SPEED) return 0
+    const sweep = this.pickRule === 'sweep'
+    // BEFORE the early-out, always: the average is only right if it sees every
+    // step, and the steps a shaking fingertip spends holding still are most of
+    // what makes its average zero.
+    const anchor = sweep ? null : this.pickingAnchor(point, velocity)
+    const picking = sweep ? speed >= PICK_SPEED : anchor !== null
+    if (!picking && speed < PICK_SPEED) return 0
     let touched = 0
     const r2 = radius * radius
+    let nearest = -1
+    let nearestD2 = Infinity
 
     for (let i = 0; i < this.shell.shards.length; i++) {
       const state = this.shardState[i]
@@ -1363,44 +1594,30 @@ export class ShellSim {
       const dx = px - point.x
       const dy = py - point.y
       const dz = pz - point.z
-      if (dx * dx + dy * dy + dz * dz > r2) continue
+      const d2 = dx * dx + dy * dy + dz * dz
+      if (d2 > r2) continue
 
       if (state === SHARD_CRACKED) {
-        // BRUSHING A SEVERED SHEET LIFTS THE SHEET.
+        // ONE FLAKE PER PICK, and it is the nearest one.
         //
-        // This is the answer to the one thing the ring router does not fix. A
-        // squeeze routinely cuts far more coat free than it drops — measured on
-        // the fatigue rig, 5126 mm², 38% of the coat, severed with three plates
-        // fallen — because release needs a 1.5 mm gap AND fewer than half the
-        // piece's plates clinging, and a fingertip poke opens neither. Measured
-        // at 6 mm over four layout seeds, the biggest piece cut free but still
-        // sitting there was 6, 47, 6 and 8 plates, and on seed 31337 that
-        // 8-plate piece never fell at all, even after four seconds.
+        // This loop used to take EVERY cracked plate inside the reach, and the
+        // reach is `c.radius * 1.6` = 17.6 mm against a 90-plate layout whose
+        // plates are about 12 mm across — three plates deep in every direction.
+        // So a single brush harvested a patch rather than lifting a flake, and
+        // at the tracker's 10 Hz that happened ten times a second. Measured on
+        // the play rig, ten seconds of ordinary squeezing took 78.5 of 90
+        // plates, every one of them through this branch.
         //
-        // So the player brushes it, which is what the reference footage is full
-        // of. Picking at a plate that is part of an already-severed piece must
-        // take the whole piece, not pick it apart one plate at a time — that is
-        // precisely what the compound body in `release` exists for.
-        if (this.freed[i]) {
-          const root = this.findRoot(i)
-          const group: number[] = []
-          for (let k = 0; k < this.shell.shards.length; k++) {
-            if (this.shardState[k] !== SHARD_CRACKED) continue
-            if (this.findRoot(k) === root) group.push(k)
-          }
-          if (group.length > 1) {
-            for (const k of group) this.cling[k] = 0
-            if (this.release(group, velocity)) {
-              touched += group.length
-              continue
-            }
-          }
+        // Levering one flake off at a time is also what the reference footage
+        // shows, and it is what the sound was built for: `release` already
+        // emits ONE event for a whole piece.
+        if (sweep) {
+          if (picking) touched += this.lift(i, velocity)
+        } else if (picking && d2 < nearestD2) {
+          nearestD2 = d2
+          nearest = i
         }
-        // Picked off. Clear cling first or detach() would be undone next frame.
-        this.cling[i] = 0
-        this.detach(i, velocity)
-        touched++
-      } else if (this.debris?.ready) {
+      } else if (speed >= PICK_SPEED && this.debris?.ready) {
         if (this.debris.nudge(i, velocity, PICK_IMPULSE)) touched++
         else if (
           !this.debris.isLive(i) &&
@@ -1416,7 +1633,118 @@ export class ShellSim {
         }
       }
     }
+
+    if (nearest >= 0) {
+      // The spacing is spent on a flake, not on empty air: a finger that
+      // crosses bare butter arrives at the coat still able to lift something.
+      if (anchor) {
+        anchor.lx = point.x
+        anchor.ly = point.y
+        anchor.lz = point.z
+        anchor.lifted = true
+      }
+      touched += this.lift(nearest, velocity)
+    }
     return touched
+  }
+
+  /**
+   * Take one flake: the plate under the finger, or the whole piece it belongs
+   * to. Returns how many plates left.
+   */
+  private lift(nearest: number, velocity: Vector3): number {
+    // BRUSHING A SEVERED SHEET LIFTS THE SHEET.
+    //
+    // This is the answer to the one thing the ring router does not fix. A
+    // squeeze routinely cuts far more coat free than it drops — measured on
+    // the fatigue rig, 5126 mm², 38% of the coat, severed with three plates
+    // fallen — because release needs a 1.5 mm gap AND fewer than half the
+    // piece's plates clinging, and a fingertip poke opens neither. Measured
+    // at 6 mm over four layout seeds, the biggest piece cut free but still
+    // sitting there was 6, 47, 6 and 8 plates, and on seed 31337 that
+    // 8-plate piece never fell at all, even after four seconds.
+    //
+    // So the player brushes it, which is what the reference footage is full
+    // of. Picking at a plate that is part of an already-severed piece must
+    // take the whole piece, not pick it apart one plate at a time — that is
+    // precisely what the compound body in `release` exists for. The piece is
+    // one flake however many plates it holds, so this is still one pick.
+    if (this.freed[nearest]) {
+      const root = this.findRoot(nearest)
+      const group: number[] = []
+      for (let k = 0; k < this.shell.shards.length; k++) {
+        if (this.shardState[k] !== SHARD_CRACKED) continue
+        if (this.findRoot(k) === root) group.push(k)
+      }
+      if (group.length > 1) {
+        for (const k of group) this.cling[k] = 0
+        if (this.release(group, velocity)) return group.length
+      }
+    }
+    // Picked off. Clear cling first or detach() would be undone next frame.
+    this.cling[nearest] = 0
+    this.detach(nearest, velocity)
+    return 1
+  }
+
+  /**
+   * Follow one fingertip, and say whether it is picking.
+   *
+   * Two conditions, and they answer different questions. PICK_SPEED against the
+   * AVERAGED velocity asks "is this hand going anywhere" — a shake is zero-mean
+   * and fails it however fast the tracker makes it look. PICK_SPACING asks "has
+   * it reached the next flake" — without it a stroke would satisfy the first
+   * condition on all 120 steps per second that it is moving.
+   *
+   * A fingertip seen for the first time takes nothing, whatever it is doing:
+   * its average is zero because it has no history, which is the right answer
+   * for something that has only just arrived.
+   */
+  private pickingAnchor(point: Vector3, velocity: Vector3): PickAnchor | null {
+    let best: PickAnchor | null = null
+    let bestD2 = PICK_ANCHOR_MATCH * PICK_ANCHOR_MATCH
+    for (const a of this.pickAnchors) {
+      const d2 = (a.x - point.x) ** 2 + (a.y - point.y) ** 2 + (a.z - point.z) ** 2
+      if (d2 < bestD2) {
+        bestD2 = d2
+        best = a
+      }
+    }
+    if (!best) {
+      // Oldest out first, so a hand working right across the object cannot fill
+      // the list with anchors it has left behind and then stop picking.
+      if (this.pickAnchors.length >= MAX_PICK_ANCHORS) this.pickAnchors.shift()
+      this.pickAnchors.push({
+        x: point.x,
+        y: point.y,
+        z: point.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        lx: point.x,
+        ly: point.y,
+        lz: point.z,
+        lifted: false,
+      })
+      return null
+    }
+
+    const follow = PHYSICS_DT / PICK_VELOCITY_TAU
+    best.vx += (velocity.x - best.vx) * follow
+    best.vy += (velocity.y - best.vy) * follow
+    best.vz += (velocity.z - best.vz) * follow
+    best.x = point.x
+    best.y = point.y
+    best.z = point.z
+
+    const mean2 = best.vx * best.vx + best.vy * best.vy + best.vz * best.vz
+    if (mean2 < PICK_SPEED * PICK_SPEED) return null
+    if (best.lifted) {
+      const moved =
+        (best.lx - point.x) ** 2 + (best.ly - point.y) ** 2 + (best.lz - point.z) ** 2
+      if (moved < PICK_SPACING * PICK_SPACING) return null
+    }
+    return best
   }
 
   /** Plates that are cracked but still attached — the visible crack network. */
