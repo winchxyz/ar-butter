@@ -66,6 +66,21 @@ must be able to tell a measurement from a guess.
 **6. Do not stop early.** The user has said this four times, escalating. Finish
 the whole task; an empty task list is not a stopping condition either.
 
+**7. On how it FEELS in the hand, the owner is the instrument and the console is
+the approximation.** Numbers can explain a complaint or locate its cause. They
+cannot overrule it. This habit exists because the curator broke it: told that
+the gestures were unusable, it called that "evidence, not a measurement", waited
+for a frame-by-frame analysis, and then — because that analysis measured
+*whether the caliper latched* rather than *whether the object was controllable*
+— reported back that the gestures worked. Both were true and the second was
+useless. The same recording, read again with the complaint taken as given, held
+the answer all along: the latch flickers in 1–3 frame bursts, the tracker runs
+at 10 Hz and decays to 9 as debris accumulates, and the object is dragged by
+12 of its 425 nodes. This is habit 4 — check the metric, not just the code —
+turned on a person instead of a gate, and it cost a day. When the owner reports
+how something behaves under their own hands, that report IS the measurement;
+the job is to find the mechanism, never to litigate the symptom.
+
 ---
 
 ## The state of it
@@ -87,9 +102,50 @@ the whole task; an empty task list is not a stopping condition either.
 
 ### Known broken or unfinished, in the order I would take them
 
-1. **Sheets still do not come off whole — and this one is fully designed, so
-   dispatch it first.** The plan is `docs/RING-PLAN.md`, produced by a
-   sixteen-agent pass and kept verbatim. Do not re-derive it.
+**This order was rewritten after the owner played the build on a real camera for
+an hour and two screen recordings were scanned frame by frame
+(`docs/CAMERA-01.md`, 5827 frames, every one decoded). It inverted the
+priorities. What follows is what that measured, not what the plan predicted.**
+
+1. **The object does not obey the hands, and that outranks everything about the
+   wax.** The owner's words: cannot move it properly, cannot grab it reliably,
+   cannot turn it at all, everything lags, and the times it worked were
+   accidents. Every one has a located mechanism, and none of them is a tuning
+   slip:
+   - **Turning is not implemented.** `OrientationAccumulator` has four green
+     tests and **zero production callers**, while `README.md` sells the gesture
+     ("a fist in each hand … turn them to twist it").
+   - **Tearing can happen exactly once, ever.** `core.ts:441`,
+     `/** True once anything has broken, so nucleation only ever happens once. */`
+     A half can never be torn again.
+   - **A grip drags 12 of 425 nodes** through a force- and rate-limited spring
+     (`core.ts:2067`, `:143`), so 20 mm requested delivers 9 mm and a soft body
+     stretches instead of travelling. `NEXT.md` §1b already names the fix —
+     accelerate the whole body — and nobody did it.
+   - **The grab latch flickers in 1–3 frame bursts** (`CAMERA-01` Q4). The
+     hysteresis that should prevent this is written AND green
+     (`input.test.ts:167`) — because every test in that area is fed synthetic
+     poses from `makeHand()`. See trap 1 below.
+   - **The tracker runs at 10 Hz and decays with play**: 15 Hz on a pristine
+     shell, 10 during collapse, 9 with 77 pieces on the floor, while the render
+     holds 60 fps on every single frame. The low-fps explanation is refuted.
+   - **The stick renders about 2.0× oversized.** Stick-length over hand-length
+     measures 1.21 against a true 0.605; the real frame at the hand is
+     766–867 mm where `AR_DISTANCE`/`AR_HORIZONTAL_FOV` assume 414 mm. The
+     renderer is doing exactly what those two constants ask — it is not a bug in
+     the code, it is two wrong numbers.
+2. **The coating is a ten-second resource and then the toy is inert.** Measured:
+   0 → 77 plates gone in ~10 s, then every shell counter frozen for the last
+   44 s of one recording and 23 s of the other. The player spends most of a
+   session squeezing a bare stick. Prime suspect, unproven: `main.ts` calls
+   `disturb` every frame for any contact above 0.05 m/s — the test rig sheds 3
+   plates where the live app sheds 84.
+3. **Sheets now come off whole — this is BUILT, do not dispatch it again.** The
+   plan is `docs/RING-PLAN.md`, kept verbatim, and it was implemented in full
+   (ring router, compound release body, arris fix) plus the measuring instrument
+   `src/sim3d/releaseProbe.ts`. Confirmed: §1's baseline reproduces to the digit
+   at `bd6965a` and does NOT describe what came after it. Note the change makes
+   item 2 worse, not better: bigger pieces spend the same ten-second budget.
 
    The diagnosis: the crack opens a MESH, not a curve. 84 open bonds forming
    117 junctions and 40 independent cycles, none of which encloses a region — it
@@ -153,6 +209,24 @@ measurement task and it should end with a number, not a fix.
 ---
 
 ## Traps that have already cost time
+
+- **`__butter.angles()` spent an unknown period showing ONE view eight times,
+  and habit 2 rests on it.** The eight JPEGs it wrote were byte-identical — one
+  md5 across the set — because it moved the camera and then called
+  `capture → resize → applyLens`, which re-asserted the locked-off shot before
+  anything was drawn. Two separate chats found it independently on the same day,
+  both by checking pixel buffers rather than by looking. It is fixed, and it now
+  fingerprints its own captures and throws if they all hash alike. **Every
+  visual sign-off taken before that fix saw the front, eight times.** If you
+  ever see eight identical files again, that is a regression, not normal.
+- **Every test of a hand gesture is fed a synthetic hand.** `makeHand()` in
+  `src/input/testing.ts` builds landmarks from parameters, and the file's own
+  header admits real captures would be better fixtures. So a green test in
+  `input.test.ts` / `handContacts.test.ts` proves the code path runs, not that
+  the gesture works — grab hysteresis is green and flickers on a real hand, and
+  every "all four verbs are reachable and measured" number in `NEXT.md` §4 came
+  through this door. Treat green there as untested until a recorded-landmark
+  fixture exists.
 
 - **Background agents write into this working tree, and one of them reverted
   mine.** A finished change was measured, and by the time it was committed the
