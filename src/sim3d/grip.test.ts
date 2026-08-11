@@ -51,21 +51,23 @@ function liftRig() {
  * moves. `held` is the same body 2 s later with the target stationary, which
  * separates lag that catches up from sag that never does.
  */
-function deliveredLift(mm: number): { moving: number; held: number } {
+function deliveredLift(mm: number, up = true): { moving: number; held: number } {
   const core = liftRig()
   const c = core.centroid(new Vector3())
-  const y0 = c.y
+  const axis = up ? 1 : 0
+  const start = up ? c.y : c.x
   // The ordinary pick-up's own numbers: 22 mm reach, 12x body weight.
   if (!core.addGrip(0, c.x, c.y, c.z, 0.022, 12)) throw new Error('grip found nothing')
   const n = Math.round(3 / PHYSICS_DT)
+  const read = () => (core.centroid(new Vector3()).getComponent(axis) - start) * 1000
   for (let i = 0; i < n; i++) {
-    core.moveGrip(0, c.x, c.y + (mm / 1000) * ((i + 1) / n), c.z)
+    const t = (mm / 1000) * ((i + 1) / n)
+    core.moveGrip(0, up ? c.x : c.x + t, up ? c.y + t : c.y, c.z)
     core.step(PHYSICS_DT, [])
   }
-  const moving = (core.centroid(new Vector3()).y - y0) * 1000
+  const moving = read()
   for (let i = 0; i < Math.round(2 / PHYSICS_DT); i++) core.step(PHYSICS_DT, [])
-  const held = (core.centroid(new Vector3()).y - y0) * 1000
-  return { moving, held }
+  return { moving, held: read() }
 }
 
 /**
@@ -254,6 +256,7 @@ describe('the hand moves the body', () => {
     const a = deliveredLift(20)
     const mid = deliveredLift(40)
     const b = deliveredLift(60)
+    const side = deliveredLift(20, false)
     // Three points, because two cannot tell a lag from a sag and the difference
     // decides the fix. A proportional shortfall is the body arriving late; a
     // CONSTANT one is the body hanging a fixed distance below the hand forever,
@@ -268,6 +271,7 @@ describe('the hand moves the body', () => {
           ` deficit ${(mm - r.moving).toFixed(1)}mm`,
       )
     }
+    console.log(`carry 20mm sideways -> ${side.moving.toFixed(1)}mm`)
     // A grip that binds 12 of 425 nodes drags the body by its middle: the held
     // material goes where the hand asks and the other 413 nodes follow through
     // the internal constraints, arriving late and short. Measured before the
@@ -276,6 +280,42 @@ describe('the hand moves the body', () => {
     // The shortfall must not be a fixed toll either. 60 mm delivering the same
     // 9 mm would mean the hand's reach, not its speed, was the thing lost.
     expect(b.moving).toBeGreaterThan(42)
+
+    // Sideways, which is the verb the owner actually used — "не могу нормально
+    // двигать" is dragging it about, not lifting it. Measured with the carry
+    // disabled: 10.7 mm of a requested 20, against 9.0 mm upward.
+    //
+    // This is NOT the gravity-free control it looks like, and it is worth saying
+    // so: a sideways move drags the stick along the tray against a static
+    // friction of 0.9, so it is short for its own reason rather than for the
+    // spring's. What says the vertical 11 mm is a sag is the arithmetic — a
+    // constant deficit at 20, 40 and 60 mm, no recovery after two seconds of
+    // holding, and g/w^2 = 9.9 mm for the 5 Hz spring. What this line adds is
+    // that the same fix carries a piece across a surface as well as off one.
+    expect(side.moving).toBeGreaterThan(18)
+  })
+
+  it('can still carry a piece once the stick has been torn', () => {
+    // The other half of "в кадре оно постоянно к чему-то привязано". addGrip
+    // froze each grip's wall-reach against the extent of every node in the
+    // LATTICE, and the clamp is applied to the request in advanceGrips, so once
+    // the stick was in two the far end of the piece NOT in the hand decided how
+    // far the piece in the hand could go. Measured before the fix, on a half
+    // whose partner had drifted ~150 mm away: a 0.4 mm window. The hand moved
+    // and the butter did not.
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+    pullApart(core, largestComponent(core), 6)
+    expect(core.componentCount).toBeGreaterThanOrEqual(2)
+    for (let i = 0; i < Math.round(1.5 / PHYSICS_DT); i++) core.step(PHYSICS_DT, [])
+
+    const { centre } = pieceAxis(core, largestComponent(core))
+    expect(core.addGrip(7, centre.x, centre.y, centre.z, 0.03, 12)).toBe(true)
+    const g = (core as unknown as { grips: Map<number, Record<string, number>> }).grips.get(7)!
+    const windowMm = (Number(g.reachXMax) - Number(g.reachXMin)) * 1000
+    console.log(`reach window on a torn half: ${windowMm.toFixed(1)}mm`)
+    // A half is ~58 mm long inside 280 mm of playfield, so its honest window is
+    // most of that. Anything near zero means the clamp is reading other material.
+    expect(windowMm).toBeGreaterThan(150)
   })
 
   it('costs the coating no more than an ordinary pick-up already cost', () => {
