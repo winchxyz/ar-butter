@@ -347,6 +347,60 @@ drives the rig's gain, colour cast and key bearing off the frame, and
 `estimateGrain` mixes the camera's own sensor noise into the object so it is not
 conspicuously cleaner than everything around it.
 
+**The hand is now a body, and measuring it corrected the brief that asked for
+it.** The task was dispatched on "two hands are up to twelve independent
+full-authority presses, expect about twelve when you measure". Twelve is the
+DESIGN's ceiling — two hands, two caliper pairs, two spheres each, plus four
+palm balls — and it is not what a hand did. Taken on the owner's own landmarks
+through the real mapper, core and shell, before any edit:
+
+| | 414 mm lens (what the owner played) | 817 mm lens (ships) |
+|---|---|---|
+| open hand travelling onto the object | **0** contacts, **0** bonds | 0, 0 |
+| open over it, then relax — the pose a hand rests in | **4** contacts on 55/60 frames, **57 bonds** in 1 s | **0** on 60/60 |
+| the recording replayed, object under the palm | peak 4, mean 0.07–0.20 | peak 4, mean 0.03–0.07 |
+| palm patch with the hand turned 90° | 43.1 mm and 43.1 mm | same |
+
+So "только я навожу руку — сразу масло ломается" is real and reproduces — at
+the lens the owner played, where a 100–120 mm resting hand span meets a 115 mm
+stick and IS a caliper closure. At the lens that ships it has inverted: the
+hand mostly does nothing, which is the same defect from the other side and
+agrees with the 0-of-7953 figure above. Either inert, or a 12 mm stamp; the
+imposed depth hit its cap in every case, so geometry never limited anything.
+
+After, with the same landmarks, the same closure and the same imposed depth —
+only the SHAPE delivering it changed:
+
+- **57 → 15 bonds** in that first second. A rod loads more material less hard
+  than a ball, and it is the peak that breaks bonds (§1z's "the loaded region
+  is far too narrow" seen from the other end).
+- **The palm patch follows the hand**: 43.1 mm at both orientations before,
+  57.5 → 115.0 mm after. The before figure was identical *to the digit* when
+  the hand was turned through 90°, which is the whole of what "точка, а не
+  поверхность" means.
+- **0.439 → 0.466 ms** per 120 Hz step for one hand, 0.556 for two rolling.
+
+Twenty capsules per hand — fifteen phalanges, a five-spar palm plate — sized off
+that hand's own projected palm length rather than a fixed 11 mm. The room draws
+them, where `#camera-panel.ar #camera-overlay { display: none }` drew nothing:
+it draws the collider itself, so what the player aims with is what touches the
+butter.
+
+Depth is invented and the code says where: every bone is flattened onto the
+object's mid-depth plane and MediaPipe's z is ignored, exactly as the grab
+already ignores it. Not a VR hand, and it cannot be one from one camera.
+
+**What this deliberately did NOT do, and what should go next.** The gestures are
+untouched — caliper, fist, summon, roll all decide exactly what they decided
+before. That means the biggest thing between the owner and the toy at the
+shipped lens is still open: **a single hand's caliper cannot reach.** A 190 mm
+hand has to converge on a 37 mm stick and the straddle latch demands the fingers
+start outside it. Now that a hand has a palm and fingers with real extent, the
+obvious jaw pair is thumb against fingers-and-palm rather than thumb against one
+fingertip — which is what a hand actually does — and that is a gesture change
+with a body to build it on. `STRADDLE_TOL`'s units are still wrong and still not
+the lever; see the sweep above.
+
 Still open, and only a camera can close them:
 
 - ~~**The tracker runs at 10 Hz and DECAYS AS YOU PLAY.**~~ Half answered, and
@@ -920,7 +974,14 @@ silence reads as a broken toy rather than as a reprimand.
 - **EVERY GESTURE TEST IS FED A SYNTHETIC HAND, and green there means the code
   ran, not that the gesture works.** `makeHand()` in `src/input/testing.ts`
   builds landmarks from parameters; its own header admits real captures would be
-  better fixtures. This is not a small caveat: the grab hysteresis in
+  better fixtures. Worse than the header knew: it fills every landmark with the
+  hand's centre and then overwrites only nine of the twenty-one, so every PIP
+  and DIP sits on top of the wrist. A skeleton built from one is not a hand,
+  which is why `handSkeleton.test.ts` is on the recorded fixture throughout. The
+  same hole bit `handContacts.test.ts`'s own `palm()` helper, which set a wrist
+  and a middle knuckle and nothing else — harmless while a palm was one sphere
+  between them, and two spars running to the stage origin the moment it became
+  a plate. This is not a small caveat: the grab hysteresis in
   `handModel.ts` is written, tested and green (`input.test.ts:167`, "holds the
   grab through the hysteresis band") and on a real hand the latch flickers in
   1–3 frame bursts. Every "four verbs reachable and measured" figure that used
