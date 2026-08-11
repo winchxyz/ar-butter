@@ -13,6 +13,7 @@ import { AsmrAudio } from './audio/engine'
 import { BUTTER_PLASTIC, COATINGS, HARD_WAX, type CoatingMaterial } from './materials/presets'
 import { ButterScene } from './render3d/scene'
 import { CoreLattice, FLOATING_CORE, PHYSICS_DT, type SphereContact } from './sim3d/core'
+import { halfFrameAt, roomBoundM } from './core/roomBounds'
 import { Debris } from './sim3d/debris'
 import { Shell } from './sim3d/shell'
 import { ShellSim, type FractureEvent } from './sim3d/shellSim'
@@ -514,6 +515,35 @@ function updateSummon(frame: InputFrame): void {
   setSceneVisible(true)
 }
 
+/**
+ * Put the room's walls beyond the picture, from the lens the camera is actually
+ * wearing.
+ *
+ * This was `setBounds(-Infinity, 0.32, 0.32)`, and 320 mm was chosen against a
+ * 414 mm frame, where it sat at 155 % of the half-width — comfortably outside,
+ * which is why an earlier look at a wider lens was rejected on the grounds that
+ * the wall was off-screen. At the 817 mm frame measured from the owner's own
+ * recordings the same 320 mm is 78 % of the half-width: a wall standing INSIDE
+ * the shot, which is the report "в кадре оно постоянно к чему-то привязано"
+ * waiting to become true.
+ *
+ * Read off `scene.camera` rather than off a copy of the lens constants, so it
+ * follows any change to them without a second source of truth. `lastBoundAspect`
+ * is only there to keep this off the per-frame path — the arithmetic is cheap
+ * but `setBounds` is not the sort of thing to call sixty times a second.
+ */
+let lastBoundAspect = 0
+
+function applyRoomBounds(): void {
+  const cam = scene.camera
+  // The object's plane is z = 0 and the augmented camera sits on the z axis
+  // looking at it, so its own z IS the distance to that plane.
+  const frame = halfFrameAt(cam.fov, cam.aspect, cam.position.z)
+  const bound = roomBoundM(frame, shape.length)
+  core.setBounds(-Infinity, bound, bound)
+  lastBoundAspect = cam.aspect
+}
+
 function setAugmented(on: boolean): void {
   augmented = on
   scene.setAugmented(on)
@@ -525,7 +555,7 @@ function setAugmented(on: boolean): void {
     prevRoomPixels = null
     roomGrain = 0
   }
-  if (on) core.setBounds(-Infinity, 0.32, 0.32)
+  if (on) applyRoomBounds()
   else core.setBounds(trayYFor(shape), 0.14, 0.05)
   // Hanging in the air, not coasting through it. Nothing in the player's room
   // stops a released piece except this.
@@ -619,15 +649,35 @@ function sampleRoomLight(now: number): void {
 
 /**
  * How far the object may drift before an open palm summons it back, metres.
- * Comfortably outside the frame's 414 mm width, so this only ever fires on a
- * piece that has genuinely gone.
+ *
+ * Derived from the lens for the same reason the walls are, and found while
+ * fixing them. It was 0.16 beside a comment reading "comfortably outside the
+ * frame's 414 mm width" — but 414 mm is the frame's FULL width, and the test is
+ * against the centroid's distance from the middle, so the number to beat was
+ * the HALF-width of 207 mm. At 160 mm the recall was already firing on an object
+ * sitting at 77 % of the way to the edge and plainly still in shot.
+ *
+ * At the 817 mm frame it is 39 %, which means an open palm anywhere near a
+ * butter the player had deliberately moved aside would teleport it back to the
+ * middle — the leash reading of "в кадре оно постоянно к чему-то привязано"
+ * rather than the wall reading.
+ *
+ * So: recall when the centroid has reached the frame edge, i.e. when the object
+ * is half out of the picture. That is the weakest claim that still means "gone",
+ * and it is the direction that errs safely — a rescue that fires too rarely
+ * leaves an object you can still see and still reach, while one that fires too
+ * often takes the object out of your hands.
  */
-const RECALL_DISTANCE = 0.16
+function recallDistanceM(): number {
+  const cam = scene.camera
+  const frame = halfFrameAt(cam.fov, cam.aspect, cam.position.z)
+  return Math.max(frame.halfW, frame.halfH)
+}
 
 function recallCheck(now: number): boolean {
   if (!augmented || !spawned || !lastFrame) return false
   const c = core.centroid(_recallCentre)
-  const away = Math.hypot(c.x, c.y, c.z) > RECALL_DISTANCE
+  const away = Math.hypot(c.x, c.y, c.z) > recallDistanceM()
   if (!away) {
     recallFor = 0
     return false
@@ -999,6 +1049,9 @@ function frame(now: number): void {
   scene.shell.sync(sim.frames)
   sampleRoomLight(now)
   scene.resize(canvas.clientWidth, canvas.clientHeight)
+  // A window that changes shape changes the frame's half-height, and with it
+  // where the walls have to stand. Only on an actual change.
+  if (augmented && scene.camera.aspect !== lastBoundAspect) applyRoomBounds()
   scene.render()
 
   if (mode === 'camera' && lastFrame) {

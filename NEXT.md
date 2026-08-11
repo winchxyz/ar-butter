@@ -324,6 +324,39 @@ Still open, and only a camera can close them:
   and 14 is a reasoned guess at putting it back rather than a measurement. Judge
   it against a real sensor.
 
+**Two constants in `main.ts` were coupled to the lens and are now derived from
+it.** Both were safe at 45 deg / 0.5 m and neither survives the 68.5 deg / 0.6 m
+that `claude/youthful-curran-b92d31` measured. Verified in a throwaway worktree
+with that branch actually merged — the code merges clean, only this file
+conflicts, and the full suite reads 247 there.
+
+| | old lens, 414 mm frame | new lens, 817 mm frame |
+|---|---|---|
+| half-frame (16:9) | 207 mm | 409 mm |
+| wall at the shipped 320 mm | 155 % — outside, unfeelable | **78 % — inside the shot** |
+| wall, derived | 322 mm (156 %) | 524 mm (128 %) |
+| recall at the shipped 160 mm | 77 % — already inside | **39 % of the way to the edge** |
+
+The wall is `core.setBounds`, and a wall you can feel but cannot see is the
+"в кадре оно постоянно к чему-то привязано" report waiting to come true. It now
+derives from `scene.camera` rather than from a copy of the lens constants, so it
+follows any future change without a second source of truth, and it re-derives
+when the window changes shape — half-height is half-width over the aspect, so a
+portrait window at the new lens needs 841 mm where a wide one needs 524.
+
+`RECALL_DISTANCE` was found while fixing the wall and is the same bug wearing a
+different hat: 0.16 m, beside a comment claiming that was "comfortably outside
+the frame's 414 mm width". 414 mm is the frame's FULL width and the test is on
+distance from the middle, so the number to clear was 207 mm — it was already
+inside. At the new lens an open palm would snatch back a butter the player had
+deliberately set aside and could still plainly see. It now fires when the
+centroid reaches the frame edge.
+
+Gated in `src/core/roomBounds.test.ts` against BOTH lenses and five window
+shapes. When `youthful-curran` lands, re-point that gate at the
+`arFrameWidthMm()` it exports, so a third lens fails there rather than in
+somebody's hands.
+
 Still open, and this one is NOT the input layer's to fix:
 
 - **The tracker loses to the renderer for the GPU, and it is worth 2x.** The

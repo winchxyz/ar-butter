@@ -52,6 +52,21 @@ const window = (name: 'hold' | 'squeeze' | 'flicker'): LandmarkCapture => ({
 const FEED_EVERY = 3
 
 /**
+ * WHICH LENS these numbers were taken through: 45 deg at 0.5 m, a 414 mm frame
+ * — the shipped one, and the one `docs/CAMERA-01.md` was measured through. See
+ * the header of `replayHarness.ts`.
+ *
+ * It splits this file in two, and the split is the useful part. The grab gates
+ * are lens-INDEPENDENT: `handOpenness` is a ratio between two distances inside
+ * one hand, so it never touches a camera matrix and a wider lens cannot move it.
+ * The caliper and delivered-error gates are lens-DEPENDENT, because both are
+ * built from screen-space rays cast onto the object's plane, and their bounds
+ * will need re-taking when `claude/youthful-curran-b92d31` lands with its 817 mm
+ * frame. Both are marked at the assertion.
+ */
+const LENS = '45 deg at 0.5 m, 414 mm frame'
+
+/**
  * The longest stretch the player held their hand closed, read from openness
  * alone at the valley between the two measured modes.
  *
@@ -121,6 +136,9 @@ describe('the grab holds a real fist', () => {
   it('does not drop the object through the longest hold in the recording', () => {
     // (a) from the task. The recordings contain no ten-second hold; the longest
     // continuous closed-hand episode in either is 6.6 s, and this is it.
+    //
+    // LENS-INDEPENDENT. `handOpenness` is a ratio inside one hand, so nothing
+    // here survives or fails because of how wide the camera is assumed to be.
     const r = replayCapture(window('hold'), { feedEvery: FEED_EVERY, summon: true })
     let checked = 0
     for (const index of [0, 1]) {
@@ -193,8 +211,10 @@ describe('the caliper on a real hand', () => {
     const seconds = (span[span.length - 1]!.t - span[0]!.t) / 1000
     expect(seconds).toBeGreaterThan(2)
     const flips = countFlips(span.map((s) => s.hands.some((h) => isLatched(h.caliper))))
-    expect((flips / seconds) * 3).toBeLessThanOrEqual(1)
-    expect(r.reEarned).toBe(0)
+    // LENS-DEPENDENT: the caliper is screen-space rays onto the object's plane,
+    // so this bound is only meaningful at `LENS`. Re-take it at 817 mm.
+    expect((flips / seconds) * 3, LENS).toBeLessThanOrEqual(1)
+    expect(r.reEarned, LENS).toBe(0)
   })
 })
 
@@ -210,8 +230,11 @@ describe('the delivered hand keeps up', () => {
 
     // Measured on this window: 16.02/91.05 with no extrapolation, 14.24/73.05
     // at the shipped 45 ms cap, 13.63/64.82 now.
-    expect(now.median).toBeLessThan(shipped.median)
-    expect(now.p90).toBeLessThan(shipped.p90)
+    // LENS-DEPENDENT in its units — the error is in image pixels, and a wider
+    // lens changes what a pixel is worth — but the COMPARISON between three
+    // extrapolation settings on one capture is not, since all three share it.
+    expect(now.median, LENS).toBeLessThan(shipped.median)
+    expect(now.p90, LENS).toBeLessThan(shipped.p90)
     // The p90 is where most of it is — that is the freeze at the end of a long
     // inference gap, and it comes down by 29% against not extrapolating at all.
     expect(now.p90).toBeLessThan(none.p90 * 0.8)

@@ -36,10 +36,23 @@ import { LM } from './landmarks'
 /**
  * The augmented rig, as `render3d/scene.ts:849-871` builds it.
  *
+ * WHICH LENS, and it matters to every number this file produces. Contacts are
+ * screen-space rays cast onto the object's plane, so the lens sets how many
+ * world millimetres a screen pixel is worth — change it and the caliper's
+ * geometry, the pixel figures and the delivered-error figures all move, without
+ * anything about the gesture layer having changed.
+ *
+ * These are the SHIPPED values, 45 deg at 0.5 m, giving a 414 mm frame — the
+ * same lens `docs/CAMERA-01.md` was measured through. `claude/youthful-curran-b92d31`
+ * replaces them with 68.5 deg at 0.6 m for an 817 mm frame, measured against the
+ * owner's recordings, and when that merges every caliper and pixel number taken
+ * here should be re-taken before it is compared with one from before. The
+ * lens-independent columns are the tracker's rate and the grab-latch transition
+ * counts: openness is a ratio inside one hand and never reaches a camera matrix.
+ *
  * Duplicated rather than imported because `scene.ts` needs a WebGL context to
- * construct and does not export the two constants. If they move there, the
- * caliper measured here stops being the caliper the player uses — the values
- * are `AR_DISTANCE` and `AR_HORIZONTAL_FOV` at `scene.ts:990-992`.
+ * construct. Once the branch above lands it exports `arFrameWidthMm()`, and this
+ * should be re-pointed at it so a third lens cannot silently disagree.
  */
 const AR_DISTANCE = 0.5
 const AR_HORIZONTAL_FOV = (45 * Math.PI) / 180
