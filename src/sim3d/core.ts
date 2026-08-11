@@ -67,6 +67,38 @@ export interface CoreConfig {
  */
 export const PHYSICS_DT = 1 / 120
 
+/**
+ * How many times shape matching gave up on a piece because `polarRotation`
+ * refused to produce a fit.
+ *
+ * The give-up is invisible by construction: `matchComponent` simply returns,
+ * the piece stops being pulled toward its rest shape, and the body stays dented
+ * forever with nothing in the log, on screen or in any gate to say so. A dented
+ * body and a settled one look identical from outside. So the abort is counted,
+ * and the counter is asserted at zero on states that are physically fine.
+ *
+ * `_polarWorstDet` carries the smallest normalised determinant seen, which is
+ * the number that says HOW close the guard came to firing rather than merely
+ * whether it did.
+ */
+let _shapeMatchAborts = 0
+let _polarWorstDet = Infinity
+
+export function shapeMatchAbortCount(): number {
+  return _shapeMatchAborts
+}
+
+/** Smallest normalised det(Apq) any shape match has seen. Rest value ~0.045. */
+export function polarWorstDet(): number {
+  return _polarWorstDet
+}
+
+export function resetSolverDiagnostics(): void {
+  _shapeMatchAborts = 0
+  _polarWorstDet = Infinity
+}
+
+
 export const DEFAULT_CORE: CoreConfig = {
   nx: 17,
   ny: 5,
@@ -1713,14 +1745,36 @@ export class CoreLattice {
       this.pos[i3 + 1] = this.pos[i3 + 1]! + dy
       this.pos[i3 + 2] = this.pos[i3 + 2]! + dz
       // `prev` moves with it, so this bookkeeping shift is not read as velocity.
-      // That is the right call for a correction that exists only to cancel
-      // solver drift: it must not show up as motion the body then carries.
       //
-      // Now that solveShapeMatch uses a uniform blend and the walls are
-      // inelastic, this stage measures a flat 0.0000 mm — every remaining
-      // internal constraint is momentum-conserving on its own. It is kept as a
-      // cheap guard against drift creeping back in, not because anything
-      // currently needs it.
+      // THIS STAGE DOES NOT CONSERVE MOMENTUM, and the comment that used to sit
+      // here claimed the opposite: "a flat 0.0000 mm — every remaining internal
+      // constraint is momentum-conserving on its own." The POSITION trace is
+      // indeed flat, because this stage is what flattens it. Nobody traced the
+      // velocity. Measured on an isolated body — 6 mm press, then velocity
+      // zeroed, gravity off, tray and walls moved out of reach, so the only
+      // forces remaining are internal and the centre of mass must not move:
+      //
+      //   mass-weighted mean speed   0 -> 3.0e-5 m/s over 5 s
+      //   centroid drift             0.13 mm over 5 s   (idle, undeformed: 1e-8)
+      //
+      // Per-stage, summing |dp| injected over 2 s of free relaxation:
+      //   solveDistance 47%, dampDeformation 17%, solveVolume 16%,
+      //   solveShapeMatch 12%, this stage 8%; ground/grips/contacts/bounds 0%.
+      // So it is the Gauss-Seidel bias named at the call site, spread across
+      // every internal solve, and not one broken stage.
+      //
+      // This stage cannot fix it, for a reason worth writing down: the drift it
+      // has to cancel is ~3e-10 m per substep, and `pos` is a Float32Array
+      // whose ulp at a 0.05 m coordinate is ~6e-9 m. The correction is twenty
+      // times smaller than the grid it has to be stored on, so it rounds to
+      // nothing. Not carrying `prev` here — which is the correct sign, since
+      // the shift cancels invented motion rather than adding real motion — was
+      // measured at 0.1325 -> 0.1181 mm, i.e. inside that rounding noise. It
+      // was tried and reverted for being indistinguishable from chance.
+      //
+      // The real fix is double-precision `pos`/`prev`, which is a hot-path and
+      // renderer-interface change and does not belong to a solver bug fix.
+      // `momentum-conserving` in core.test.ts gates the drift where it is.
       this.prev[i3] = this.prev[i3]! + dx
       this.prev[i3 + 1] = this.prev[i3 + 1]! + dy
       this.prev[i3 + 2] = this.prev[i3 + 2]! + dz
@@ -1786,7 +1840,15 @@ export class CoreLattice {
       cz += this.pos[i * 3 + 2]! * m
       n++
     }
-    if (n === 0) return
+    // Fewer than three nodes has no shape to match, and saying so here is what
+    // keeps `shapeMatchAbortCount` meaning something. A single node has no Apq
+    // at all; a pair is a line segment, so its Apq is rank 1 and its rotation
+    // about its own axis is undefined — there is nothing for a rigid template
+    // to add that the distance constraint has not already done. Measured on a
+    // two-fist pull: the runs that shed a 1- or 2-node crumb logged 3252 and
+    // 3044 "aborts" over 8 s, every one of them a no-op being counted as a
+    // failure, while every run that shed no crumb logged zero.
+    if (n < 3) return
     const invM = 1 / mass
     cx *= invM
     cy *= invM
@@ -1827,7 +1889,10 @@ export class CoreLattice {
     }
 
     const r = polarRotation(a, _rot)
-    if (!r) return
+    if (!r) {
+      _shapeMatchAborts++
+      return
+    }
 
     // UNIFORM blend, not per-node inverse-mass weighting — Müller's original
     // formulation, and the only version that provably cannot translate the
@@ -2589,15 +2654,121 @@ function invert3(m: Float64Array, out: Float64Array): Float64Array | null {
 }
 
 /**
+ * How near zero a normalised det(Apq) has to be to count as FLAT rather than
+ * inverted. See the call site in polarRotation for the measured gap this sits
+ * in: full-rank pieces score 0.055 and up, coplanar ones score exactly 0.
+ */
+const FLAT_BAND = 1e-3
+
+/**
+ * Restore the rank of a normalised, rank-deficient 3x3, in place.
+ *
+ * A piece whose nodes are COPLANAR has a rank-2 Apq: every node shares one rest
+ * coordinate, so that column of the correlation is identically zero and the
+ * determinant is not small but exactly 0. This is the shape a cut makes — a
+ * one-layer slice off the end of the lattice is a 5x5 plane of 25 nodes — and
+ * it is not a degraded state. The plane has a perfectly good orientation; it is
+ * the MATRIX that is rank-deficient, not the material.
+ *
+ * For A = U S V^T with s3 = 0, the best-fit rotation U V^T is fully determined
+ * on the plane and free only along its normal, and the free part is fixed by
+ * requiring a rotation rather than a reflection. So instead of giving up, put
+ * the missing direction back: v3 spans null(A) and is orthogonal to both rows,
+ * u3 spans null(A^T) and is orthogonal to both columns, and A + u3 v3^T has
+ * singular values (s1, s2, 1) with the same U and V. Higham's iteration then
+ * returns exactly the rotation the plane deserves.
+ *
+ * Returns false when more than one direction is missing — a two-node crumb is
+ * rank 1 and a single node has no Apq at all. Neither has a shape to match.
+ */
+function restoreRank(m: Float64Array): boolean {
+  // Rows and columns of the largest cross product: the pair that spans best.
+  let bestRow = -1
+  let bestCol = -1
+  let rowN = 0
+  let colN = 0
+  const rx = [0, 0, 0]
+  const cx = [0, 0, 0]
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3
+    const k = (i + 2) % 3
+    // Row j x row k.
+    const a1 = m[j * 3 + 1]! * m[k * 3 + 2]! - m[j * 3 + 2]! * m[k * 3 + 1]!
+    const a2 = m[j * 3 + 2]! * m[k * 3]! - m[j * 3]! * m[k * 3 + 2]!
+    const a3 = m[j * 3]! * m[k * 3 + 1]! - m[j * 3 + 1]! * m[k * 3]!
+    const an = Math.hypot(a1, a2, a3)
+    if (an > rowN) {
+      rowN = an
+      bestRow = i
+      rx[0] = a1; rx[1] = a2; rx[2] = a3
+    }
+    // Column j x column k.
+    const b1 = m[3 + j]! * m[6 + k]! - m[6 + j]! * m[3 + k]!
+    const b2 = m[6 + j]! * m[k]! - m[j]! * m[6 + k]!
+    const b3 = m[j]! * m[3 + k]! - m[3 + j]! * m[k]!
+    const bn = Math.hypot(b1, b2, b3)
+    if (bn > colN) {
+      colN = bn
+      bestCol = i
+      cx[0] = b1; cx[1] = b2; cx[2] = b3
+    }
+  }
+  // Rank 1 or 0: every pair of rows (or columns) is parallel, so no plane
+  // survives to complete. Measured cutoff — a genuine rank-2 plane scores
+  // rowN/colN of order 1 here, a 2-node crumb scores below 1e-12.
+  if (bestRow < 0 || bestCol < 0 || rowN < 1e-9 || colN < 1e-9) return false
+
+  const ri = 1 / rowN
+  const ci = 1 / colN
+  // v3 is orthogonal to the row space, u3 to the column space.
+  const v0 = rx[0]! * ri, v1 = rx[1]! * ri, v2 = rx[2]! * ri
+  const u0 = cx[0]! * ci, u1 = cx[1]! * ci, u2 = cx[2]! * ci
+
+  // Sign so that the completion is a rotation, not a reflection: adding
+  // u3 v3^T must leave a positive determinant.
+  const before =
+    m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+    m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+    m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!)
+  let s = 1
+  for (let pass = 0; pass < 2; pass++) {
+    m[0] = m[0]! + s * u0 * v0; m[1] = m[1]! + s * u0 * v1; m[2] = m[2]! + s * u0 * v2
+    m[3] = m[3]! + s * u1 * v0; m[4] = m[4]! + s * u1 * v1; m[5] = m[5]! + s * u1 * v2
+    m[6] = m[6]! + s * u2 * v0; m[7] = m[7]! + s * u2 * v1; m[8] = m[8]! + s * u2 * v2
+    const after =
+      m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+      m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+      m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!)
+    if (after > 0) return true
+    // Undo and try the other sign. `before` is the pre-completion determinant,
+    // which is ~0 by construction; this only ever runs once.
+    m[0] = m[0]! - s * u0 * v0; m[1] = m[1]! - s * u0 * v1; m[2] = m[2]! - s * u0 * v2
+    m[3] = m[3]! - s * u1 * v0; m[4] = m[4]! - s * u1 * v1; m[5] = m[5]! - s * u1 * v2
+    m[6] = m[6]! - s * u2 * v0; m[7] = m[7]! - s * u2 * v1; m[8] = m[8]! - s * u2 * v2
+    s = -s
+  }
+  void before
+  return false
+}
+
+/**
  * Orthogonal factor of a 3x3, by Higham's iteration R <- (R + R^-T) / 2.
  *
  * This is the rotation that best matches the deformed shape to its rest shape.
- * Converges in a handful of steps for anything not badly degenerate, and
- * degenerating is exactly what a fully collapsed or inverted lattice does, so
- * the singular case returns null and the caller skips the constraint rather
- * than propagating NaN through every node.
+ * Converges in a handful of steps for anything not badly degenerate.
+ *
+ * "Degenerate" turned out to mean one specific thing, and the comment that used
+ * to sit here — "a fully collapsed or inverted lattice" — named the wrong one.
+ * Measured across the whole suite and a two-fist pull, the normalised
+ * determinant never goes below 4.8e-3; squashing does not approach the floor.
+ * What does is RANK: a coplanar piece sits at exactly 0, and a slab-thickness
+ * sweep steps 0, 0.2011, 0.5037, 0.7965, 0.9296 as it thickens from one layer
+ * to five. There is no slope down to the floor, only a cliff, so the 1e-9 test
+ * is a rank test in all but name and any threshold in (0, 0.06) behaves
+ * identically. Full-rank pieces measured 0.064 / 0.087 / 0.42 for 50 / 75 / 200
+ * nodes; the smallest naturally torn piece was 199 nodes at 0.055.
  */
-function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null {
+export function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null {
   // NORMALISE FIRST. Apq is a mass-weighted covariance, so at this object's
   // scale its entries are ~1e-5 and its determinant ~1e-16. Starting Higham's
   // iteration from that is catastrophically ill-conditioned — it diverges, and
@@ -2618,7 +2789,36 @@ function polarRotation(a: Float64Array, out: Float64Array): Float64Array | null 
     out[0]! * (out[4]! * out[8]! - out[5]! * out[7]!) -
     out[1]! * (out[3]! * out[8]! - out[5]! * out[6]!) +
     out[2]! * (out[3]! * out[7]! - out[4]! * out[6]!)
-  if (!(det > 1e-9)) return null
+  if (det < _polarWorstDet) _polarWorstDet = det
+  if (!(det > 1e-9)) {
+    // Rank deficiency, not collapse. Put the missing direction back rather than
+    // abandoning the piece — see restoreRank.
+    //
+    // A CLEARLY negative determinant is a different thing and is still refused:
+    // the lattice has turned itself inside out, the best fit really is a
+    // reflection, and completing one would only hold it inverted. Only the flat
+    // case is recoverable.
+    //
+    // "Flat" has to be a BAND, not `det > -1e-9`, and a seeded fuzz is what
+    // showed it. Over 120 random action scripts two seeds froze a piece, both
+    // on a negative determinant, and they are not the same animal: one measured
+    // -2.04e-2, a genuine fold, and the other -2.53e-5, which is a coplanar
+    // piece that has numerically tipped a hair past zero. Refusing the second
+    // freezes a piece that is flat, not inverted.
+    //
+    // 1e-3 is the band. It sits in the empty gap either side of zero: measured,
+    // every full-rank piece scores at least 0.055 (the smallest naturally torn
+    // one) and coplanar pieces score exactly 0, so there is nothing real
+    // between 1e-3 and 0.055 to misclassify. 55x clear of the nearest true
+    // value on one side, and wide enough to swallow the numerical tipping on
+    // the other.
+    //
+    // Note that a mirrored PLANE is accepted, and that is correct rather than a
+    // leak in the test: a reflection of a coplanar set is indistinguishable
+    // from a 180-degree rotation about the plane's normal, so an exact rotation
+    // does fit it. Its determinant is ~0, so it takes this path.
+    if (!(det > -FLAT_BAND) || !restoreRank(out)) return null
+  }
 
   for (let iter = 0; iter < 12; iter++) {
     const inv = invert3(out, _polarTmp)
