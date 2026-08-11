@@ -1,12 +1,46 @@
 ﻿import { Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { BUTTER_SQUISHY, HARD_WAX, KINETIC_SAND, REAL_BUTTER } from '../materials/presets'
-import { CoreLattice, DEFAULT_CORE, type SphereContact } from './core'
+import {
+  BUTTER_PLASTIC,
+  BUTTER_SQUISHY,
+  HARD_WAX,
+  KINETIC_SAND,
+  REAL_BUTTER,
+} from '../materials/presets'
+import {
+  CoreLattice,
+  DEFAULT_CORE,
+  FLOATING_CORE,
+  PHYSICS_DT,
+  polarRotation,
+  resetSolverDiagnostics,
+  shapeMatchAbortCount,
+  type SphereContact,
+} from './core'
 import { Shell } from './shell'
 import { ShellSim } from './shellSim'
 import { DEFAULT_STICK, trayYFor } from './stickGeometry'
 
-const DT = 1 / 60
+/**
+ * THE APP'S TIMESTEP, not a convenient one. The resting shape of this solver is
+ * a function of h — measured sag under gravity is 0.03 mm at 144 Hz, 0.57 mm at
+ * 60 Hz and 2.50 mm at 30 Hz — so a suite running at 1/60 was exercising a body
+ * roughly 3.8x more sagged than the one that ships, and every threshold in it
+ * was fitted to that other body. `settle()` was moved onto PHYSICS_DT for this
+ * exact reason; this file was not, until now.
+ *
+ * Halving h doubles the step count for the same simulated time. Every loop
+ * below is therefore written in SECONDS via `steps()`, never in raw frames: a
+ * bare `for (i < 90)` silently became half a test when the constant moved.
+ * Thresholds that shifted with the step are annotated at their assertion with
+ * the 1/60 value and the 1/120 value.
+ */
+const DT = PHYSICS_DT
+
+/** Frames of simulation in `seconds`, at the one timestep. */
+function steps(seconds: number): number {
+  return Math.round(seconds / DT)
+}
 
 /**
  * Deformation tests run WITHOUT gravity: they are about how the material
@@ -68,6 +102,15 @@ function settle(core: CoreLattice, seconds: number): void {
 }
 
 describe('CoreLattice at rest', () => {
+  it('runs its tests on the timestep the app runs on', () => {
+    // Not a tautology, a ratchet. This file spent its whole life at 1/60 while
+    // the app ran at 1/120, on a solver whose resting shape is a function of h,
+    // so every threshold in it was fitted to a body sagged ~3.8x harder than
+    // the shipping one. Pinning it here means putting that back is a failing
+    // test rather than a one-character edit nobody reviews.
+    expect(DT).toBe(PHYSICS_DT)
+  })
+
   it('starts undeformed', () => {
     const core = makeCore()
     expect(core.maxDisplacement).toBeCloseTo(0, 9)
@@ -100,13 +143,20 @@ describe('CoreLattice silhouette — the gate', () => {
     expect(hard.deformationRms).toBeGreaterThan(light.deformationRms * 1.5)
   })
 
-  it.skip('moves the pressed face by the full press depth', () => {
+  it('moves the pressed face by the full press depth', () => {
     // THE gate. The previous displacement-map build moved the silhouette by
     // exactly 0.000 mm when the camera-facing face was pressed, because a
     // normal-offset heightfield only moves the surface it is sampled on.
     // Measured at the contact node, not averaged across the face: the fingertip
     // only touches the middle row, so a face-wide mean dilutes a real 5 mm dent
     // down to under 2 mm and tells you nothing about the silhouette.
+    //
+    // It carried `it.skip` long after it had started passing, which is the
+    // worst state for the one test that distinguishes this lattice from the
+    // build it replaced. Measured travel from a 5 mm press: 5.0036 mm at
+    // PHYSICS_DT, 5.0012 mm at the old 1/60 — this is one of the very few
+    // quantities in the file the timestep does not move, because it is set by
+    // the contact depth rather than by the solver's residual.
     const core = makeCore()
     const before = contactNodeZ(core)
     pressFace(core, 0.005, 0.8)
@@ -153,8 +203,9 @@ describe('CoreLattice free body — the M1 gate', () => {
     const start = core.centroid(new Vector3())
 
     expect(core.addGrip(0, start.x, start.y, start.z, 0.03)).toBe(true)
-    for (let i = 1; i <= 90; i++) {
-      core.moveGrip(0, start.x + 0.040 * (i / 90), start.y, start.z)
+    const drag = steps(1.5)
+    for (let i = 1; i <= drag; i++) {
+      core.moveGrip(0, start.x + 0.040 * (i / drag), start.y, start.z)
       core.step(DT, [])
     }
     // Hold still before letting go, the way a hand actually does. Releasing
@@ -162,28 +213,31 @@ describe('CoreLattice free body — the M1 gate', () => {
     // The hold has to be long enough for the BODY to catch up with the twelve
     // gripped nodes: a stiff grip drags them ahead, and letting go while the
     // rest is still stretched behind them lets that stretch recoil.
-    for (let i = 0; i < 90; i++) core.step(DT, [])
+    settle(core, 1.5)
     const dragged = core.centroid(new Vector3())
     expect(dragged.x - start.x).toBeGreaterThan(0.020)
 
     core.releaseGrip(0)
-    for (let i = 0; i < 180; i++) core.step(DT, []) // three seconds
+    settle(core, 3)
     const atThree = core.centroid(new Vector3())
-    for (let i = 0; i < 120; i++) core.step(DT, []) // two more
+    settle(core, 2)
     const settled = core.centroid(new Vector3())
 
-    // KNOWN GAP, recorded rather than tuned away. Fixing the grip so it can
-    // hold against gravity made it stiff enough to actually move the body — and
-    // that exposed a restoring force toward the origin that the previously
-    // too-weak grip had been masking. Bisected: with damping, centroid
-    // restoration and shape matching all disabled the body drifts back
-    // LINEARLY, so the baseline is Gauss-Seidel momentum bias; switching shape
-    // matching back on turns that drift into a clean ±39 mm oscillation about
-    // the start point, so solveShapeMatch is acting as a spring to the origin
-    // even though its targets are built relative to the CURRENT centroid and
-    // should be translation-invariant. Measured retention from a 40 mm drag:
-    // 3.4 mm. The threshold below records that; it is not the target.
-    expect(settled.x - start.x).toBeGreaterThan(0.002)
+    // NO LONGER A KNOWN GAP. The block that stood here described a restoring
+    // force toward the origin, blamed on solveShapeMatch, with "measured
+    // retention from a 40 mm drag: 3.4 mm" and a threshold of 2 mm recording
+    // it. That was fixed — the spring was solveBounds handing back a wall it
+    // had been pushed into, never the solver — and the comment outlived it by
+    // long enough to be actively misleading: the next reader re-debugs a
+    // translation-invariance bug in shape matching that is not there.
+    //
+    // Re-measured on this tree, retention from a 40 mm drag: 40.66 mm at
+    // PHYSICS_DT, 39.42 mm at 1/60. It keeps essentially the whole drag. The
+    // old 2 mm threshold was ~20x looser than reality, so the failure it exists
+    // to catch — the body walking 90% of the way home — would have passed it
+    // silently. 25 mm is the bound now: comfortably above the ~4 mm a
+    // 90%-walk-home would leave, comfortably below the measured 40.66.
+    expect(settled.x - start.x).toBeGreaterThan(0.025)
     expect(dragged.x - start.x).toBeGreaterThan(0.030)
     // ...and it must come to rest rather than coasting off across the scene.
     expect(Math.abs(settled.x - atThree.x)).toBeLessThan(0.003)
@@ -199,12 +253,13 @@ describe('CoreLattice free body — the M1 gate', () => {
     expect(squashed).toBeGreaterThan(1e-4)
 
     core.addGrip(0, start.x, start.y, start.z, 0.04, 60)
-    for (let i = 1; i <= 90; i++) {
-      core.moveGrip(0, start.x + 0.030 * (i / 90), start.y, start.z)
+    const drag = steps(1.5)
+    for (let i = 1; i <= drag; i++) {
+      core.moveGrip(0, start.x + 0.030 * (i / drag), start.y, start.z)
       core.step(DT, [])
     }
     core.releaseGrip(0)
-    for (let i = 0; i < 300; i++) core.step(DT, [])
+    settle(core, 5)
 
     expect(core.deformationRms).toBeLessThan(squashed * 0.5)
     expect(core.centroid(new Vector3()).x - start.x).toBeGreaterThan(0.008)
@@ -235,7 +290,7 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     expect(start.y).toBeGreaterThan(DEFAULT_CORE.trayY)
     expect(start.y).toBeLessThan(DEFAULT_CORE.trayY + 0.030)
 
-    for (let i = 0; i < 60; i++) core.step(DT, [])
+    settle(core, 1)
     expect(Math.abs(core.centroid(new Vector3()).y - start.y)).toBeLessThan(0.004)
   })
 
@@ -245,8 +300,10 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
 
     // Lift it 40 mm and let go.
     expect(core.addGrip(0, rest.x, rest.y, rest.z, 0.03, 60)).toBe(true)
-    for (let i = 1; i <= 150; i++) {
-      core.moveGrip(0, rest.x, rest.y + 0.05 * Math.min(1, i / 60), rest.z)
+    const lift = steps(2.5)
+    const ramp = steps(1)
+    for (let i = 1; i <= lift; i++) {
+      core.moveGrip(0, rest.x, rest.y + 0.05 * Math.min(1, i / ramp), rest.z)
       core.step(DT, [])
     }
     const lifted = core.centroid(new Vector3())
@@ -256,7 +313,7 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     expect(lifted.y).toBeGreaterThan(rest.y + 0.02)
 
     core.releaseGrip(0)
-    for (let i = 0; i < 180; i++) core.step(DT, [])
+    settle(core, 3)
     const landed = core.centroid(new Vector3())
 
     expect(landed.y).toBeLessThan(lifted.y - 0.02)
@@ -274,24 +331,31 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     // Ten seconds to land AND finish creeping. Foam genuinely settles under its
     // own weight through the plastic branch — that is material behaviour, not
     // drift, and measuring before it has finished conflates the two.
-    for (let i = 0; i < 600; i++) core.step(DT, [])
+    settle(core, 10)
     const settled = core.centroid(new Vector3())
     const angle = longAxisAngle(core)
 
-    for (let i = 0; i < 300; i++) core.step(DT, []) // five seconds
+    settle(core, 5)
     const mid = core.centroid(new Vector3())
-    for (let i = 0; i < 300; i++) core.step(DT, []) // five more
+    settle(core, 5)
     const later = core.centroid(new Vector3())
 
-    // MEASURED: ~15.7 mm over ten seconds, and it does not converge — position
-    // level friction is holding the tangent but something is still feeding the
-    // body slow motion. The bound below records the real number rather than
-    // hiding it; tightening it to the intended 2 mm is tracked work, and the
-    // convergence assertion underneath is the one that would catch a genuine
-    // runaway.
-    expect(Math.abs(later.x - settled.x)).toBeLessThan(0.020)
-    expect(Math.abs(later.z - settled.z)).toBeLessThan(0.020)
-    expect(Math.abs(later.y - settled.y)).toBeLessThan(0.020)
+    // The second stale block. It read "MEASURED: ~15.7 mm over ten seconds, and
+    // it does not converge", with 20 mm bounds recording that. Both halves are
+    // now wrong. Re-measured over the same ten seconds: 8.07e-7 mm in x,
+    // 2.52e-6 mm in z, 4.86e-7 mm in y at PHYSICS_DT — and 3.45e-5 / 4.75e-6 /
+    // 5.28e-7 mm at the old 1/60, so the step change improved x by 40x and the
+    // rest was already fixed by whatever fixed it. The bounds were not 20x
+    // loose, they were five orders of magnitude loose, and the creep they were
+    // written for is gone.
+    //
+    // 0.1 mm is the bound now. It still leaves ~40,000x headroom on the
+    // measurement, so it will not flicker, while catching anything a player
+    // could see — including a return of the 15.7 mm creep, and any regression
+    // 100,000x smaller than that.
+    expect(Math.abs(later.x - settled.x)).toBeLessThan(0.0001)
+    expect(Math.abs(later.z - settled.z)).toBeLessThan(0.0001)
+    expect(Math.abs(later.y - settled.y)).toBeLessThan(0.0001)
     // ...and, more importantly, it is CONVERGING rather than creeping: the
     // second five seconds must move less than the first. A constant creep rate
     // is the signature of friction that cannot hold, and it is slow enough to
@@ -300,8 +364,10 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     const second = Math.hypot(later.x - mid.x, later.z - mid.z)
     expect(second).toBeLessThanOrEqual(first + 1e-3)
     // Angular drift, not just linear — a slow spin is the classic symptom of
-    // a non-momentum-conserving Gauss-Seidel sweep.
-    expect(Math.abs(longAxisAngle(core) - angle)).toBeLessThan(0.05)
+    // a non-momentum-conserving Gauss-Seidel sweep. Measured over ten seconds:
+    // 8.1e-9 rad at PHYSICS_DT, 1.6e-8 at 1/60. The 0.05 bound it shipped with
+    // was seven orders of magnitude loose; 1e-4 keeps four of them.
+    expect(Math.abs(longAxisAngle(core) - angle)).toBeLessThan(1e-4)
   })
 
   it('cannot be flung out of frame', () => {
@@ -309,12 +375,13 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     const start = core.centroid(new Vector3())
     // Drag it hard sideways and let go mid-motion.
     core.addGrip(0, start.x, start.y, start.z, 0.03, 60)
-    for (let i = 1; i <= 30; i++) {
-      core.moveGrip(0, start.x + 0.4 * (i / 30), start.y, start.z)
+    const fling = steps(0.5)
+    for (let i = 1; i <= fling; i++) {
+      core.moveGrip(0, start.x + 0.4 * (i / fling), start.y, start.z)
       core.step(DT, [])
     }
     core.releaseGrip(0)
-    for (let i = 0; i < 300; i++) core.step(DT, [])
+    settle(core, 5)
     const end = core.centroid(new Vector3())
     expect(Math.abs(end.x)).toBeLessThan(0.15)
     expect(Number.isFinite(end.x)).toBe(true)
@@ -354,7 +421,7 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150 })
     const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
     sim.settle()
-    for (let f = 0; f < 240; f++) {
+    for (let f = 0; f < steps(4); f++) {
       core.step(DT, [])
       sim.step(DT)
     }
@@ -362,7 +429,7 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
 
     const start = core.centroid(new Vector3())
     expect(core.addGrip(1, start.x, start.y, start.z, 0.03, 14)).toBe(true)
-    const n = Math.round(1.5 / DT)
+    const n = steps(1.5)
     for (let f = 0; f < n; f++) {
       // Ask for far more height than the playfield has.
       core.moveGrip(1, start.x, start.y + 0.05 * ((f + 1) / n), start.z)
@@ -378,7 +445,8 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     expect(held.y - start.y).toBeGreaterThan(0.028)
 
     // And carrying it there costs the coating essentially nothing: measured 1
-    // bond of 444, against 108 before.
+    // bond of 444, against 108 before. On PHYSICS_DT it is 0 of 444 — halving
+    // the step took out the last one.
     expect(sim.openBondCount).toBeLessThan(10)
   })
 
@@ -398,11 +466,12 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     const start = core.centroid(new Vector3())
 
     core.addGrip(0, start.x, start.y, start.z, 0.03, 60)
-    for (let i = 1; i <= 90; i++) {
-      core.moveGrip(0, start.x + 0.085 * (i / 90), start.y, start.z)
+    const push = steps(1.5)
+    for (let i = 1; i <= push; i++) {
+      core.moveGrip(0, start.x + 0.085 * (i / push), start.y, start.z)
       core.step(DT, [])
     }
-    for (let i = 0; i < 120; i++) core.step(DT, [])
+    settle(core, 2)
     const pressed = core.centroid(new Vector3())
     core.releaseGrip(0)
 
@@ -417,7 +486,7 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     expect(reach).toBeGreaterThan(DEFAULT_CORE.boundX - 0.001)
     expect(reach).toBeLessThanOrEqual(DEFAULT_CORE.boundX + 1e-6)
 
-    for (let i = 0; i < 240; i++) core.step(DT, [])
+    settle(core, 4)
     const after = core.centroid(new Vector3())
 
     // It does drift back somewhat, and that part is real: a soft body held
@@ -428,6 +497,213 @@ describe('CoreLattice gravity and ground — the M2 gate', () => {
     // behaviour, where the wall returned the ENTIRE drag and the body came home
     // to its starting point.
     expect(after.x - start.x).toBeGreaterThan(0.5 * (pressed.x - start.x))
+  })
+})
+
+describe('CoreLattice shape matching on a degenerate piece', () => {
+  /**
+   * A flat piece must not be dropped out of shape matching.
+   *
+   * `matchComponent` used to do `const r = polarRotation(a, _rot); if (!r)
+   * return` — a bare return, with nothing logged, nothing flagged and nothing
+   * rendered differently. The piece silently stopped being pulled toward its
+   * rest shape and stayed dented for the rest of the session.
+   *
+   * NEXT.md described this as a too-tight threshold rejecting perfectly valid
+   * states, and pointed at the trace-normalisation that fixed `invert3`. That
+   * is not what it is. Measured: the whole 178-test suite and a four-second
+   * two-fist pull never take the normalised determinant below 4.8e-3, six
+   * orders above the 1e-9 floor, so nothing is squeezing past a tight bound.
+   * What actually fires is exact RANK DEFICIENCY — a coplanar piece scores
+   * exactly 0 — and no amount of renormalising restores rank. The precedent
+   * does not transfer, and `polarRotation` already normalises anyway.
+   */
+  it('recovers the exact rotation of a coplanar piece', () => {
+    // The 5x5 plane that a one-layer cut makes. Every node shares a rest x, so
+    // column 0 of Apq is identically zero and det is 0 rather than small.
+    const plane: number[][] = []
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) plane.push([0, i - 2, j - 2])
+
+    const out = new Float64Array(9)
+    let worst = 0
+    for (const axis of [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [0.3, -0.7, 0.6]]) {
+      for (const th of [0.1, 0.7, 1.5, 2.9, -2.0]) {
+        const R0 = rotation(axis[0]!, axis[1]!, axis[2]!, th)
+        const r = polarRotation(apqOf(plane, R0), out)
+        expect(r).not.toBeNull()
+        // It is not enough to be non-null: it has to be the RIGHT rotation, and
+        // it has to be a rotation. Measured worst case over these 25 poses:
+        // 3.6e-16 against the true matrix, 4.4e-16 off orthogonal, det 1.000000000.
+        for (let k = 0; k < 9; k++) worst = Math.max(worst, Math.abs(r![k]! - R0[k]!))
+        expect(det3(r!)).toBeCloseTo(1, 9)
+      }
+    }
+    expect(worst).toBeLessThan(1e-12)
+  })
+
+  it('tells a flat piece that has tipped from one that is inside out', () => {
+    // "Flat" has to be a band around zero rather than a one-sided test, and a
+    // seeded fuzz is what showed it: over 120 random action scripts two seeds
+    // froze a piece on a negative determinant, one at -2.04e-2 (a genuine fold)
+    // and one at -2.53e-5 (a coplanar piece tipped a hair past zero by
+    // arithmetic). Refusing the second freezes a piece that is flat, not
+    // inverted. Both seeds pass now, and the deepest inversion seen anywhere in
+    // the 120 went from -2.04e-2 to -3.54e-4 — the deep fold was a consequence
+    // of the freeze, not a separate failure.
+    const out = new Float64Array(9)
+    const R = rotation(0.3, -0.7, 0.6, 0.9)
+    // A near-flat piece squashed to nothing along one axis, tipped negative.
+    const tipped = new Float64Array(9)
+    for (const squash of [-1e-5, -1e-4, 1e-5]) {
+      for (let i = 0; i < 3; i++)
+        for (let j = 0; j < 3; j++) tipped[i * 3 + j] = R[i * 3 + j]! * (j === 2 ? squash : 1)
+      expect(polarRotation(tipped, out)).not.toBeNull()
+    }
+    // A genuine inversion — a whole axis mirrored — must still be refused.
+    const inverted = new Float64Array(9)
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++) inverted[i * 3 + j] = R[i * 3 + j]! * (j === 2 ? -1 : 1)
+    expect(polarRotation(inverted, out)).toBeNull()
+  })
+
+  it('refuses a piece that genuinely has no orientation', () => {
+    // Rank 1 and rank 0. A line of nodes has no rotation about its own axis and
+    // a single node has no Apq at all, so these must stay null — completing
+    // them would invent an orientation from nothing.
+    const out = new Float64Array(9)
+    const line = [[0, 0, -2], [0, 0, -1], [0, 0, 0], [0, 0, 1], [0, 0, 2]]
+    expect(polarRotation(apqOf(line, rotation(1, 0, 0, 0.5)), out)).toBeNull()
+    expect(polarRotation(apqOf([[0, 0, 0]], rotation(1, 0, 0, 0.5)), out)).toBeNull()
+  })
+
+  it('does not silently drop a sliced-off end', () => {
+    // The behavioural version, and the one that would have caught this. A cut
+    // at layer 1 or layer nx-1 isolates a 25-node plane. Before the fix that
+    // piece aborted on every substep, forever: measured 480 aborts in 120
+    // steps, and 12480 over 20 s, with the count growing linearly and the
+    // piece's node motion at exactly 0. It never came back.
+    for (const layer of [1, DEFAULT_CORE.nx - 1]) {
+      for (const material of [BUTTER_SQUISHY, REAL_BUTTER, KINETIC_SAND]) {
+        const core = new CoreLattice(DEFAULT_STICK, material, FLOATING_CORE)
+        core.cut(layer)
+        resetSolverDiagnostics()
+        for (let i = 0; i < steps(1); i++) core.step(DT, [])
+        expect(core.componentCount).toBe(2)
+        expect(shapeMatchAbortCount()).toBe(0)
+      }
+    }
+  })
+
+  it('lets a sliced-off end recover its shape like any other piece', () => {
+    // The behavioural half, in the units a player would notice rather than in
+    // an abort counter. A one-layer slice is coplanar and used to freeze; a
+    // two-layer slab is full rank and never did. If the fix works, the two
+    // settle to the same deformation — if it does not, the frozen one stays
+    // visibly worse.
+    //
+    // Measured on DEFAULT_CORE, REAL_BUTTER, one second after the cut:
+    //   before   layer 1: 1.138e-3   layer 2: 1.667e-4   ratio 6.8x
+    //   after    layer 1: 1.447e-4   layer 2: 1.667e-4   ratio 0.87x
+    const slice = new CoreLattice(DEFAULT_STICK, REAL_BUTTER, DEFAULT_CORE)
+    slice.cut(1)
+    settle(slice, 1)
+    const slab = new CoreLattice(DEFAULT_STICK, REAL_BUTTER, DEFAULT_CORE)
+    slab.cut(2)
+    settle(slab, 1)
+    expect(slice.deformationRms).toBeLessThan(slab.deformationRms * 2)
+  })
+
+  it('does not silently drop anything while being torn in two', () => {
+    // The natural path. Crumbs of one and two nodes are shed at some grip
+    // geometries and they are shapeless by definition, not failures — that is
+    // why matchComponent skips components below three nodes instead of letting
+    // them count. Before that, the runs that shed a crumb logged 3252 and 3044
+    // aborts over 8 s.
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
+    const c = core.centroid(new Vector3())
+    const half = DEFAULT_STICK.length / 2
+    core.addGrip(1, c.x - half * 0.95, c.y, c.z, 0.02, 14)
+    core.addGrip(2, c.x + half * 0.95, c.y, c.z, 0.02, 14)
+    let gl = c.x - half * 0.95
+    let gr = c.x + half * 0.95
+    resetSolverDiagnostics()
+    for (let f = 0; f < steps(8); f++) {
+      gl -= 0.12 * DT
+      gr += 0.12 * DT
+      core.moveGrip(1, gl, c.y, c.z)
+      core.moveGrip(2, gr, c.y, c.z)
+      core.beginFrame()
+      core.step(DT, [])
+    }
+    expect(core.componentCount).toBeGreaterThan(1)
+    expect(shapeMatchAbortCount()).toBe(0)
+    // Recorded rather than asserted as a fix: `deformationRms` was never the
+    // symptom. NEXT.md says it "can return Infinity on a perfectly valid
+    // state"; it stayed finite through every abort measured, in the cut rig and
+    // in this one, because it is the whole-body path and structurally cannot
+    // see a per-component degeneracy.
+    expect(Number.isFinite(core.deformationRms)).toBe(true)
+  })
+})
+
+describe('CoreLattice momentum', () => {
+  /**
+   * An isolated body may not move its own centre of mass.
+   *
+   * This property was asserted only in comments — `restoreCentroid` claims "a
+   * flat 0.0000 mm over 180 frames" — and nothing tested it. The comment is
+   * true of the quantity it traced (the per-stage POSITION drift, which that
+   * stage exists to flatten) and false of the one that matters.
+   *
+   * Isolating it takes more than `gravity: 0`: reset() puts the body ON the
+   * tray, so solveGround's position-level friction is still an external force
+   * and a relaxing dent slides surface nodes through it. The tray and the walls
+   * have to be moved out of reach as well.
+   */
+  function isolate(core: CoreLattice): void {
+    core.setBounds(-10, 10, 10)
+    core.stop()
+  }
+
+  it('does not move its own centre of mass while sitting still', () => {
+    // The clean case, and it is clean to eight decimal places: with no
+    // deformation to relax there is nothing for the Gauss-Seidel sweep to be
+    // biased about. Measured over 30 s: 1.03e-8 mm.
+    const core = makeCore()
+    isolate(core)
+    const before = core.centroid(new Vector3())
+    settle(core, 30)
+    expect(core.centroid(new Vector3()).distanceTo(before)).toBeLessThan(1e-9)
+  })
+
+  it('barely moves its centre of mass while recovering a dent', () => {
+    // The honest case. RECORDED, NOT TUNED AWAY, and the bound is the real
+    // number rather than the intended one.
+    //
+    // Measured: mass-weighted mean speed climbs from exactly 0 to 3.0e-5 m/s
+    // and the centroid walks 0.13 mm over five seconds, on a body with zero
+    // velocity, no gravity, no contact and no grip — so it is momentum created
+    // from nothing. Per-stage, by |dp| injected over 2 s: solveDistance 47%,
+    // dampDeformation 17%, solveVolume 16%, solveShapeMatch 12%,
+    // restoreCentroid 8%, everything external 0%. It is the XPBD Gauss-Seidel
+    // bias the step() comment already names, spread across every internal
+    // solve, not one broken stage.
+    //
+    // restoreCentroid cannot cancel it: the drift is ~3e-10 m per substep and
+    // `pos` is a Float32Array whose ulp at a 0.05 m coordinate is ~6e-9 m, so
+    // the correction is twenty times smaller than the grid it would be stored
+    // on. Double-precision positions are the fix and they are a hot-path and
+    // renderer-interface change. Worst measured across BUTTER_SQUISHY /
+    // REAL_BUTTER / KINETIC_SAND at 3 mm and 6 mm presses: 0.1325 mm.
+    // The 0.3 mm bound catches a doubling.
+    for (const material of [BUTTER_SQUISHY, REAL_BUTTER, KINETIC_SAND]) {
+      const core = makeCore(material)
+      pressFace(core, 0.006, 1.0)
+      isolate(core)
+      const before = core.centroid(new Vector3())
+      settle(core, 5)
+      expect(core.centroid(new Vector3()).distanceTo(before)).toBeLessThan(0.0003)
+    }
   })
 })
 
@@ -520,7 +796,7 @@ describe('CoreLattice numerical robustness', () => {
 
   it('survives an absurdly deep contact without exploding', () => {
     const core = makeCore()
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < steps(4); i++) {
       core.step(DT, [{ x: 0, y: 0, z: 0, radius: 0.03, strength: 1 }])
     }
     expect(Number.isFinite(core.maxDisplacement)).toBe(true)
@@ -566,6 +842,49 @@ function localThickness(core: CoreLattice): number {
     far += core.pos[(midX + iy * nx) * 3 + 2]!
   }
   return (near - far) / ny
+}
+
+/** Rotation matrix about a (not necessarily unit) axis, row-major. */
+function rotation(ax: number, ay: number, az: number, th: number): Float64Array {
+  const n = Math.hypot(ax, ay, az)
+  const x = ax / n
+  const y = ay / n
+  const z = az / n
+  const c = Math.cos(th)
+  const s = Math.sin(th)
+  const t = 1 - c
+  return new Float64Array([
+    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+  ])
+}
+
+/** Apq for a unit-mass point set `q` placed by rotation `R`, as the solver builds it. */
+function apqOf(q: readonly number[][], R: Float64Array): Float64Array {
+  const qc = [0, 0, 0]
+  for (const p of q) for (let k = 0; k < 3; k++) qc[k] = qc[k]! + p[k]! / q.length
+  const a = new Float64Array(9)
+  for (const p of q) {
+    const qx = p[0]! - qc[0]!
+    const qy = p[1]! - qc[1]!
+    const qz = p[2]! - qc[2]!
+    const px = R[0]! * qx + R[1]! * qy + R[2]! * qz
+    const py = R[3]! * qx + R[4]! * qy + R[5]! * qz
+    const pz = R[6]! * qx + R[7]! * qy + R[8]! * qz
+    a[0] += px * qx; a[1] += px * qy; a[2] += px * qz
+    a[3] += py * qx; a[4] += py * qy; a[5] += py * qz
+    a[6] += pz * qx; a[7] += pz * qy; a[8] += pz * qz
+  }
+  return a
+}
+
+function det3(m: Float64Array): number {
+  return (
+    m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+    m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+    m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!)
+  )
 }
 
 /** z of the single node directly under the contact. */
