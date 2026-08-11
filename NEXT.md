@@ -736,8 +736,11 @@ them is well conditioned. It is not jitter. It is the finger line missing a
 small object.
 
 **Which points at the lens, and this one needs somebody's attention before it
-reaches a player.** Replaying the SAME recorded landmarks through the SAME code
-at both lenses:
+reaches a player.** ANSWERED in §4c below, and not the way this paragraph
+expected: the lens is right and the SIZE is now a knob the player turns, which
+takes the held-object squeeze count from 293 to 594 and the parked one from 0 to
+232. Read the table below first — it is what §4c had to buy back. Replaying the
+SAME recorded landmarks through the SAME code at both lenses:
 
 | | 414 mm frame | 817 mm frame |
 |---|---|---|
@@ -965,6 +968,182 @@ The other two shift but are not broken: recall becomes available at a shorter
 screen travel (still gated on an open palm as well), and tearing gets easier,
 which is the direction §4 above already wanted. All three live in `main.ts`,
 which the lens task did not own — hence published rather than changed.
+
+## 4c. Size is a knob the hand turns, and the colour was the wax
+
+§4b fixed the lens and §4 published what it cost: the same recorded landmarks
+reach `squeeze` on **440 frames of 7953 at the 414 mm lens and 0 at 817 mm**,
+four times harder with the object glued to the palm as a control. That fix is
+right and stays. What it exposed is that **the size of the object relative to
+the hand is a product decision, not a measurable quantity** — 0.605 is honest
+and unplayable, 1.21 was accidental and playable — and the owner has now taken
+it: "я бы хотел большое масло, чуть ли не на весь экран", adjusted **by hand**.
+
+### The knob is the object's DISTANCE, and the camera still does not move
+
+`AR_DISTANCE` and `AR_HORIZONTAL_FOV` describe the player's webcam and are
+untouched. What was missing is that the object had no distance of its own: it
+sat on the plane the lens is quoted at, always, so a player summoning with their
+hand held close got a butter aligned with their palm on screen and standing
+0.6 m behind it. `scene.setObjectDistance` moves the turntable along the view
+axis, clamped to **0.121–0.90 m**, default 0.6 unchanged.
+
+**A pure translation, and that is the load-bearing part of the design.** The
+hand is projected onto the object's plane, so a nearer object meets a hand that
+lands SMALLER in world units while the stick stays 115 mm — which is exactly
+what a lens change cannot do, since a lens carries the hand with it. It also
+means every world length in the input layer rides along for free: bone radii
+(a fraction of the projected palm), the caliper's chord, `MAX_DEPTH`, the walls.
+A scale on the turntable would have drawn the same picture and silently broken
+all of them, because `capsuleContact` passes a radius through a matrix that does
+not scale it.
+
+Checked against the render, not only the arithmetic — object pixels segmented
+out of a transparent frame in room mode:
+
+| size ratio | share of frame, predicted | measured |
+|---|---|---|
+| 0.404 | 0.0939 | 0.0938 |
+| 0.605 | 0.1407 | 0.1406 |
+| 1.500 | 0.3488 | 0.3656 |
+| 3.000 | 0.6976 | 0.7813 |
+
+Exact at the far end, up to 12 % LARGER at the near end, and that is not an
+error in either: `stickShareOfFrame` divides by the frame at the object's centre
+plane, and at 121 mm the stick's own 30 mm of depth puts its front face 12 %
+closer. The prediction is the conservative one.
+
+### What the size buys, and where it stops
+
+Replaying the owner's own landmarks (`fixtures/hands-real.json`, 1320 samples —
+three windows of the 7953-frame scan, so read the counts against their own
+denominator). Samples in which the caliper reached `squeeze`:
+
+| ratio | 0.40 | 0.61 | 0.81 | 1.04 | 1.30 | **1.50** | 1.65 | 1.82 | 2.02 | 2.27 | 3.46 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| object held | 118 | 293 | 264 | 295 | 512 | **594** | 565 | 156 | 0 | 20 | 0 |
+| object parked | 0 | 0 | 0 | 123 | 205 | 10 | 162 | 261 | 33 | 11 | 0 |
+
+**Parked reads 0 at every size at or below the one that ships** — the "0 of
+7953" reproduced — and never 0 above it until the object outgrows the hand. But
+parked is a lottery about where the hand wandered, re-rolled by every change of
+distance, which is why 10 sits between 232 and 162 with nothing between them but
+luck. The gate is on the held column.
+
+**There is a ceiling and it is the hand, not a bug.** The caliper must get two
+fingertips OUTSIDE the object, and a hand cannot straddle something wider than
+itself. The playable band is ratio 1.0–1.8; the owner's "almost the whole
+screen" is 3.0 and is outside it. The range goes there anyway — habit 7, and a
+toy that refuses to be big is not the fix — with the table beside the constant
+so `settings-menu` can mark the band on its slider. The gesture that would reach
+past 1.8 is thumb-against-palm rather than thumb-against-fingertip, which is
+§4's own open item.
+
+### The gesture is the summon, and the alternative died on measurement
+
+The butter arrives at the palm that called it, **including how far away that
+palm is**. At the instant of arrival the ratio is 0.605 by construction — it is
+in your hand. Withdrawing the hand is the latch: the object keeps its distance
+and the hand goes back to a comfortable one. Summon with your palm a third of
+the frame's height and you get 1.5; two thirds and you get 3.0. The owner's own
+recorded palms never exceed 18.6 % of frame height without being asked to, so
+this is a deliberate pose rather than something a hand does in passing.
+
+`PALM_FRACTION_REF = 0.134` is the median of 1931 confident detections in the
+fixture, and it is what makes the whole curve relative: a player whose hand sits
+where the owner's sits gets exactly the 0.6 m the app already shipped. Turning a
+palm's apparent size into an ABSOLUTE distance would need the webcam's true
+field of view, which this project has never measured — only the product of
+distance and field of view, which is all the frame width depends on.
+
+**Following the fist that carries it is REFUTED**, and it was the obvious
+answer: it needs no new pose and it is the most physically honest reading of
+"поставить масло дальше или ближе". Over the five fist episodes in the fixture
+the size does not wander, it RATCHETS — every episode ends further away than it
+started (0.6 m → 0.65, 0.69, 0.69, 0.87, 0.90 with a 300 ms filter, hitting the
+far clamp twice) — because a fist is taken while the hand is reaching in and
+released after it has withdrawn, so the palm is systematically larger at the
+start of a hold than at the end. A deadband cannot fix a systematic bias.
+
+The summon can now be repeated with the butter already out, which is what makes
+this an adjustment rather than a one-shot. Guards, counted on the fixture with
+the object held in the hand:
+
+| guard | hold | squeeze | flicker |
+|---|---|---|---|
+| the pose and the dwell alone | 1 | 12 | 1 |
+| + exactly one hand | 0 | 8 | 1 |
+| + not working the object | 0 | **0** | **0** |
+
+The caliper's own state is what does the work: its whole `ready` state is an
+open hand straddling the butter emitting no contacts, so a squeeze in progress
+is indistinguishable from a summon unless you ask the caliper directly.
+
+### The colour: the base was innocent and so was the room's cast
+
+Third pass at "цвет масла до сих пор какой-то серо-жёлтый, а не жёлтый как в
+оригинале", and the first two both repainted the core. `__butter.colour` renders
+the object in a named room and samples its own pixels — `look()`'s sibling.
+Median RGB in a dim tungsten room:
+
+| | RGB | b/r |
+|---|---|---|
+| bare core, shell hidden | (166, 131, 17) | 0.102 |
+| the same core under the coat, before | (160, 139, 83) | 0.519 |
+| `docs/CAMERA-01.md`, off the owner's screen | (132, 122, 79) | 0.598 |
+| **after** | **(207, 169, 80)** | **0.386** |
+
+**The butter was already yellow and what the player was looking at was not the
+butter.** The suspects, ranked by measurement:
+
+- **the core's base — innocent.** Bare it reads 0.102; repainting it again could
+  only have made it more saturated than it already was.
+- **`sheen` — innocent by a wide margin.** Turning the core's 0.25 off moves b/r
+  by 0.019 with the shell hidden and 0.007 with it on.
+- **the room's colour cast — a modulation, not a cause.** Across four rooms b/r
+  moved 0.476 → 0.565, and at a FIXED gain those four sit within 0.008 of each
+  other. It was the gain moving, not the hue.
+- **the coat — guilty of the hue.** 65 % opaque, near-neutral off-white, over
+  the whole object: two thirds of every pixel was white paint.
+- **the room's gain — guilty of the dullness.** Median red against the gain the
+  room asks for: 0.60 → 125, 1.03 → 161, 1.54 → 194, 2.00 → 218. A dim room
+  asked for 1.03.
+
+The fix is not a nicer off-white. An alpha blend models the coat as a VEIL, and
+a dipped coat is a thin scattering layer: most of what comes back out has been
+through it, off the body, and back out again, so it carries the coat's tint AND
+the body's. The split is Beer-Lambert over a round trip through the coat's own
+thickness, so the coating's authored absorption decides it and there is no
+constant to tune — hard wax comes out **#f3d898**, chocolate is untouched at
+12/mm, which is right. `shellRenderer.ts`'s own header already claimed the coat
+"takes its colour from the core beneath" and nothing implemented it;
+`attenuationColor` was authored for exactly this and read by nothing, because
+three gates it behind `USE_TRANSMISSION` and transmission is deliberately off.
+
+`ROOM_LIFT` 1.35 → **2.4**, gain floor 0.6 → **1.25**. **This mostly retires
+exposure matching** and the comment beside it says so: every ordinarily lit room
+now lands on the 2.0 cap, and only a genuinely gloomy one sees the bottom. It is
+a product decision taken against habit 7 — a physically faithful exposure that
+reads as khaki is the wrong trade for a toy whose reference is a ring-lit macro
+shot. The room's colour cast and the key's bearing are untouched.
+
+Hue shift across the four rooms: **0.089 → 0.048** in b/r. `__butter.look()`
+range 98.7 → **93.4** against a gate of 90 — the coat is yellower and therefore
+slightly darker in the studio, and that is what it costs.
+
+### Found on the way, and fixed
+
+**`rebuild()` dropped the room.** It replaced the scene and nothing restored
+`scene.setAugmented`, so pressing `1`-`5` or `R` while playing in the room put
+the 16-degree studio macro back and an opaque backdrop over the camera image.
+The size went with it. Same class as the grip bookkeeping already recorded here,
+and found by looking for it once the grips had shown that a rebuild forgets
+things the player cares about. Not gated, for the same reason that one is not:
+`main.ts` builds a WebGL scene at module load and vitest cannot import it.
+
+**`presets.ts` documented its `color` field as linear and its only consumer
+reads it as sRGB.** Comment corrected rather than the code — every value in that
+file was chosen by eye against the render.
 
 ## 5. Debris hardening — the live bug was not live
 
