@@ -180,6 +180,7 @@ export class HandContactMapper {
   reset(): void {
     this.engaged.clear()
     this.everLatched.clear()
+    this.wasSqueezing.clear()
   }
 
   /**
@@ -233,7 +234,37 @@ export class HandContactMapper {
     straddleLost: 0,
     /** The caliper turned more than 30 deg from the axis it was opened on. */
     axisTurned: 0,
+    /**
+     * The one that is NOT a latch loss: the caliper is still engaged, still
+     * `ready`, and simply stopped compressing. `compression = chord - gap`
+     * tested against zero with no band, and at the moment of closing that is
+     * exactly where the signal sits.
+     *
+     * Separated from the five above because the marker going out looks
+     * identical to a player either way, and the two have completely different
+     * cures — a band on compression fixes this one and nothing else.
+     */
+    compressionLost: 0,
   }
+
+  /** Last frame's state per caliper, so a stop can be told from a never-was. */
+  private readonly wasSqueezing = new Set<number>()
+
+  /**
+   * The finger GAP, in mm, at the instant each cause fired. Diagnostic.
+   *
+   * The caliper's axis is the unit vector between two fingertips, so its
+   * direction is `(pb - pa) / gap` — and as the fingers close, gap goes to zero
+   * and the direction of that vector becomes arbitrarily sensitive to a
+   * millimetre of jitter on either tip. If the marker goes out mostly at SMALL
+   * gaps, the axis is swinging at exactly the moment the player is squeezing
+   * hardest, and no threshold on compression can help. This records the gap so
+   * that is a measurement rather than a story.
+   */
+  readonly gapAtDrop: Record<string, number[]> = {}
+  /** Every finger gap the caliper evaluated, mm. Diagnostic. */
+  readonly gapsSeen: number[] = []
+  private lastGapMm = 0
 
   /**
    * A geometric test failed this frame. Stop squeezing, but do not necessarily
@@ -257,6 +288,8 @@ export class HandContactMapper {
   private drop(key: string, latchKey: number): void {
     const held = this.engaged.get(latchKey)
     if (!held) return
+    this.wasSqueezing.delete(latchKey)
+    ;(this.gapAtDrop[key] ??= []).push(+this.lastGapMm.toFixed(1))
     if (held.failingSince === 0) held.failingSince = this.nowMs
     if (this.nowMs - held.failingSince < this.graceMs) return
     this.engaged.delete(latchKey)
@@ -323,6 +356,11 @@ export class HandContactMapper {
       this.drop('degenerate', latchKey)
       return
     }
+    this.lastGapMm = gap * 1000
+    // Diagnostic: every gap seen while the fingers are anywhere near the object,
+    // so "how far does the player actually close" can be compared against the
+    // 37 mm the caliper needs.
+    this.gapsSeen.push(+(gap * 1000).toFixed(1))
     _axis.multiplyScalar(1 / gap)
 
     // The object's width along the axis WHERE THE FINGERS ARE, not its global
@@ -397,7 +435,14 @@ export class HandContactMapper {
     mark('ready')
 
     const compression = chord - gap
-    if (compression <= 0) return
+    if (compression <= 0) {
+      if (this.wasSqueezing.delete(latchKey)) {
+        this.drops.compressionLost!++
+        ;(this.gapAtDrop.compressionLost ??= []).push(+this.lastGapMm.toFixed(1))
+      }
+      return
+    }
+    this.wasSqueezing.add(latchKey)
     mark('squeeze')
 
     const depth = Math.min(MAX_DEPTH * 2, compression * 0.5)

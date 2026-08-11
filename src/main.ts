@@ -1255,6 +1255,15 @@ if (import.meta.env.DEV) {
        * landmarks that produced it (`__butter.record`).
        */
       gestures: (seconds = 10) => trace.report(seconds * 1000),
+      /**
+       * Why the caliper's orange marker went out, by cause, live.
+       *
+       * The offline replay produces this too, but it holds the object where the
+       * summon put it while a real player carries theirs — which inflates every
+       * "the fingers left the object" cause and flatters `compressionLost`.
+       * Here the object is summoned, grabbed and carried exactly as it would be.
+       */
+      caliperDrops: () => ({ ...handMapper.drops, reEarned: handMapper.reEarned }),
       /** The raw rows, for picking a window out of a longer session. */
       traceDump: () => trace.samples.map((s) => ({ ...s, hands: s.hands.map((h) => ({ ...h })) })),
       clearTrace: () => trace.clear(),

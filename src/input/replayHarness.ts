@@ -57,18 +57,29 @@ import { LM } from './landmarks'
 const AR_DISTANCE = 0.5
 const AR_HORIZONTAL_FOV = (45 * Math.PI) / 180
 
-/** 115 x 37 x 30 mm, the shipped stick, in front of the shipped lens. */
-export function augmentedRig(aspect = 16 / 9): {
+/** The two lenses this project has shipped, so a measurement can name its own. */
+export const LENSES = {
+  /** What shipped until `youthful-curran`: a 414 mm frame. */
+  narrow: { distance: AR_DISTANCE, hFov: AR_HORIZONTAL_FOV },
+  /** Measured against the owner's recordings: an 817 mm frame. */
+  wide: { distance: 0.6, hFov: (68.5 * Math.PI) / 180 },
+} as const
+
+/** 115 x 37 x 30 mm, the shipped stick, in front of one of those lenses. */
+export function augmentedRig(
+  aspect = 16 / 9,
+  lens: { distance: number; hFov: number } = LENSES.narrow,
+): {
   camera: Camera
   target: Object3D
   aspect: number
 } {
   const camera = new PerspectiveCamera(30, aspect, 0.05, 5)
-  camera.position.set(0, 0, AR_DISTANCE)
+  camera.position.set(0, 0, lens.distance)
   camera.lookAt(0, 0, 0)
-  const halfW = Math.tan(AR_HORIZONTAL_FOV / 2) * AR_DISTANCE
+  const halfW = Math.tan(lens.hFov / 2) * lens.distance
   const halfH = halfW / Math.max(aspect, 0.001)
-  camera.fov = 2 * Math.atan(halfH / AR_DISTANCE) * (180 / Math.PI)
+  camera.fov = 2 * Math.atan(halfH / lens.distance) * (180 / Math.PI)
   camera.updateProjectionMatrix()
   camera.updateMatrixWorld(true)
 
@@ -92,6 +103,20 @@ export interface ReplayOptions {
   aspect?: number
   /** Caliper grace window, ms. 0 reproduces the per-frame latch that shipped. */
   caliperGraceMs?: number
+  /** How far the delivered hand is carried past its last detection, ms. */
+  tauMs?: number
+  /** Which lens to measure through. Every screen-space number depends on it. */
+  lens?: { distance: number; hFov: number }
+  /**
+   * Keep the object under the palm on EVERY frame, not just at the summon.
+   *
+   * A control, not a mode. This harness normally parks the object where an open
+   * palm summoned it, while the player in the recording carried theirs around —
+   * so any "the fingers are not on the object" result is partly the harness's
+   * fault. With this on, the object is wherever the hand is, which removes that
+   * excuse entirely: whatever still fails, fails for a reason of its own.
+   */
+  followHand?: boolean
   /**
    * Put the object where an open palm would have summoned it, as `updateSummon`
    * does — placement only, so the caliper is measured against an object in the
@@ -111,6 +136,10 @@ export interface ReplayResult {
   drops: Record<string, number>
   /** How many times a caliper had to be opened around the object again. */
   reEarned: number
+  /** Finger gap in mm at each failure, by cause. See `gapAtDrop`. */
+  gapAtDrop: Record<string, number[]>
+  /** Every finger gap evaluated, mm. */
+  gapsSeen: number[]
 }
 
 const _ndc = new Vector2()
@@ -206,9 +235,10 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   const tuning = opts.tuning ?? GRAB_LATCH
   const aspect = opts.aspect ?? capture.videoWidth / Math.max(capture.videoHeight, 1)
 
-  const { camera, target } = augmentedRig(aspect)
+  const { camera, target } = augmentedRig(aspect, opts.lens ?? LENSES.narrow)
   const model = new HandInputModel(tuning)
   model.aspect = aspect
+  if (opts.tauMs !== undefined) model.extrapolationTauMs = opts.tauMs
   const mapper = new HandContactMapper()
   if (opts.caliperGraceMs !== undefined) mapper.graceMs = opts.caliperGraceMs
 
@@ -252,6 +282,14 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
         }
       }
 
+      if (opts.followHand && input.hands[0]) {
+        const p = palmOnPlane(input.hands[0].points, camera, aspect)
+        if (p) {
+          target.position.copy(p)
+          target.updateMatrixWorld(true)
+          placed = true
+        }
+      }
       const result = mapper.map(input, camera, target, aspect, nextSample)
       void result
       samples.push({
@@ -283,5 +321,7 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
     fedWithHands,
     drops: { ...mapper.drops },
     reEarned: mapper.reEarned,
+    gapAtDrop: mapper.gapAtDrop,
+    gapsSeen: mapper.gapsSeen,
   }
 }

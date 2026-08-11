@@ -435,6 +435,86 @@ reached by a test. The console probe is the only instrument that reaches it. If
 this bookkeeping bites a third time, the fix is to lift it out of `main.ts` into
 something importable rather than to keep probing by hand.
 
+**The caliper's marker-outs, by cause — and the compression hysteresis is NOT
+the fix.** `handContacts.ts` counts every way a caliper can stop reporting a
+squeeze, separating the five latch losses from `compressionLost`, which is the
+one where the latch survives and `compression = chord - gap` merely crossed zero
+with no band. Across every capture, and again live with the object summoned,
+grabbed and carried:
+
+| cause | offline, 34 outs | live, 22 outs | finger gap when it fires |
+|---|---|---|---|
+| `noChord` | 44 % | 45 % | median **37.3 mm** |
+| `straddleLost` | 38 % | 23 % | median 14.5 mm |
+| `compressionLost` | 15 % | 23 % | median 39.0 mm |
+| `axisTurned` | 3 % | 9 % | 10.6 mm |
+| `noFinger` / `offPlane` / `degenerate` | 0 | 0 | — |
+
+So a band on compression would address a fifth of it. `AXIS_HOLD_COS` at 30 deg
+is not the culprit either, at 3-9 %. Two thirds is `noChord` + `straddleLost` —
+the line through the fingers no longer crossing the object at all.
+
+**And the obvious cure for that is refuted too.** Carrying the delivered hand
+further past its last detection does not help: sweeping `maxExtrapolationMs` at
+0 / 45 / 110 / 200 / 300 ms takes the total marker-outs 29 → 31 → 34 → 35 → 35.
+It gets slightly WORSE, because a hand carried further is a hand that has more
+room to leave the object.
+
+The gap column is why. `noChord` fires at a median gap of 37.3 mm — the stick's
+own thickness — so the fingers are wide open, not closed, and the axis between
+them is well conditioned. It is not jitter. It is the finger line missing a
+small object.
+
+**Which points at the lens, and this one needs somebody's attention before it
+reaches a player.** Replaying the SAME recorded landmarks through the SAME code
+at both lenses:
+
+| | 414 mm frame | 817 mm frame |
+|---|---|---|
+| frames the caliper reached `squeeze` | 440 of 7953 | **0** |
+| same, with the object glued to the palm (a control) | 484 | **128** |
+| `noChord` | 15 | 30 |
+
+The control matters: parking the object where the summon put it is unfair to the
+wide lens, so the second row removes that excuse — and the caliper is still
+about four times harder. The mechanism is not a bug in either change. Before, the
+butter was modelled twice too big AND the hand twice too small, and the two
+errors cancelled inside the caliper; now both are right, so a 190 mm hand really
+does have to converge on a 37 mm stick. Physically correct, and considerably
+harder than what the owner's hands have learned. `STRADDLE_TOL` is an absolute
+4 mm and may want to scale with the hand rather than the world.
+
+**`rebuild()` degrades the tracker, and it recovers — which names the
+mechanism.** Measured on a fresh page replaying one fixed window, doing nothing
+but calling `setCoating` between measurements:
+
+| rebuilds | tracker |
+|---|---|
+| 0 | 23.8 Hz |
+| 3 | 20.9 Hz |
+| 6 | 16.7 Hz |
+| 9 | **0.5 Hz** |
+| 12 | 22.3 Hz — recovered |
+
+Monotone down and then a snap back, which is what a resource ceiling being hit
+and reclaimed looks like rather than a leak that only grows. `rebuild()` calls
+`scene.dispose()` and then `new ButterScene(canvas, ...)`; dispose frees
+geometries, materials and `renderer.dispose()`, but a `WebGLRenderer` holds more
+than that. `R` and `1`-`5` both run it, so a player exploring coatings walks
+straight into this — and it is a far better fit for "портится тем сильнее, чем
+дольше играешь" than the debris hypothesis, which did NOT reproduce (see below).
+
+Not fixed here: `render3d/scene.ts` owns the renderer's lifetime and this task
+does not. The measurement is reproducible in about a minute with
+`__butter.replay` plus `__butter.record`.
+
+**The debris hypothesis did not reproduce.** Three repeats of 0 fallen against
+~72 fallen with no rebuild in between: 22.7 → 25.6 Hz, 23.0 → 30.3, 15.2 → 1.3.
+Debris was FASTER in two of three, and the third sits inside the rebuild
+degradation above (its 0-fallen side had already fallen to 15.2). What is real
+is the render contention already recorded here; what is not supported is the
+pile of wax on the floor.
+
 Still open, and this one is NOT the input layer's to fix:
 
 - **The tracker loses to the renderer for the GPU, and it is worth 2x.** The
