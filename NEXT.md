@@ -1760,8 +1760,14 @@ silence reads as a broken toy rather than as a reprimand.
   repository has no remote — deleting 543 lines of worked-out rheology from the
   only copy is not a tidy-up. Wire it or keep it; do not bin it on a line count.
 
-  `Shard.component` is set to the shard index and never updated, so anything
-  reading it is reading a lie. `src/sim3d/__headSim.ts`
+  `Shard.component` is **gone.** It was declared "component id, updated by
+  union-find as bonds open", set once to the shard's own index and never touched
+  again — but the part this entry missed is that NOTHING READ IT. Every
+  `.component` in the tree belongs to `CoreLattice` (`componentCount`,
+  `componentAt`, `componentGeneration`, `nodeComponent`). A field that is both a
+  lie and unread can only mislead the next person who trusts its docstring, and
+  there is no design in it to preserve, so it is deleted rather than corrected.
+  If the shell ever needs plate components, `ShellSim` already computes them. `src/sim3d/__headSim.ts`
   is gone — it was a 1138-line verbatim snapshot of `shellSim.ts` and it was
   deleted with the ring work.
 - **EVERY GESTURE TEST IS FED A SYNTHETIC HAND, and green there means the code

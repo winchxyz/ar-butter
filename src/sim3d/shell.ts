@@ -63,8 +63,6 @@ export interface Shard {
   restPosition: Vector3
   restQuaternion: Quaternion
   areaMm2: number
-  /** Component id, updated by union-find as bonds open. */
-  component: number
 }
 
 export interface Bond {
@@ -518,7 +516,6 @@ export class Shell {
       restPosition: origin,
       restQuaternion: basis,
       areaMm2,
-      component: index,
     }
   }
 
