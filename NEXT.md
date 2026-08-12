@@ -210,10 +210,29 @@ smoothing depth in `handContacts`/`main.ts`, which this chat did not own.
 
 ---
 
-## 1. Big pieces — diagnosed properly, designed, not yet built
+## 1. Big pieces — BUILT, and this heading said otherwise for too long
 
-A sixteen-agent design pass settled this. The plan is in `docs/RING-PLAN.md`,
-kept verbatim; **it is the first task to dispatch.**
+**It is built, it is gated, and this section spent an unknown number of sessions
+telling readers it was "not yet built" and "the first task to dispatch".**
+`HANDOFF.md` had it right — "this is BUILT, do not dispatch it again" — and this
+file contradicted it; a chat that trusts the backlog over the handoff loses the
+afternoon. Checked rather than read: `shellSim.ts` carries `GIRTH_CAP` and
+`flakeTargetMm2`, exports `share`, `debris.spawnCompound` exists with its own
+tests, `releaseProbe.ts` is the instrument, and `ring.test.ts` is eleven green
+gates. Measured, at the shipped tree:
+
+- **5, 9, 20, 6 plates** severed in one coherent step at 8 mm across four layout
+  seeds, against 2, 2, 2, 2 before the ring — single chips at every depth.
+- **444 mm²** released against the 400 the coating asks for, from a 207 baseline.
+- the girth cap holds a hard 12 mm squeeze to **15, 16, 6, 7** plates of 150,
+  where an uncapped ring wraps the tube and takes 44-62.
+- a light 4 mm prod still only chips: **1, 1, 2, 2**.
+- rings are closed curves with no open bond inside them, on every seed.
+
+What follows is the design record. It is worth reading for the diagnosis and the
+two measurement rules, which still hold; ignore its status claims.
+
+The plan is in `docs/RING-PLAN.md`, kept verbatim.
 
 **What is actually wrong.** The crack does not fail to travel far enough — it
 opens a MESH rather than a curve. Measured: 84 open bonds forming 117 junctions,
@@ -235,11 +254,11 @@ with `share = 1 - open/total`, which is a statics identity rather than a knob: t
 survivors of a part-cut ring carry what the whole ring carried, so the cut
 crosses ground a tip front died on.
 
-**Partially implemented and reverted.** The ring reached 3-4 plates at 447-495
-mm2, stable across four layout seeds at 8 and 12 mm, with light presses still
-chipping — but it skipped three of the plan's own safeguards (girth cap,
-zombie-seed fall-through, compound release body) and left three gates red. The
-tree is back at the last green state deliberately.
+**~~Partially implemented and reverted.~~** That was true of one attempt, which
+reached 3-4 plates at 447-495 mm² but skipped three of the plan's own safeguards
+(girth cap, zombie-seed fall-through, compound release body) and left three
+gates red. All three safeguards are in the tree now and all three gates are
+green — see the heading above.
 
 **Two measurement rules the plan establishes, and they matter more than the
 design.** First, the metric is *largest coherent single-step release* — plates
@@ -1650,10 +1669,67 @@ silence reads as a broken toy rather than as a reprimand.
 - **No self-collision.** Nothing stops the lattice folding through itself;
   2 of 256 cells inverted at the peak of a two-grip pull. Tearing means thin
   folded sections, which is exactly the regime that inverts elements.
-- **No z containment.** `solveBounds` handles ±x and +y only. A grip dragged the
-  centroid to z = +492 mm and it stayed there. The mouse path is safe only
-  because it pins a constant grab plane; any 3D input can push the object out of
-  shot with no way back but `R`.
+- **No z containment — DIAGNOSED IN FULL, two candidates wired and both OFF.**
+  The entry used to say a grip could push the object out of shot. What it
+  actually does is change the SIZE: since §4c the view axis is the size knob, so
+  drift along it is silent size drift on a quantity the player sets with the
+  summon.
+
+  Measured, six ordinary squeezes of the owner's own landmarks through the real
+  mapper: the centroid walks **+79.98 mm** and stays there, monotone — 0.66 mm
+  at one second, then 28.4, 60.6, 77.2, 79.6. At the shipped 0.6 m that is the
+  butter growing **15 %** while the player squeezes it. Per stage, `core.step`
+  accounts for all 79.98 and `sim.step` for exactly 0.00. Sideways it is
+  **+55.5 mm** over the same script, inside the ±140 mm walls so nothing catches
+  it. Gated as a defect in `depthPin.test.ts`.
+
+  **Two causes, and only one of them is a bug.**
+
+  *The bug — `CoreConfig.balanceMomentum`, wired, OFF.* The balanced pair's sum
+  counted the PUSH alone, while the friction block writes `pos` without `prev`
+  and the lift block writes `prev` without `pos`. So a squeeze that must not
+  move the object imposed net momentum every substep. Counting all three, with
+  `pos` and `prev` taking their own means, cuts the sideways drift **55.5 →
+  -11.1 mm**. Ablation says neither term is the culprit alone, so nobody should
+  try deleting one: friction off reads **-82.8 mm**, the lift off **+111.2**.
+  What stops it shipping is the COAT — all three "has not gone inert" guards in
+  `playProbe.test.ts` fire, the rig picking 0 plates where it must pick some and
+  the sixty-second survivor count reading 1.125 against 1.5. Consistent rather
+  than surprising: picking needs relative motion between hand and coat, and this
+  removes the shove that was supplying it. It may be the right direction — §0
+  exists because the coat died in ten seconds — but it means re-taking
+  `PICK_SPEED` against the corrected physics, and a coat economy retuned as a
+  side effect of a solver fix is the kind of change this project has had to undo
+  before.
+
+  *The one that is not a bug — `CoreConfig.pinDepth`, wired, OFF.* With the
+  balance fixed, z barely moves: 79.98 → 68.1. The rest is GEOMETRY, and it
+  follows from the bargain `handSkeleton.ts` struck. Bones are flattened onto
+  the object's mid-depth plane and the stick is 30 mm thick, so a ~10 mm finger
+  capsule sits ENTIRELY INSIDE the butter, and a body impaled on a wire at its
+  own mid-plane runs away from any offset it picks up along that wire's normals.
+  Monotone runaway; no amount of balancing touches it, because it is not a net
+  force. Pinning each piece to its own mid-depth plane takes the drift to
+  **+0.05 mm**, and it is the counterpart of the flattening bargain rather than
+  a plaster on it: the choice that makes depth unmeasurable is the choice that
+  makes depth unstable, and the answer to both is that nobody owns the axis.
+
+  It costs three gates and **all three push along depth**, which the app's input
+  path cannot do — contacts are capsules flattened to mid-depth, and a grip
+  rides a plane captured once at grab time. `core.test.ts`'s `pressFace` puts a
+  sphere on the +z face and the volume-conservation comparison inverts by 0.1 %
+  when the body cannot recede; `shellSim.test.ts`'s `poke` drives along a
+  surface normal of (0.000, 0.028, 1.000) and ductile damage reads 0.326 against
+  a 0.1 bound; `grip.test.ts`'s `pullApart` follows the PIECE's own principal
+  axis, which after a tear has tumbled to (0.740, 0.592, 0.319) — 18.6° of depth
+  — so the second tear never nucleates.
+
+  **What is left to decide is a product question, not a physics one**, which is
+  why both flags are off rather than one of them guessed at: whether a butter
+  that cannot be pushed in depth is the toy the owner wants, and what the coat
+  economy should read once a squeeze stops shoving. Both need a pass with these
+  numbers as the baseline.
+
 - **Nine preset fields have no consumer**: `rateCrossover`, `rateStiffening`,
   `dynamicYieldRatio`, `packMin`, `packMax`, `branchP`, `tortuosity`, plus the
   whole `appearance.ior`/`sssRadiusMm`/`sheen` group and the entire `audio`

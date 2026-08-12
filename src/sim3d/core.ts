@@ -46,6 +46,109 @@ export interface CoreConfig {
    */
   boundX: number
   boundYTop: number
+  /**
+   * Hold each piece on its own mid-depth plane along the VIEW axis.
+   *
+   * NOT a wall — a removed degree of freedom, and the argument is that the
+   * player never had it. With one RGB camera there is no depth input anywhere
+   * in this app: `handSkeleton.ts` flattens every bone onto the object's
+   * mid-depth plane and ignores MediaPipe's z on purpose, the caliper reads
+   * closure in SCREEN space, and the mouse path pins a constant grab plane. No
+   * gesture means "move it toward me". So every millimetre the body travels
+   * along that axis is solver residue, and residue with nothing to remove it:
+   * `solveBounds` handles ±x and +y, `solveGround` handles −y, and z had
+   * nothing at all.
+   *
+   * Measured, six ordinary squeezes of the owner's own recorded hands through
+   * the real mapper: the centroid walks **+79.98 mm** and stays there, monotone,
+   * 0.66 -> 28.4 -> 60.6 -> 77.2 -> 79.6 mm. Per stage, `core.step` accounts
+   * for all 79.98 and `sim.step` for exactly 0.00.
+   *
+   * TWO CAUSES, and only one of them is a bug. The first was the balanced pair
+   * in `solveContacts` counting the push and not the friction or the lift; that
+   * is fixed there, and it was mostly an X problem — the same script drifts
+   * 55.5 mm sideways before the fix and -11.1 after, while z only moves 79.98
+   * to 68.1. What is left is not a leak at all.
+   *
+   * The rest is GEOMETRY, and it follows from the bargain `handSkeleton.ts`
+   * struck. Every bone is flattened onto the object's mid-depth plane, and the
+   * stick is 30 mm thick, so a finger capsule of ~10 mm radius sits ENTIRELY
+   * INSIDE the butter. A body impaled on a wire at its own mid-plane is in
+   * unstable equilibrium along the wire's normal directions: push the nodes out
+   * of that cylinder and any z offset, however small, makes the next push
+   * asymmetric and larger in the same direction. That is what the monotone
+   * runaway is, and no amount of balancing removes it, because it is not a net
+   * force — it is an instability about an equilibrium the modelling put the
+   * finger inside of.
+   *
+   * So this pin is the counterpart of that bargain rather than a plaster on it:
+   * the same choice that makes depth unmeasurable is the one that makes depth
+   * unstable, and the answer to both is that the axis is not a degree of
+   * freedom anybody has.
+   *
+   * Since §4c of `NEXT.md` that axis is the SIZE KNOB — `scene.setObjectDistance`
+   * moves the turntable along it and the apparent size follows — so an
+   * uncontained 80 mm is a silent 15 % growth of an object whose size the player
+   * set deliberately with the summon. That is what makes this worth removing
+   * rather than merely bounding: a wall would let the drift run to the wall and
+   * park there, at the wrong size.
+   *
+   * The turntable never spins (`main.ts` sets `rotation.x = spin` once, and
+   * `spin` is 0 forever, deliberately), so lattice z IS the view axis. Should a
+   * turntable rotation ever return, this stays correct in the weaker sense —
+   * the body does not translate along its own depth — and the stronger claim
+   * would need re-checking.
+   *
+   * Deformation along the axis is untouched: only the centre of mass is pinned,
+   * so the stick still squashes and bulges in depth exactly as before.
+   *
+   * WHAT TURNING IT ON COSTS, measured, so the next reader does not have to
+   * find it: three gates fail, and all three push along depth — which the app's
+   * input path cannot do, since contacts are capsules flattened to mid-depth
+   * and a grip rides a plane captured once at grab time.
+   *
+   * - `core.test.ts`'s `pressFace` puts a sphere on the +z face, and the
+   *   volume-conservation comparison inverts by 0.1 % once the body cannot
+   *   recede: butter 0.0016171 against foam's 0.0016153.
+   * - `shellSim.test.ts`'s `poke` drives along a surface normal of
+   *   (0.000, 0.028, 1.000), and ductile damage reads 0.326 against a 0.1 bound.
+   * - `grip.test.ts`'s `pullApart` follows the PIECE's own principal axis,
+   *   which after a tear has tumbled to (0.740, 0.592, 0.319) — 18.6 degrees of
+   *   depth — so a half can no longer be halved.
+   *
+   * Whether those three should opt out or the pin should stay off is a product
+   * question about whether a butter that cannot be pushed in depth is the toy
+   * this is meant to be. `depthPin.test.ts` holds the measurement either way.
+   */
+  pinDepth: boolean
+  /**
+   * Make `balanced` mean "imposes no net MOMENTUM" rather than "no net push".
+   *
+   * OFF, and the off is a decision rather than an oversight — see the block in
+   * `solveContacts` for what it does and the measurement below for why it is
+   * not on yet.
+   *
+   * The bug is real and the fix is small: the balanced pair's sum counted the
+   * push alone, while the friction block writes `pos` without `prev` and the
+   * lift block writes `prev` without `pos`, so a squeeze that must not move the
+   * object was imposing net momentum every substep. Counting all three and
+   * giving `pos` and `prev` their own means takes six ordinary squeezes of the
+   * owner's own landmarks from **55.5 mm of sideways travel to -11.1**, a
+   * fivefold cut on an axis with nothing to catch it.
+   *
+   * What stops it shipping is what it does to the COAT. `playProbe.test.ts` —
+   * §0's ten-second-coat gates — has three "has not gone inert" guards, and all
+   * three fire: the rig picks 0 plates where it must pick some, and the
+   * sixty-second survivor count reads 1.125 against a bound of 1.5. That is
+   * consistent rather than surprising, because picking needs relative motion
+   * between hand and coat and this removes the shove that was supplying it. It
+   * may well be the right direction for the product — §0 exists because the
+   * coat died in ten seconds — but deciding that means re-taking `PICK_SPEED`
+   * against the corrected physics, and a coat economy retuned as a side effect
+   * of a solver fix is exactly the kind of change this project has had to undo
+   * before. Take it as its own task, with these numbers as the baseline.
+   */
+  balanceMomentum: boolean
 }
 
 /**
@@ -119,6 +222,11 @@ export const DEFAULT_CORE: CoreConfig = {
   // drag therefore spent its whole hold phase pressed against a wall. At 140 mm
   // the centroid can reach the edge of frame (~Â±82 mm at this camera) before
   // anything touches, and the wall is only there to stop the object being lost.
+  // Both OFF, and both have a docblock saying what they measured and what
+  // stopped them shipping. `pinDepth` costs a re-tear along an axis that leaves
+  // the view plane; `balanceMomentum` retunes the coat economy.
+  pinDepth: false,
+  balanceMomentum: false,
   boundX: 0.14,
   boundYTop: 0.05,
 }
@@ -1622,6 +1730,7 @@ export class CoreLattice {
       this.solveGrips(h)
       this.solveContacts(contacts)
       this.solveBounds()
+      this.pinDepthPlane()
       this.finish(h)
     }
     this.tearStep(dt, catchUp)
@@ -2516,6 +2625,10 @@ export class CoreLattice {
     let bx = 0
     let by = 0
     let bz = 0
+    /** The same sum for `prev`, which the push alone never touched. */
+    let rx = 0
+    let ry = 0
+    let rz = 0
     let anyBalanced = false
 
     for (const c of contacts) {
@@ -2555,6 +2668,15 @@ export class CoreLattice {
         const d2 = dx * dx + dy * dy + dz * dz
         if (d2 >= r2 || d2 < 1e-14) continue
         const d = Math.sqrt(d2)
+        // What this node was before this contact touched it, so the balanced
+        // sums below can read back everything the contact did — push, friction
+        // and lift — rather than only the term that happens to be in hand.
+        const was0 = this.pos[i3]!
+        const was1 = this.pos[i3 + 1]!
+        const was2 = this.pos[i3 + 2]!
+        const wasP0 = this.prev[i3]!
+        const wasP1 = this.prev[i3 + 1]!
+        const wasP2 = this.prev[i3 + 2]!
         const push = (c.radius - d) * c.strength
         const px = (dx / d) * push
         const py = (dy / d) * push
@@ -2634,9 +2756,25 @@ export class CoreLattice {
 
         if (c.balanced) {
           const m = this.mass[i]!
-          bx += px * m
-          by += py * m
-          bz += pz * m
+          if (this.config.balanceMomentum) {
+            // The PUSH, the FRICTION and the LIFT, each into the sum it belongs
+            // to. The friction block above has already moved `pos` and the lift
+            // block has already moved `prev`, so both are read back as deltas
+            // against what this contact found rather than recomputed.
+            bx += (this.pos[i3]! - was0) * m
+            by += (this.pos[i3 + 1]! - was1) * m
+            bz += (this.pos[i3 + 2]! - was2) * m
+            rx += (this.prev[i3]! - wasP0) * m
+            ry += (this.prev[i3 + 1]! - wasP1) * m
+            rz += (this.prev[i3 + 2]! - wasP2) * m
+          } else {
+            bx += px * m
+            by += py * m
+            bz += pz * m
+            rx += px * m
+            ry += py * m
+            rz += pz * m
+          }
           anyBalanced = true
         }
       }
@@ -2650,14 +2788,29 @@ export class CoreLattice {
     const dx = bx * inv
     const dy = by * inv
     const dz = bz * inv
+    // `prev` gets its OWN mean when `balanceMomentum` is on, and the same one
+    // as `pos` when it is off — which is what shipped, and which is a pure
+    // translation: it cancels the net PUSH and is blind to anything that moves
+    // `pos` and `prev` by different amounts. Friction writes `pos` alone, the
+    // lift absorption writes `prev` alone, and each is a net VELOCITY a
+    // balanced pair imposed on a body it must not move. Measured over six
+    // ordinary squeezes of the owner's own landmarks: 55.5 mm of travel in x
+    // and 80.0 in z, more than half of it on substeps with no contacts at all —
+    // a body coasting on momentum a balanced squeeze had given it. Ablation
+    // says neither term is the culprit alone: friction off drifts -82.8 mm in
+    // x, the lift off +111.2. Two large opposing terms whose imbalance is the
+    // residue. See `CoreConfig.balanceMomentum` for what fixing it costs.
+    const ex = rx * inv
+    const ey = ry * inv
+    const ez = rz * inv
     for (let i = 0; i < this.count; i++) {
       const i3 = i * 3
       this.pos[i3] = this.pos[i3]! - dx
       this.pos[i3 + 1] = this.pos[i3 + 1]! - dy
       this.pos[i3 + 2] = this.pos[i3 + 2]! - dz
-      this.prev[i3] = this.prev[i3]! - dx
-      this.prev[i3 + 1] = this.prev[i3 + 1]! - dy
-      this.prev[i3 + 2] = this.prev[i3 + 2]! - dz
+      this.prev[i3] = this.prev[i3]! - ex
+      this.prev[i3 + 1] = this.prev[i3 + 1]! - ey
+      this.prev[i3 + 2] = this.prev[i3 + 2]! - ez
     }
   }
 
@@ -2757,6 +2910,50 @@ export class CoreLattice {
         this.pos[i3 + 1] = by
         this.nodeConstrained[i] = 1
         if (this.prev[i3 + 1]! < by) this.prev[i3 + 1] = by
+      }
+    }
+  }
+
+  /**
+   * Put each piece back on its own mid-depth plane, and stop it drifting off.
+   *
+   * See `pinDepth` for why this exists and what it measured at. Per COMPONENT,
+   * because after a tear each half is a piece the player is holding on the same
+   * plane, and each accumulates its own residue.
+   *
+   * `pos` and `prev` are shifted by their OWN centroids rather than by a common
+   * one, which is the whole mechanism: it lands both on the plane, so the rigid
+   * velocity along the axis comes out exactly zero instead of being carried and
+   * cancelled again next substep. Everything relative to the centroid is left
+   * alone, so this removes translation and no deformation.
+   *
+   * Nodes with no inverse mass are skipped in both the sum and the shift: they
+   * are held by something else, and moving them would be this fighting it.
+   */
+  private pinDepthPlane(): void {
+    if (!this.config.pinDepth) return
+    const single = this.compCount === 1
+    for (let p = 0; p < this.compCount; p++) {
+      let mass = 0
+      let zPos = 0
+      let zPrev = 0
+      for (let i = 0; i < this.count; i++) {
+        if (!single && this.nodeComponent[i] !== p) continue
+        if (this.invMass[i]! <= 0) continue
+        const m = this.mass[i]!
+        mass += m
+        zPos += this.pos[i * 3 + 2]! * m
+        zPrev += this.prev[i * 3 + 2]! * m
+      }
+      if (mass <= 0) continue
+      const dPos = zPos / mass
+      const dPrev = zPrev / mass
+      if (dPos === 0 && dPrev === 0) continue
+      for (let i = 0; i < this.count; i++) {
+        if (!single && this.nodeComponent[i] !== p) continue
+        if (this.invMass[i]! <= 0) continue
+        this.pos[i * 3 + 2] = this.pos[i * 3 + 2]! - dPos
+        this.prev[i * 3 + 2] = this.prev[i * 3 + 2]! - dPrev
       }
     }
   }
