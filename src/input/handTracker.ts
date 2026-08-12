@@ -112,27 +112,60 @@ export function landmarkerPaths(numHands = 2): {
  * continually. That is the mechanism behind every "erratic" tracker reading in
  * this repository, and it is why a 2 ms change can read as 2x.
  *
- * THE MAGNITUDE IS NOT THE QUESTION. `pump` runs one inference at a time and
- * drops any frame that arrives while one is in flight, so delivered rate is a
- * STAIRCASE in inference time with its first step at the camera's own period.
- * At 30 fps that step is 33.33 ms, and 34.50 sits 1.2 ms over it: every second
- * frame is dropped and the tracker delivers 15 Hz. 32.55 sits under it and
- * delivers 30. `deliveredRate` below is that arithmetic, gated. A 5.7 % change
- * in the cost is worth 2.0x in the rate, and 15 Hz is exactly what
- * `docs/CAMERA-01.md` Q2 measured on a pristine shell.
+ * WHY 5 % COULD HAVE MATTERED, AND WHY HERE IT DOES NOT. `pump` runs one
+ * inference at a time and drops any frame arriving while one is in flight, so
+ * delivered rate is a STAIRCASE in inference time with its first step at the
+ * camera's period — 33.33 ms at 30 fps. A constant 34.50 ms therefore delivers
+ * 15 Hz and 32.55 delivers 30, which is a factor of two for 5.7 %. That is a
+ * property of the drop rule, and it was very nearly written up as a property of
+ * this app. It is not: fed the cost distribution actually measured across the
+ * clip, the same 1.75 ms of net saving moves NO sample across the step and is
+ * worth 0.0 Hz. It takes about 5 ms to move the rate at all and about 10 to be
+ * worth having. `deliveredRate` below is that arithmetic and
+ * `trackerRate.test.ts` holds both halves, deliberately, so the flattering one
+ * cannot be quoted alone.
  *
- * IT STILL SHIPS AT 0, because 1.75 ms of net saving against a 1.2 ms margin is
- * not a margin, and because the accuracy cost has not been taken. The one
- * measurement that settles it needs something no chat here has had: a VISIBLE
- * window, where `requestVideoFrameCallback` fires and the real pump runs. Both
- * panes available to this session report `document.hidden`, rVFC never fires a
- * second time, and the tracker stalls after one detection — 45 s of replay,
- * `detectMs` frozen at its first value and `dropped` still 0.
+ * SHIPS AT 0. Not a thin margin — no effect at all on the real distribution.
  *
- * So: put a window on a screen, `__butter.replay('/clips/b.mp4')`, and read
- * `__butter.trackerStats()` with `__butter.trackerWidth(0)` and then `(640)`.
- * If the staircase is right that is 15 Hz against 30. If it is not, this
- * constant is worth 5.7 % and should stay 0 forever.
+ * AND THE 10 MS IS SITTING RIGHT THERE, IN `numHands`. The one control that
+ * mattered was nearly skipped as unactionable. Same window, ONE hand in frame
+ * on every frame (t=6.0, verified at 1.00 hands/frame), 30 frames a row, three
+ * repeats, median `detectForVideo`:
+ *
+ * | in frame  | cap | medians          | mean |
+ * |-----------|-----|------------------|------|
+ * | one hand  | 2   | 41.1, 44.5, 46.0 | 43.9 |
+ * | one hand  | 1   | 21.2, 17.3, 24.6 | 21.0 |
+ * | two hands | 2   | 34.3, 35.4, 33.1 | 34.3 |
+ *
+ * So a cap of two costs **2.09x** what a cap of one costs on the identical
+ * frames — and 9.6 ms MORE than actually finding two hands. The app is at its
+ * most expensive exactly when the player has one hand up, which is what summon,
+ * squeeze and grab all are. That is the signature of the palm detector: with
+ * fewer tracked hands than its cap, MediaPipe re-runs detection every frame
+ * hunting for the one it is missing, and with its full complement it skips
+ * straight to tracking.
+ *
+ * Against the step: 43.9 is over it and 21.0 is under. **This is the 2x the
+ * renderer was being blamed for**, and it costs 0.6 ms of render to reach.
+ *
+ * NOT BUILT HERE, and the reason is a risk that has to be measured rather than
+ * reasoned about. The shape is two landmarkers in the worker, cap 1 and cap 2,
+ * with cap 1 as the steady state and cap 2 run one frame in N to discover a
+ * second hand — at N=10 that is 22.5 ms average against 43.9, and 333 ms to
+ * notice a hand going up. What could sink it: a landmarker that is not called
+ * every frame loses its tracked hand, and its next call takes the detection
+ * path — so alternating could make BOTH instances expensive and measure worse
+ * than either. `benchInference` cannot see that; it needs a variant that
+ * interleaves two landmarkers, and that is the first thing to build.
+ *
+ * The other measurement nobody here could take needs a VISIBLE window. Both
+ * panes available to this session report `document.hidden`, rAF never fires,
+ * and `requestVideoFrameCallback` fires once and stops — 45 s of replay with
+ * `detectMs` frozen at its first value and `dropped` still 0. So every number
+ * above is inference in ISOLATION and none of them is a rate. On a screen
+ * somebody can see: `__butter.replay('/clips/b.mp4')`, then
+ * `__butter.trackerStats()`.
  */
 export const INFERENCE_WIDTH = 0
 

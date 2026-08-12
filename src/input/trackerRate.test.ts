@@ -1,17 +1,23 @@
 /**
  * What the tracker's drop rule does to the rate the player feels.
  *
- * This file exists because a measurement was nearly filed as "no effect".
- * Downscaling the inference bitmap 4x is worth 3.6-5.7 % of `detectForVideo`
- * (the sweep is beside `INFERENCE_WIDTH`), and 5 % of anything reads as noise.
- * It is not noise here: `HandTracker.pump` runs one inference at a time and
- * DROPS any frame arriving while one is in flight, so delivered rate is the
- * camera's rate over an integer. Five per cent either side of a step is worth
- * a factor of two.
+ * `HandTracker.pump` runs one inference at a time and DROPS any frame arriving
+ * while one is in flight, so delivered rate is the camera's rate over an
+ * integer. That makes it a staircase, and a staircase is why a change worth a
+ * few per cent of inference can be worth a factor of two of rate — or worth
+ * exactly nothing. Which one it is depends entirely on where the cost
+ * distribution sits, and this file holds both halves so neither can be quoted
+ * without the other.
  *
- * These gates hold the shape of that curve, not any particular rate. A rate
- * needs `HandTracker.stats.fps` and a visible window; `deliveredRate` is a
- * model and its own docblock says what it leaves out.
+ * The trap it exists to close: the first version of these gates asserted "5.7 %
+ * off the cost is worth 2.0x the rate" from two CONSTANT costs either side of a
+ * step, and that reads as a claim about this app. It is not. Fed the cost
+ * distribution actually measured off `/clips/b.mp4`, the same 1.75 ms is worth
+ * 0.0 Hz. The gate was flattering the change being considered, which is the one
+ * thing this repository has learned to distrust.
+ *
+ * `deliveredRate` is a MODEL and its own docblock says what it omits. A rate
+ * needs `HandTracker.stats.fps` and a window somebody can see.
  */
 import { describe, expect, it } from 'vitest'
 import { deliveredRate, INFERENCE_WIDTH } from './handTracker'
@@ -21,27 +27,26 @@ const FRAME_MS = 1000 / 30
 
 const flat = (ms: number, n = 300): number[] => new Array(n).fill(ms)
 
-describe('the tracker delivers a staircase, not a slope', () => {
-  it('drops every second frame the moment inference passes the frame period', () => {
-    // The two rows that matter from the sweep, on the same run, native bitmap
-    // against 640 wide: 34.50 ms and 32.55 ms, either side of 33.33.
-    const native = deliveredRate(flat(34.5), FRAME_MS)
-    const narrow = deliveredRate(flat(32.55), FRAME_MS)
+/**
+ * `detectForVideo`, ms, at ten points across `/clips/b.mp4` — six frames each,
+ * cap of two hands, GPU delegate, taken with `__butter.benchInference`.
+ */
+const MEASURED = [41.0, 58.4, 42.1, 24.9, 22.7, 27.0, 39.0, 36.6, 37.9, 38.2]
 
-    expect(native.hz).toBeCloseTo(15, 1)
-    expect(narrow.hz).toBeCloseTo(30, 1)
-    // The whole point: 5.7 % off the cost, 2.0x on the rate.
-    expect(narrow.hz / native.hz).toBeCloseTo(2, 1)
-    // And 15 Hz is not an invented number — `docs/CAMERA-01.md` Q2 measured
-    // exactly that on a pristine shell, which is the reading this explains.
-    expect(native.dropped).toBe(native.delivered)
+/** The measured spread shifted by `ms`, long enough for the rate to settle. */
+const shifted = (ms: number, n = 3000): number[] =>
+  Array.from({ length: n }, (_, i) => MEASURED[i % MEASURED.length] + ms)
+
+describe('the tracker delivers a staircase, not a slope', () => {
+  it('drops every second frame the moment a CONSTANT cost passes the period', () => {
+    // Two rows from the width sweep, same run, native against 640 wide.
+    // This is the staircase at its sharpest, and it is a property of the drop
+    // rule rather than a prediction about the app — see the spread gates below.
+    expect(deliveredRate(flat(34.5), FRAME_MS).hz).toBeCloseTo(15, 1)
+    expect(deliveredRate(flat(32.55), FRAME_MS).hz).toBeCloseTo(30, 1)
   })
 
   it('steps at every multiple of the frame period and is flat between them', () => {
-    // Sampled either side of the first two steps. Flat within a tread means a
-    // millisecond saved is worth nothing at all unless it crosses a riser,
-    // which is the other half of the finding and the reason not to ship a
-    // downscale for its own sake.
     const at = (ms: number): number => +deliveredRate(flat(ms), FRAME_MS).hz.toFixed(1)
 
     expect(at(5)).toBe(30)
@@ -50,44 +55,76 @@ describe('the tracker delivers a staircase, not a slope', () => {
     expect(at(66.0)).toBe(15)
     expect(at(67.0)).toBe(10)
 
-    // Flat between the risers: a 28 ms saving inside one tread buys nothing.
+    // Flat within a tread: 28 ms saved inside one buys nothing whatsoever.
     expect(at(61)).toBe(at(33.4))
   })
 
-  it('is measured on the spread, not the median, because the cost moves', () => {
-    // Ten points across `/clips/b.mp4`, six frames each, cap of two hands.
-    // The frame period sits inside this spread, so a session crosses the step
-    // in both directions continually.
-    const measured = [41.0, 58.4, 42.1, 24.9, 22.7, 27.0, 39.0, 36.6, 37.9, 38.2]
-    // The claim is that the step is INSIDE the spread, which is what makes the
-    // rate bistable. It straddles one frame period, not two — 22.7 to 58.4.
-    expect(Math.min(...measured)).toBeLessThan(FRAME_MS)
-    expect(Math.max(...measured)).toBeGreaterThan(FRAME_MS)
-    expect(Math.max(...measured)).toBeLessThan(2 * FRAME_MS)
-
-    // Fed in order, the same numbers deliver well under the camera's 30 Hz —
-    // and the figure is a model, so it is bounded rather than pinned.
-    const mixed = deliveredRate(
-      Array.from({ length: 300 }, (_, i) => measured[i % measured.length]),
-      FRAME_MS,
-    )
-    expect(mixed.hz).toBeGreaterThan(10)
-    expect(mixed.hz).toBeLessThan(20)
-  })
-
-  it('ships with the downscale off, and says so as a number', () => {
-    // A ratchet on the decision rather than on the code. Turning this on is
-    // allowed — it needs the live measurement named beside the constant, and
-    // this line failing is where that gets written down.
-    expect(INFERENCE_WIDTH).toBe(0)
-  })
-
   it('counts a frame that arrives exactly on the boundary as kept', () => {
-    // Not a detail: at 33.33 ms the two readings are 30 Hz and 15 Hz, and a
-    // model that rounded the wrong way would put the shipped 34.5 on the wrong
-    // side of its own step.
+    // Not a detail: at 33.33 the two readings are 30 Hz and 15 Hz, so a model
+    // that rounded the wrong way would put the shipped 34.5 on the wrong side
+    // of its own step. `deliveredRate`'s epsilon is here to be held.
     const exact = deliveredRate(flat(FRAME_MS), FRAME_MS)
     expect(exact.hz).toBeCloseTo(30, 1)
     expect(exact.dropped).toBe(0)
+  })
+
+  it('is bistable on the REAL cost, because the step sits inside the spread', () => {
+    // 22.7 to 58.4 ms straddles one frame period — not two — which is what
+    // makes a session cross the step in both directions continually, and is the
+    // mechanism behind every "erratic" tracker reading in `NEXT.md`.
+    expect(Math.min(...MEASURED)).toBeLessThan(FRAME_MS)
+    expect(Math.max(...MEASURED)).toBeGreaterThan(FRAME_MS)
+    expect(Math.max(...MEASURED)).toBeLessThan(2 * FRAME_MS)
+
+    // And the rate it produces brackets what was measured live on this clip —
+    // 12.9 Hz with the render on, 21.7 with it a no-op.
+    const hz = deliveredRate(shifted(0), FRAME_MS).hz
+    expect(hz).toBeGreaterThan(12.9)
+    expect(hz).toBeLessThan(21.7)
+  })
+
+  it('says a small saving is worth NOTHING here, which is the governing result', () => {
+    const at = (shift: number): number => +deliveredRate(shifted(shift), FRAME_MS).hz.toFixed(1)
+    const base = at(0)
+
+    // The whole of the bitmap downscale — 1.95 ms off detect, 0.2 ms back on
+    // the upload — moves no sample of the distribution across the step.
+    expect(at(-1.75)).toBe(base)
+    expect(at(-3)).toBe(base)
+
+    // It takes about 5 ms to move at all, and about 10 to be worth having.
+    expect(at(-5)).toBeGreaterThan(base)
+    expect(at(-10)).toBeGreaterThan(at(-5))
+    expect(at(-10) / base).toBeGreaterThan(1.4)
+  })
+
+  it('puts the numHands cap on opposite sides of the step, which is the lever', () => {
+    // Same window, ONE hand in frame on every frame, 30 frames a row, three
+    // repeats: a cap of two medians 43.9 ms and a cap of one medians 21.0.
+    // The cap of two is also 9.6 ms dearer than actually FINDING two hands
+    // (34.3), which is the palm detector re-running to hunt for the hand it is
+    // missing. Held here because it is the one measured change big enough to
+    // reclassify the distribution — and the app pays it during summon, squeeze
+    // and grab, all of which are one-handed.
+    const capTwoOneHand = deliveredRate(flat(43.9), FRAME_MS)
+    const capOneOneHand = deliveredRate(flat(21.0), FRAME_MS)
+    const capTwoTwoHands = deliveredRate(flat(34.3), FRAME_MS)
+
+    expect(capTwoOneHand.hz).toBeCloseTo(15, 1)
+    expect(capOneOneHand.hz).toBeCloseTo(30, 1)
+    expect(capTwoTwoHands.hz).toBeCloseTo(15, 1)
+
+    // The sketch in `INFERENCE_WIDTH`: cap 1 for nine frames in ten, cap 2 for
+    // the tenth to notice a second hand. Worth having only if it clears the
+    // step, so that is what is asserted rather than the average itself.
+    const interleaved = Array.from({ length: 3000 }, (_, i) => (i % 10 === 0 ? 43.9 : 21.0))
+    expect(deliveredRate(interleaved, FRAME_MS).hz).toBeGreaterThan(25)
+  })
+
+  it('ships with the downscale off, and the reason is the line above', () => {
+    // A ratchet on the decision, not on the code. Turning this on needs the
+    // live measurement named beside the constant AND a saving big enough to
+    // reclassify part of the distribution; 1.75 ms is not one.
+    expect(INFERENCE_WIDTH).toBe(0)
   })
 })
