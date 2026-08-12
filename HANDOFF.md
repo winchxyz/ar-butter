@@ -259,10 +259,21 @@ rewrite, not by reading a status line.**
 2. **The grab latch still flickers, less.** `CAMERA-01` Q4 counted 1–3 frame
    bursts. It reproduces with the object between the fingers, and the cure is
    NOT the compression band this list used to name — it is `CLOSURE_TAU_MS`,
-   which takes the bursts from three to one. Three single-sample gaps are left.
-   The same window holds three genuine tracker dropouts, of 3, 5 and 3 frames,
-   which a player sees as the drawn hand itself blinking, and **no gate covers
-   that yet**.
+   which takes the bursts from three to one. Three single-sample gaps are left,
+   and that is what is open here.
+
+   The other half of this entry is now closed. The same window holds three
+   genuine tracker dropouts, of 3, 5 and 3 frames, which a player sees as the
+   drawn hand itself blinking — and the reason no gate covered it was not that
+   nobody wrote one. **A capture's `hands` is the tracker's own OUTPUT, so the
+   fixture was structurally blind to the tracker missing a hand**: those frames
+   read as "no hand in front of the camera", which is the exact failure reported
+   as fingers that "теряются иногда". `bridgeDropouts` labels a gap bounded on
+   both sides by tracked hands and shorter than 250 ms, recovering exactly the
+   15 frames, and the shipped 500 ms fade blanks 0 % of them against 53.1 % at
+   the old 220. Two things fell out: the fade invents **no** hands at all here
+   (the ghost count everyone had been comparing was 15 frames of tracker
+   dropout, not 15 hallucinations), and 300 ms would not have been enough.
 
 3. **Nobody has used it on a real camera except the owner**, and every session so
    far has found something no test could. `GRAIN_GAIN` in particular is

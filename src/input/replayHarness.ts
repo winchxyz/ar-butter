@@ -349,29 +349,40 @@ export function deliveredError(
  *
  * `blank` is the count that matters — a real hand and nothing drawn. `ghost` is
  * its price, a drawn hand with none in front of the camera.
+ *
+ * **What "in front of the camera" means here, and it is the honest limit of this
+ * fixture.** Ground truth is whatever MediaPipe returned when the capture was
+ * taken, so by construction this cannot see the tracker MISSING a hand — a
+ * frame the tracker lost scores as `empty`, and drawing a hand through it
+ * scores as a `ghost` rather than as the save it is. `bridgeMs` is what makes
+ * those frames legible: see {@link bridgeDropouts}.
  */
 export function handPresence(
   capture: LandmarkCapture,
-  opts: { intervalMs: number; lostFadeMs?: number; tuning?: GrabLatchTuning },
+  opts: { intervalMs: number; lostFadeMs?: number; tuning?: GrabLatchTuning; bridgeMs?: number },
 ): { truth: number; blank: number; empty: number; ghost: number } {
   const model = new HandInputModel(opts.tuning ?? GRAB_LATCH)
   model.aspect = capture.videoWidth / Math.max(capture.videoHeight, 1)
   if (opts.lostFadeMs !== undefined) model.lostFadeMs = opts.lostFadeMs
+  const present = bridgeDropouts(capture, opts.bridgeMs ?? 0)
   let nextFeed = capture.frames[0]?.t ?? 0
   let truth = 0
   let blank = 0
   let empty = 0
   let ghost = 0
   let fed = false
-  for (const frame of capture.frames) {
+  for (let i = 0; i < capture.frames.length; i++) {
+    const frame = capture.frames[i]!
     if (frame.t >= nextFeed) {
+      // The MODEL is still fed exactly what the tracker gave it. Bridging is a
+      // claim about the world, not a detection anybody may invent.
       model.update(toHandFrames(frame), frame.t)
       nextFeed = frame.t + opts.intervalMs
       fed = true
     }
     if (!fed) continue
     const drawn = model.sample(frame.t).hands.length > 0
-    if (frame.hands.length > 0) {
+    if (present[i]) {
       truth++
       if (!drawn) blank++
     } else {
@@ -380,6 +391,48 @@ export function handPresence(
     }
   }
   return { truth, blank, empty, ghost }
+}
+
+/**
+ * Which frames really had a hand in front of the camera, tracker misses
+ * included.
+ *
+ * A capture's own `hands` is the tracker's OUTPUT, so it says nothing about the
+ * frames the tracker lost — and those are precisely the frames a player sees
+ * the drawn hand blink on. This bridges them with the one inference a capture
+ * can support without a human labelling it: **a frame inside a short gap
+ * bounded on BOTH sides by tracked hands had a hand in it.** Nobody removes a
+ * hand and puts it back inside a fifth of a second while gesturing.
+ *
+ * `bridgeMs` is a property of the LABELLING and reaches no shipped code. Every
+ * interior gap in `fixtures/hands-real.json` is at most 200 ms — 133, 67 in the
+ * hold window, 133, 200, 133 in the flicker one, none at all in the squeeze —
+ * so 250 sits clear of all of them rather than on a boundary, and the count it
+ * produces is stable against the choice.
+ *
+ * Two things it deliberately cannot do, so nobody reads a zero as proof: a
+ * dropout longer than `bridgeMs` stays invisible, and so does one at the start
+ * or end of a window, where there is no hand on the far side to bound it. This
+ * is a LOWER bound on missed hands.
+ */
+export function bridgeDropouts(capture: LandmarkCapture, bridgeMs: number): boolean[] {
+  const frames = capture.frames
+  const present = frames.map((f) => f.hands.length > 0)
+  if (bridgeMs <= 0) return present
+  let i = 0
+  while (i < frames.length) {
+    if (present[i]) {
+      i++
+      continue
+    }
+    const start = i
+    while (i < frames.length && !present[i]) i++
+    // Bounded on both sides, and short enough to be a miss rather than a pause.
+    if (start > 0 && i < frames.length && frames[i]!.t - frames[start - 1]!.t <= bridgeMs) {
+      for (let k = start; k < i; k++) present[k] = true
+    }
+  }
+  return present
 }
 
 export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}): ReplayResult {

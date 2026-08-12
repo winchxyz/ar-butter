@@ -1177,7 +1177,23 @@ Still true regardless of room:
   Still true and NOT this: the `flicker` window has three genuine tracker
   dropouts, of 3, 5 and 3 frames at 30 fps. Nothing in the replay turns those
   into caliper losses, but they are what a player would see as the drawn hand
-  itself blinking, and no gate covers that yet.
+  itself blinking. ~~No gate covers that yet.~~ **GATED, and the reason it went
+  ungated for so long is the more useful half.** A capture's `hands` is the
+  tracker's own output, so the fixture is structurally blind to the tracker
+  missing a hand: those frames read as "no hand in front of the camera", which
+  is the exact failure the player reports as fingers that "теряются иногда".
+  `bridgeDropouts` in `replayHarness.ts` labels a gap that is bounded on BOTH
+  sides by tracked hands and short — nobody removes a hand and puts it back
+  inside a fifth of a second mid-gesture. Every interior gap in the fixture is
+  133, 67, 133, 200, 133 ms, so a 250 ms bridge clears all five rather than
+  sitting on a boundary, and it recovers exactly the 15 frames: truth 648 → 663.
+
+  At the p90 detection interval, the shipped 500 ms fade blanks **0 %** of them.
+  The old 220 blanks **53.1 %** and 300 blanks **39.8 %**, so the gate can fail
+  and 500 is not a generous round number. Its limit is stated in the gate: a
+  dropout longer than the bridge is still invisible, and so is one at the edge
+  of a window with no hand on the far side to bound it, so the count is a LOWER
+  bound. A real one needs a labelled video this repository does not have.
 - ~~**Two-hand twist is computed every frame and voided.**
   `OrientationAccumulator` has four passing tests and zero production callers.~~
   Stale twice over. The class was already gone — `grep OrientationAccumulator`
@@ -1623,11 +1639,23 @@ interval — `ready`/`squeeze`:
 
 Nearly double at 400 ms, which is inside the measured p90 band. The 266 ms cell
 is the one that is not flattering — `ready` up 20 % and `squeeze` down 17 % —
-and it is published rather than smoothed over. The price, a hand drawn with none
-in front of the camera, this fixture CANNOT pay: every hand-free stretch in it
-is 1-5 frames, so all 15 such frames sit inside a fade window at 220 as well as
-at 700 and the ghost count is identical across the whole sweep. Judge that half
-against a real camera.
+and it is published rather than smoothed over.
+
+**The price — a hand drawn with none in front of the camera — was written up
+here as one this fixture "cannot pay", and the truth underneath it is stronger:
+there is no price at all in this fixture.** The reasoning was right as far as it
+went (every hand-free stretch is 1-5 frames, so all 15 sit inside a fade window
+at 220 as well as at 700, and the ghost count is identical across the sweep) and
+it stopped one step short. A capture's `hands` is the TRACKER'S OUTPUT, so those
+15 frames are not frames with no hand in front of the camera — they are frames
+the tracker LOST, bounded on both sides by tracked hands 133-200 ms apart.
+`bridgeDropouts` labels them, and the ghost count goes **15 → 0 at every fade
+and every feed interval swept**. Every hand the fade was scored as inventing was
+one it correctly kept.
+
+So the old gate compared two artefacts to each other. It is an assertion of zero
+now — see `realCapture.test.ts`, "it invents none" — and the same bridging
+closes the blink gate below.
 
 **The suite was a coin toss and it read as a broken build.** One full run of
 `npm test` failed SEVEN tests across four files; a second run of the same tree

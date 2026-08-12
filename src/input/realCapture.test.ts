@@ -22,7 +22,7 @@ import { countFlips, isLatched, longestRun } from './gestureTrace'
 import { GRAB_LATCH, GRAB_LATCH_BEFORE } from './grabLatch'
 import { CLOSURE_TAU_MS } from './handContacts'
 import { handOpenness } from './handPose'
-import { deliveredError, handPresence, LENSES, replayCapture } from './replayHarness'
+import { bridgeDropouts, deliveredError, handPresence, LENSES, replayCapture } from './replayHarness'
 import { makeHand } from './testing'
 
 interface Fixture {
@@ -562,20 +562,73 @@ describe('the delivered hand is there at all', () => {
     expect(blankAt(77)).toBe(0)
   })
 
-  it('does not buy that with a hand that will not go away', () => {
-    // The price, and this fixture cannot pay it: every hand-free stretch in it
-    // is 1-5 frames, so all 15 such frames sit inside a fade window at 220 ms
-    // as well as at 500 and the ghost count is identical. Gated as an equality
-    // rather than a bound, so a future fade that DOES start inventing hands
-    // fails here instead of passing quietly.
-    const ghostAt = (lostFadeMs?: number): number => {
+  it('carries the hand through the dropouts the TRACKER takes, not just the feed', () => {
+    // The gap `HANDOFF.md` had open as "no gate covers that yet", and the reason
+    // it stayed open is worth more than the gate. A capture's `hands` is the
+    // tracker's OUTPUT, so a frame the tracker lost reads as "no hand in front
+    // of the camera" — the fixture is structurally blind to the exact failure
+    // the player complains about, which is fingers that "теряются иногда".
+    //
+    // `bridgeDropouts` labels them with the one inference a capture supports
+    // without a human: a gap bounded on BOTH sides by tracked hands, and short,
+    // had a hand in it. Nobody removes a hand and puts it back inside a fifth of
+    // a second mid-gesture. Measured, every interior gap in this fixture — 133
+    // and 67 ms in `hold`, 133, 200 and 133 in `flicker`, none in `squeeze` —
+    // so the bridge at 250 ms sits clear of all five rather than on a boundary.
+    const at = (intervalMs: number, lostFadeMs?: number) => {
+      let truth = 0
+      let blank = 0
       let ghost = 0
       for (const name of ['hold', 'squeeze', 'flicker'] as const) {
-        ghost += handPresence(window(name), { intervalMs: 100, lostFadeMs }).ghost
+        const r = handPresence(window(name), { intervalMs, lostFadeMs, bridgeMs: 250 })
+        truth += r.truth
+        blank += r.blank
+        ghost += r.ghost
       }
-      return ghost
+      return { truth, blankPct: (blank / Math.max(1, truth)) * 100, ghost }
     }
-    expect(ghostAt()).toBe(ghostAt(220))
+
+    // It found 15 frames the unbridged measurement could not see: 648 -> 663.
+    expect(at(100).truth).toBe(663)
+
+    // And the shipped fade carries the hand across every one of them, at the
+    // p90 detection interval `docs/CAMERA-01.md` measured. The old 220 ms does
+    // not, by a mile, so this can fail: 53.1 % of frames with a hand in front of
+    // the camera and nothing drawn. 300 ms is not enough either, at 39.8 % —
+    // which is why 500 is not a generous round number.
+    expect(at(486, 220).blankPct).toBeGreaterThan(50)
+    expect(at(486, 300).blankPct).toBeGreaterThan(35)
+    expect(at(486).blankPct).toBe(0)
+    expect(at(259).blankPct).toBeLessThan(2)
+  })
+
+  it('and does NOT buy that with a hand that will not go away — it invents none', () => {
+    // This gate used to compare the ghost count at two fades and assert they
+    // were equal, on the reasoning that this fixture "cannot pay the price".
+    // True, and the sharper statement was sitting underneath it: bridged, the
+    // ghost count is not merely unchanged but **exactly zero at every fade and
+    // every feed interval swept** — 15 -> 0. Every hand the fade was scored as
+    // inventing was a hand the TRACKER had dropped and the fade correctly kept.
+    //
+    // So the old equality was between two artefacts. Gated as zero now, which is
+    // a claim rather than a comparison, and which a fade that really did start
+    // hallucinating would break.
+    for (const lostFadeMs of [220, 500, 700]) {
+      for (const intervalMs of [100, 259, 486]) {
+        let ghost = 0
+        for (const name of ['hold', 'squeeze', 'flicker'] as const) {
+          ghost += handPresence(window(name), { intervalMs, lostFadeMs, bridgeMs: 250 }).ghost
+        }
+        expect({ lostFadeMs, intervalMs, ghost }).toEqual({ lostFadeMs, intervalMs, ghost: 0 })
+      }
+    }
+
+    // The limit, stated so a zero above is not read as more than it is: a
+    // dropout longer than the bridge stays invisible, and so does one at the
+    // start or end of a window where there is no hand on the far side to bound
+    // it. This is a LOWER bound on missed hands, and a real ghost gate needs a
+    // labelled video that this repository does not have.
+    expect(bridgeDropouts(window('squeeze'), 250).filter(Boolean).length).toBe(211)
   })
 })
 
