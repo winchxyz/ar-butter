@@ -87,10 +87,13 @@ If it drifts out of reach, hold an open palm up again and it comes back.
 
 To squeeze it, open two fingers **around** the stick and close them — a caliper
 has to be opened around a thing before it can close on it, which is also what
-stops a hand resting anywhere near the butter from crushing it. The on-object
-markers say which state you are in: grey off the object, pale over it, green
-once the caliper is open around it and a squeeze will register, orange while
-squeezing.
+stops a hand resting anywhere near the butter from crushing it. Or just take
+hold of it: thumb one side, fingers and palm the other, the way you would pick
+up anything. Same rule, wider jaw — and on the owner's own recorded hands, with
+the butter left where the summon put it, the whole-hand grip is what fires where
+a two-finger pinch never did (`NEXT.md` §4d). The on-object markers say which
+state you are in: grey off the object, pale over it, green once the caliper is
+open around it and a squeeze will register, orange while squeezing.
 
 Dragging a contact across cracked wax **picks it off**, and dragging through
 pieces already on the tray shoves them around. A still contact is a press; only

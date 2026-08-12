@@ -143,6 +143,20 @@ export default defineConfig({
     include: ['src/**/*.test.ts'],
     // Agents scribble under src/ too, not only in top-level lab directories.
     exclude: ['**/node_modules/**', '**/__*/**', '**/__*.test.ts'],
+    /*
+     * 30 s, and it is a measurement of the slowest gates rather than a guess.
+     *
+     * The physics gates step a 425-node lattice and a 150-plate shell for whole
+     * simulated seconds: `ring.test.ts` takes 17.2 s for its eleven tests, and
+     * its longest single test 7.1 s when the machine is also doing something
+     * else. Against vitest's 5 s default that suite is a coin toss — one full
+     * run here failed SEVEN tests across four files, every one of them a
+     * timeout, and a different set each run, while a second run of the same
+     * tree failed one. That reads as a broken build and is not one.
+     *
+     * A bound rather than none, so a genuinely hung test still fails.
+     */
+    testTimeout: 30_000,
   },
 
   build: {

@@ -617,6 +617,12 @@ fingertip — which is what a hand actually does — and that is a gesture chang
 with a body to build it on. `STRADDLE_TOL`'s units are still wrong and still not
 the lever; see the sweep above.
 
+> **BUILT — §4d.** And measuring it moved the reason. The paragraph above
+> expected a wider jaw; what the jaw is actually worth is a wider TARGET. With
+> the object parked where the summon left it, at the size that ships, the
+> caliper reaches `ready` on 301 samples of 1320 against 48, and `squeeze` on
+> 72 against **0**. The ceiling it was supposed to lift does not move.
+
 Still open, and only a camera can close them:
 
 - ~~**The tracker runs at 10 Hz and DECAYS AS YOU PLAY.**~~ Half answered, and
@@ -1039,6 +1045,13 @@ so `settings-menu` can mark the band on its slider. The gesture that would reach
 past 1.8 is thumb-against-palm rather than thumb-against-fingertip, which is
 §4's own open item.
 
+**That last sentence is REFUTED and the ceiling stands.** Thumb-against-palm is
+built (§4d) and held-object squeezes above 1.82 read 0, 21, 20, 40, 25, 0 at
+ratios 2.02 → 3.46 against 0, 21, 20, 25, 0, 0 — tens against the hundreds
+below, and zero at the top either way. The jaw is genuinely wider, by 21 %
+(148.9 → 179.7 mm of aperture), and 21 % does not answer an object that has
+doubled. The band is still 1.0–1.8.
+
 ### The gesture is the summon, and the alternative died on measurement
 
 The butter arrives at the palm that called it, **including how far away that
@@ -1144,6 +1157,128 @@ things the player cares about. Not gated, for the same reason that one is not:
 **`presets.ts` documented its `color` field as linear and its only consumer
 reads it as sRGB.** Comment corrected rather than the code — every value in that
 file was chosen by eye against the render.
+
+## 4d. The hand is a jaw, not two nominated fingertips
+
+§4 left one item at the top of its own list — "a single hand's caliper cannot
+reach" — and named the fix: thumb against fingers-and-palm rather than thumb
+against one fingertip. It is built, and **the measurement moved the reason it
+was worth building.**
+
+### What it is
+
+A third jaw beside the two fingertip pairs. Its face is not a landmark but a
+body: all sixteen landmarks of the four fingers, `INDEX_MCP` through
+`PINKY_TIP`, and whichever of them reaches furthest from the thumb along the
+hand's own opposition direction is the jaw. That direction is taken on the
+CENTROID of those sixteen rather than on any one of them, because the axis is
+what `AXIS_HOLD_COS` holds the latch against and a fingertip is the noisiest
+point on a tracked hand.
+
+Everything else is the fingertip caliper's, unchanged and shared rather than
+re-derived: the same straddle latch, the same local chord, the same
+`CLOSURE_TAU_MS` filter, the same grace, the same drop bookkeeping. `squeeze()`
+and `plate()` are two ways of choosing two points; `jaws()` is the caliper.
+
+It runs only when no fingertip pair reached `squeeze` — and that is not a
+preference, it is correctness. The index finger belongs to both jaws, so running
+them together would deliver one finger's three capsules twice, at two different
+depths, into the same lattice on the same step.
+
+### What it buys, and it is not what was predicted
+
+On the owner's own landmarks (`fixtures/hands-real.json`, 1320 samples through
+three windows of the 7953-frame scan), at the 817 mm lens that ships, samples in
+which the caliper reached `squeeze`:
+
+| ratio | 0.40 | 0.61 | 0.81 | 1.04 | 1.30 | 1.50 | 1.65 | 1.82 | 2.02 | 2.27 | 2.79 | 3.00 | 3.46 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **parked**, pairs alone | 0 | **0** | 0 | 124 | 210 | 10 | 162 | 261 | 33 | 11 | 8 | 12 | 0 |
+| **parked**, + plate jaw | 0 | **72** | 127 | 145 | 210 | 61 | 162 | 263 | 42 | 71 | 8 | 12 | 0 |
+| **held**, pairs alone | 118 | 295 | 265 | 298 | 514 | 594 | 565 | 156 | 0 | 21 | 25 | 0 | 0 |
+| **held**, + plate jaw | 118 | 312 | 385 | 323 | 514 | 594 | 571 | 156 | 0 | 21 | 40 | 25 | 0 |
+
+Read the two rows that matter together and the mechanism falls out.
+
+**§4c's "zero at every size at or below the one that ships" was the PINCH's
+zero, not the hand's.** That sentence, and the `toBe(0)` gate under it, were
+true of two nominated fingertips closing on a 37 mm object and false of a hand.
+At the shipped size with the object parked where the summon left it — the exact
+configuration §4's "0 frames of 7953" was measured in — it now reads 72.
+
+**Held barely moves, and that is right rather than suspicious.** 1.30, 1.50 and
+1.82 are identical to the sample, because `followGrip` puts the object between
+the thumb and index by construction, the pinch therefore works, and a jaw that
+only runs when the pinch does not is never consulted.
+
+**A bigger TARGET, not a bigger aperture** — and both halves are measured:
+
+- the target: with the object parked at the shipped size, samples reaching
+  `ready` — the caliper open around the object, which is the state the pinch
+  could not get to — go **48 of 1320 to 301**.
+- the aperture: the widest finger gap the caliper ever evaluates goes
+  **148.9 → 179.7 mm**, +21 %, and the median 34.8 → 55.0. Thumb-to-pinky
+  really is wider than thumb-to-index.
+
+21 % of aperture does not answer an object that has doubled, which is why the
+ceiling does not move: 3.46 is zero either way and everything above 1.82 is tens
+against hundreds. **§4c's prediction that this was "the gesture that would reach
+past 1.8" is refuted.** What it answers is the other two thirds of §4's
+marker-out table — `noChord` 44 % and `straddleLost` 38 %, both of them the LINE
+between two points missing a small object at a median finger gap of 37.3 mm.
+The fingers were at the right distance; the line was in the wrong place. A jaw
+sixteen landmarks wide has a face wherever the hand is.
+
+### The gate that was scoped by the code it was measuring
+
+`realCapture.test.ts` bounded caliper flicker at 1 flip per 3 s **inside the
+longest continuous stretch in which any caliper was not `off`** — a window whose
+length is decided by the code under test. With the pairs alone that stretch is
+216 samples of 420; with the plate jaw it is all 420, so the same definition
+returned 6 flips in 6.98 s instead of 1 in 3.58 and the gate failed for the
+caliper being engaged twice as long. Habit 4, on a gate that had been green.
+
+Re-measured on spans that are not chosen by the answer:
+
+| span | pairs alone | + plate jaw |
+|---|---|---|
+| the old code's 216 samples | 1 flip, 204 latched | 1 flip, 204 latched — identical |
+| the whole 420 | 5 flips, 243 latched | 6 flips, **368** latched |
+
+88 % of the capture latched against 58 %, for one extra flip: **0.98 flips per
+latched second against 1.24**. It thrashes less per second of gesture while
+giving half as much again of one. Both readings are gated, and the "identical
+inside the old window" row is gated as its own test, because it is what says
+everything the jaw adds it adds where the pairs had nothing.
+
+### What it costs, and what it cannot do
+
+Twenty capsules per hand — seventeen of plate, three of thumb — which is the
+same count `handSkeleton.ts` already measured at 0.466 ms per 120 Hz step, and
+the roll's two-handed 40 is still the worst case this input layer can produce.
+Nothing new to measure there.
+
+Guards, on real landmarks rather than synthetic ones. An open hand travelling
+onto the object still makes **0 contacts on 0 frames at both lenses** — the jaw
+whose face is any of sixteen landmarks is exactly the kind of thing that starts
+pressing on approach, and it does not. An open-then-relax at the 414 mm lens
+opens **24 bonds either way, to the bond**.
+
+Still open, and this jaw does not touch them: `STRADDLE_TOL`'s units are still
+wrong (§4's sweep says fixing them is not the lever either); the ceiling above
+ratio 1.8 is the hand and stays; and the `squeeze` state still has no hysteresis
+of its own, which is the 1–3 frame orange burst in `docs/CAMERA-01.md` Q4.
+
+### Found on the way, and fixed
+
+**The suite was a coin toss and it read as a broken build.** One full run of
+`npm test` failed SEVEN tests across four files; a second run of the same tree
+failed one, in a different file. Every failure was `Test timed out in 5000ms`
+and not one was an assertion. The physics gates step a 425-node lattice and a
+150-plate shell for whole simulated seconds — `ring.test.ts` alone takes 17.2 s
+for eleven tests, its longest single test 7.1 s under load — against vitest's
+5 s default. `testTimeout` is 30 s in `vite.config.ts`, with the numbers beside
+it: a bound, so a genuinely hung test still fails, rather than none.
 
 ## 5. Debris hardening — the live bug was not live
 

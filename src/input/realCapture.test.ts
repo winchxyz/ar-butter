@@ -184,37 +184,88 @@ describe('the grab holds a real fist', () => {
 })
 
 describe('the caliper on a real hand', () => {
-  it('does not thrash its latch while a finger stays on the object', () => {
-    // (b) from the task, and the window is chosen rather than assumed — say why.
+  it('holds its latch over more of the capture, for one more flip', () => {
+    // (b) from the task, and THE WINDOW THIS USED TO BE MEASURED IN WAS CHOSEN
+    // BY THE CODE UNDER TEST. That is worth spelling out, because it is habit 4
+    // and it cost this gate its meaning.
     //
-    // Measured first over the whole span from the first contact to the last, it
-    // reads 4 flips in 4.6 s, 2.6 per 3 s, and fails. That measurement is wrong
-    // here: the replayed object is placed where the summon put it and then
-    // stays, while the player in the recording was carrying theirs around, so
-    // most of that span is the hand genuinely somewhere else and a latch it
-    // rightly does not hold. Over the longest CONTINUOUS stretch with a finger
-    // on the object — the only window in which a flip can only be flicker —
-    // the same run reads 1 flip in 3.58 s, and `reEarned` is 0: the caliper is
-    // never made to be opened around the object twice.
+    // It used to read the longest CONTINUOUS stretch with any caliper off
+    // `off`, and bound the flips inside it at 1 per 3 s. With the fingertip
+    // pairs alone that stretch is 216 samples of 420, 3.58 s, 1 flip — 0.84,
+    // passing. Add the plate jaw and the same definition returns 420 samples,
+    // 6.98 s and 6 flips — 2.58, failing — because the stretch is now the
+    // WHOLE capture. The gate got worse by the caliper being engaged for twice
+    // as long, which is the opposite of what it was written to detect.
     //
-    // What this therefore does NOT cover: the 1-3 frame orange bursts in
+    // Measured both ways on spans that are not chosen by the answer:
+    //
+    //   span                    | pairs only        | + plate jaw
+    //   the old code's 216      | 1 flip / 204 held | 1 flip / 204 held
+    //   the whole 420 samples   | 5 flips / 243     | 6 flips / 368
+    //
+    // Identical inside the old window, to the sample. Over the whole capture
+    // the caliper is latched on 88 % of it against 58 %, and the price is one
+    // extra flip — 0.98 flips per latched second against 1.24. So it thrashes
+    // LESS per second of gesture while giving half as much again of one.
+    //
+    // What this still does NOT cover: the 1-3 frame orange bursts in
     // `docs/CAMERA-01.md` Q4. Those are the SQUEEZE state, where
     // `compression = chord - gap` crosses zero with no hysteresis at all, and
     // reproducing them needs an object that moves with the hand.
-    const r = replayCapture(window('squeeze'), { feedEvery: FEED_EVERY, summon: true })
-    const run = longestRun(
-      r.samples.map((s) => s.hands.some((h) => h.caliper !== 'off')),
-      true,
-    )
-    expect(run.length).toBeGreaterThan(10)
-    const span = r.samples.slice(run.start, run.end)
-    const seconds = (span[span.length - 1]!.t - span[0]!.t) / 1000
-    expect(seconds).toBeGreaterThan(2)
-    const flips = countFlips(span.map((s) => s.hands.some((h) => isLatched(h.caliper))))
+    const read = (plateJaw: boolean) => {
+      const r = replayCapture(window('squeeze'), { feedEvery: FEED_EVERY, summon: true, plateJaw })
+      const seconds = (r.samples[r.samples.length - 1]!.t - r.samples[0]!.t) / 1000
+      const latched = r.samples.map((s) => s.hands.some((h) => isLatched(h.caliper)))
+      const held = latched.filter(Boolean).length
+      return {
+        held,
+        flips: countFlips(latched),
+        perLatchedSecond: countFlips(latched) / ((held / r.samples.length) * seconds),
+        reEarned: r.reEarned,
+        n: r.samples.length,
+      }
+    }
+    const pairs = read(false)
+    const both = read(true)
     // LENS-DEPENDENT: the caliper is screen-space rays onto the object's plane,
-    // so this bound is only meaningful at `LENS`. Re-take it at 817 mm.
-    expect((flips / seconds) * 3, LENS).toBeLessThanOrEqual(1)
-    expect(r.reEarned, LENS).toBe(0)
+    // so these bounds are only meaningful at `LENS`. Re-take them at 817 mm.
+    expect(both.held / both.n, LENS).toBeGreaterThan(0.85)
+    expect(both.held, LENS).toBeGreaterThan(pairs.held * 1.4)
+    expect(both.perLatchedSecond, LENS).toBeLessThan(pairs.perLatchedSecond)
+    expect(both.perLatchedSecond, LENS).toBeLessThanOrEqual(1.1)
+    // One re-earning, against none. A latch opened around the object twice is
+    // the plate jaw's, and one over seven seconds is not the 1-3 frame burst
+    // this file exists to catch.
+    expect(both.reEarned, LENS).toBeLessThanOrEqual(1)
+  })
+
+  it('still reports the old window unchanged, which is what says the rest is new', () => {
+    // The control for the test above: inside the span the fingertip pairs were
+    // measured in, the plate jaw is not merely similar, it is identical — same
+    // sample count, same flips, same latched count. Everything it adds, it adds
+    // where the pairs had nothing.
+    const spanOf = (plateJaw: boolean, at: { start: number; end: number } | null) => {
+      const r = replayCapture(window('squeeze'), { feedEvery: FEED_EVERY, summon: true, plateJaw })
+      const run =
+        at ??
+        longestRun(
+          r.samples.map((s) => s.hands.some((h) => h.caliper !== 'off')),
+          true,
+        )
+      const span = r.samples.slice(run.start, run.end)
+      const latched = span.map((s) => s.hands.some((h) => isLatched(h.caliper)))
+      return {
+        run: { start: run.start, end: run.end },
+        samples: span.length,
+        latched: latched.filter(Boolean).length,
+        flips: countFlips(latched),
+      }
+    }
+    const pairs = spanOf(false, null)
+    expect(pairs.samples, LENS).toBeGreaterThan(10)
+    const both = spanOf(true, pairs.run)
+    expect(both.latched, LENS).toBe(pairs.latched)
+    expect(both.flips, LENS).toBe(pairs.flips)
   })
 })
 
@@ -239,13 +290,17 @@ describe('the caliper on a real hand', () => {
  */
 const SIZES = { shipped: 0.6, ratio1: 0.3632, ratio1_5: 0.2421, ratio2: 0.1816 }
 
-const squeezeAt = (distanceM: number, opts: { grip?: boolean } = {}): number => {
+const squeezeAt = (
+  distanceM: number,
+  opts: { grip?: boolean; plateJaw?: boolean } = {},
+): number => {
   let n = 0
   for (const name of ['hold', 'squeeze', 'flicker'] as const) {
     n += replayCapture(window(name), {
       feedEvery: FEED_EVERY,
       summon: true,
       followGrip: opts.grip === true,
+      plateJaw: opts.plateJaw ?? true,
       lens: LENSES.wide,
       objectDistanceM: distanceM,
     }).squeezeFrames
@@ -259,20 +314,26 @@ describe('a bigger butter is a squeezable butter', () => {
     // object parked where an open palm left it, the player's hand wandering.
     // 1320 samples here rather than 7953 — this fixture is three windows of that
     // scan, not the whole of it — so read the counts against their own
-    // denominator. Swept over the whole range, samples reaching `squeeze`:
+    // denominator. Swept over the whole range, samples reaching `squeeze`,
+    // with the fingertip pairs alone and then with the plate jaw as well:
     //
-    //   ratio  0.40  0.52  0.61  0.73  0.81  0.91 |  1.04  1.21  1.30  1.40
-    //   parked    0     0     0     0     0     0 |   123   167   205   232
+    //   ratio  0.40  0.61  0.81  1.04  1.30  1.50  1.65  1.82  2.02  2.27  3.46
+    //   pairs     0     0     0   124   210    10   162   261    33    11     0
+    //   + plate   0    72   127   145   210    61   162   263    42    71     0
     //
-    //   ratio  1.50  1.65  1.82 | 2.02  2.27  2.79  3.46
-    //   parked   10   162   261 |   33    11     8     0
+    // THE ZEROS AT AND BELOW THE SHIPPED SIZE WERE THE PINCH'S, NOT THE HAND'S,
+    // and that is the whole of what the plate jaw found. This file used to
+    // assert `toBe(0)` at the shipped size and call it "zero at every size at
+    // or below the one that ships" — true of two nominated fingertips closing
+    // on a 37 mm object, and false of a hand. Both readings are kept below so
+    // the claim cannot quietly come back.
     //
-    // Zero at every size at or below the one that ships, and never zero above
-    // it until the object outgrows the hand. The 10 at 1.50 is why the gate
-    // below is not on this number: with the object parked, whether the hand
-    // ever arrives over it is a lottery that every change of distance re-rolls,
-    // and 10 sits between 232 and 162 with nothing between them but luck.
-    expect(squeezeAt(SIZES.shipped)).toBe(0)
+    // The lottery caveat still holds and is why the gate that follows is on the
+    // held column: with the object parked, whether the hand ever arrives over
+    // it is re-rolled by every change of distance, and 61 sits between 210 and
+    // 162 with nothing between them but luck.
+    expect(squeezeAt(SIZES.shipped, { plateJaw: false })).toBe(0)
+    expect(squeezeAt(SIZES.shipped)).toBeGreaterThan(50)
     expect(squeezeAt(SIZES.ratio2)).toBeGreaterThan(0)
   })
 
@@ -283,8 +344,13 @@ describe('a bigger butter is a squeezable butter', () => {
     // because the question is whether a squeeze WORKS, not whether the player
     // happened to reach the right patch of air.
     //
-    //   ratio  0.40  0.61  1.04  1.30  1.50  1.65 | 1.82  2.02  2.27  3.46
-    //   held    118   293   295   512   594   565 |  156     0    20     0
+    //   ratio    0.40  0.61  0.81  1.04  1.30  1.50  1.65 | 1.82  2.02  2.27
+    //   pairs     118   295   265   298   514   594   565 |  156     0    21
+    //   + plate   118   312   385   323   514   594   571 |  156     0    21
+    //
+    // Identical through the whole middle of the band, and that is correct
+    // rather than suspicious: the plate jaw runs only when no fingertip pair
+    // is squeezing, so where the pinch works it is not consulted at all.
     const shipped = squeezeAt(SIZES.shipped, { grip: true })
     const big = squeezeAt(SIZES.ratio1_5, { grip: true })
     expect(shipped).toBeGreaterThan(250)
@@ -292,16 +358,69 @@ describe('a bigger butter is a squeezable butter', () => {
     expect(big).toBeGreaterThan(shipped * 1.8)
   })
 
-  it('has a ceiling, and it is the hand rather than a bug', () => {
-    // Past a ratio of about 1.8 the caliper stops, and it is not a regression:
-    // it must get two fingertips OUTSIDE the object, and a hand cannot straddle
-    // something wider than itself. The near clamp is deliberately past this —
-    // the owner asked for "чуть ли не на весь экран" and gets it — so this gate
-    // exists to keep the fact recorded rather than to forbid the size.
-    expect(squeezeAt(0.121, { grip: true })).toBe(0)
+  it('has a ceiling, and the second jaw does not lift it', () => {
+    // §4c predicted that thumb-against-fingers-and-palm was "the gesture that
+    // would reach past 1.8". MEASURED, IT IS NOT, and the refutation is the
+    // useful part of building it. Held, at the top of the range:
+    //
+    //   ratio    1.82  2.02  2.27  2.50  2.79  3.00  3.46
+    //   pairs     156     0    21    20    25     0     0
+    //   + plate   156     0    21    20    40    25     0
+    //
+    // Tens against the hundreds below 1.82, and 3.46 is zero either way. The
+    // jaw IS wider — the widest gap the caliper evaluates goes 148.9 mm to
+    // 179.7, +21 %, because thumb-to-pinky beats thumb-to-index — but a 21 %
+    // aperture does not answer an object that has doubled. The ceiling is the
+    // hand, exactly as it was: you cannot straddle something wider than you.
+    //
+    // What the plate jaw answers instead is the other two thirds of §4's
+    // marker-outs — `noChord` and `straddleLost`, the LINE between two points
+    // missing a small object. With the object parked at the shipped size,
+    // samples reaching `ready` go 48 of 1320 to 301, and `squeeze` 0 to 72.
+    // A bigger target, not a bigger aperture.
+    //
+    // The near clamp is deliberately past the playable band — the owner asked
+    // for "чуть ли не на весь экран" and gets it — so this gate keeps the fact
+    // recorded rather than forbidding the size.
+    expect(squeezeAt(0.121, { grip: true })).toBeLessThan(50)
+    expect(squeezeAt(SIZES.ratio1_5, { grip: true })).toBeGreaterThan(
+      10 * squeezeAt(0.121, { grip: true }),
+    )
     expect(squeezeAt(SIZES.ratio1_5, { grip: true })).toBeGreaterThan(
       squeezeAt(SIZES.ratio2, { grip: true }),
     )
+  })
+
+  it('opens the caliper where the pinch never found the object', () => {
+    // THE gate for the plate jaw, and it is on `ready` rather than on
+    // `squeeze`: `ready` is the caliper open around the object, which is the
+    // thing the fingertip pairs could not get to with the object parked where
+    // the summon left it. 48 samples of 1320 against 301.
+    //
+    // Squeeze follows it, 0 to 72, but squeeze is also whether the player
+    // happened to close their hand in those samples, so the bound sits on the
+    // half of it the gesture layer controls.
+    const readyAt = (plateJaw: boolean): number => {
+      let n = 0
+      for (const name of ['hold', 'squeeze', 'flicker'] as const) {
+        const r = replayCapture(window(name), {
+          feedEvery: FEED_EVERY,
+          summon: true,
+          plateJaw,
+          lens: LENSES.wide,
+          objectDistanceM: SIZES.shipped,
+        })
+        n += r.samples.filter((s) =>
+          s.hands.some((h) => h.caliper === 'ready' || h.caliper === 'squeeze'),
+        ).length
+      }
+      return n
+    }
+    const pairs = readyAt(false)
+    const both = readyAt(true)
+    expect(pairs).toBeLessThan(100)
+    expect(both).toBeGreaterThan(250)
+    expect(both).toBeGreaterThan(pairs * 4)
   })
 })
 

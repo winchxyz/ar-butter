@@ -26,6 +26,7 @@ import {
 import type { InputFrame } from '../core/types'
 import type { SphereContact } from '../sim3d/core'
 import {
+  BONE_RADIUS,
   buildCapsules,
   capsuleContact,
   FINGER_BONES,
@@ -157,6 +158,31 @@ const CALIPER_PAIRS: ReadonlyArray<readonly [number, number]> = [
   [0, 1],
   [0, 2],
 ]
+/**
+ * The other jaw a thumb has: the four fingers and the palm, as ONE body.
+ *
+ * Every landmark of the four fingers, `INDEX_MCP` through `PINKY_TIP`. The
+ * wrist is deliberately absent — it is part of the palm plate that DELIVERS
+ * contact, but nothing is ever held against a wrist, and letting the support
+ * point run off the back of the hand would open a jaw no hand can close.
+ *
+ * Why a whole hand rather than a second fingertip: `NEXT.md` §4 ranks the ways
+ * the caliper stops reporting, and two thirds of them — `noChord` 44 %,
+ * `straddleLost` 38 % — are the LINE through two points no longer crossing a
+ * 37 mm object, at a median finger gap of 37.3 mm. The fingers are at the right
+ * distance and the line is in the wrong place. A jaw that is sixteen landmarks
+ * wide has a support point wherever the hand is, so the line it makes with the
+ * thumb is the hand's own opposition axis rather than one chosen by whichever
+ * two tips were nominated.
+ */
+const PLATE_FACE: readonly number[] = Array.from({ length: 16 }, (_, i) => LM.INDEX_MCP + i)
+/**
+ * Latch key for the plate jaw, past every fingertip pair's.
+ *
+ * Pairs key on `handIndex * 100 + ia * 10 + ib` with both indices under five,
+ * so they never reach 50; the roll is at -1.
+ */
+const PLATE_JAW = 90
 
 /**
  * - `off`     the finger line does not cross the object at all
@@ -199,6 +225,8 @@ export class HandContactMapper {
   straddleTolM: number = STRADDLE_TOL
   /** Closure smoothing, ms. Settable so a sweep can choose it. See `settle`. */
   closureTauMs: number = CLOSURE_TAU_MS
+  /** The thumb-against-fingers-and-palm jaw. Off, a sweep sees only pinches. */
+  plateJaw = true
   /** How many times a latch had to be earned again after being lost. */
   reEarned = 0
 
@@ -251,6 +279,14 @@ export class HandContactMapper {
       }
       for (const [a, b] of CALIPER_PAIRS) {
         this.squeeze(hand, a, b, camera, target, aspect, contacts)
+      }
+      // The plate jaw is what a hand reaches for when a pinch cannot reach, so
+      // it runs only when no fingertip pair got there. Not a preference: the
+      // index finger belongs to BOTH jaws, and running them together would
+      // deliver that one finger's three capsules twice, at two different
+      // depths, into the same lattice on the same step.
+      if (this.plateJaw && (this.caliper.get(hand.index) ?? 'off') !== 'squeeze') {
+        this.plate(hand, camera, target, aspect, contacts)
       }
     }
 
@@ -553,6 +589,195 @@ export class HandContactMapper {
       return
     }
 
+    this.jaws(hand, latchKey, pa, pb, target, out, (axis, depth, sink) => {
+      // THE FINGERS, not their tips.
+      //
+      // This used to push one sphere per fingertip, and that is the whole of
+      // what the owner meant by "только кончики пальца трекаются": a caliper
+      // closing on the butter touched it at two points the size of a pea, at
+      // the exact moment a real hand would be laying two whole fingers along
+      // it. Each jaw is now the finger's three phalanges, displaced RIGIDLY by
+      // the same amount the sphere used to be, so the closure the gesture
+      // measured is unchanged and only the shape that delivers it has moved.
+      //
+      // The displacement is computed from the TIP capsule's radius, which is
+      // what makes the skin of the fingertip land exactly where the single
+      // sphere's did: at `depth` past the tracked landmark.
+      const skeleton = this.skeleton(hand, camera, target, aspect)
+      for (const [index, sign] of [
+        [ia, 1],
+        [ib, -1],
+      ] as const) {
+        const capsules = skeleton ? this.fingerCapsules(skeleton, index) : []
+        if (capsules.length === 0) {
+          // No bones for this finger — a half-tracked hand, or a test feeding
+          // fingertips with no landmarks behind them. Fall back to the sphere
+          // this replaced, so nothing that used to work stops working.
+          const p = sign > 0 ? pa : pb
+          _hit.copy(p).addScaledVector(axis, sign * (FINGER_RADIUS - depth))
+          const local = _hit.applyMatrix4(this.inverse)
+          sink.push({
+            x: local.x,
+            y: local.y,
+            z: local.z,
+            radius: FINGER_RADIUS,
+            strength: hand.confidence,
+            balanced: true,
+          })
+          continue
+        }
+        const tipRadius = capsules[capsules.length - 1]!.radius
+        const shift = sign * (tipRadius - depth)
+        for (const capsule of capsules) {
+          // The two halves of a caliper push toward each other; between them
+          // they must not move the butter anywhere.
+          sink.push(
+            capsuleContact(capsule, axis, shift, this.inverse, hand.confidence, true, _scratch),
+          )
+        }
+      }
+    })
+  }
+
+  /**
+   * The jaw a hand uses when it HOLDS something: the thumb against the fingers
+   * and the palm together.
+   *
+   * The gesture the fingertip pairs cannot make, and `NEXT.md` §4c named it
+   * before it existed: "the obvious jaw pair is thumb against fingers-and-palm
+   * rather than thumb against one fingertip — which is what a hand actually
+   * does". A pinch nominates two tips and asks the object to be between them.
+   * A hold asks only that the thumb be one side of it and ANY of the other
+   * sixteen landmarks the other, which is a far larger target and a far wider
+   * aperture — thumb to pinky rather than thumb to index.
+   *
+   * Everything else is the fingertip caliper's, unchanged: the same straddle
+   * latch, the same chord, the same closure filter, the same grace. Only the
+   * two points handed to it are different, and what they deliver on contact.
+   */
+  private plate(
+    hand: InputFrame['hands'][number],
+    camera: Camera,
+    target: Object3D,
+    aspect: number,
+    out: SphereContact[],
+  ): void {
+    const latchKey = hand.index * 100 + PLATE_JAW
+    // A jaw made of bones needs the bones. A half-tracked hand — and every
+    // synthetic hand in the test suite, which carries no landmarks at all —
+    // simply does not have this gesture, and the fingertip pairs still do.
+    const skeleton = this.skeleton(hand, camera, target, aspect)
+    if (!skeleton) return
+    const thumb = skeleton.points[LM.THUMB_TIP]
+    if (!thumb) {
+      this.drop('noFinger', latchKey)
+      return
+    }
+
+    // WHICH WAY THE THUMB OPPOSES, taken on the centroid of the whole jaw
+    // rather than on any one landmark. The axis is what `AXIS_HOLD_COS` holds
+    // the latch against and what the chord is measured along, and a fingertip
+    // is the noisiest point on a tracked hand; sixteen of them averaged is the
+    // steadiest direction this hand can offer.
+    _plate.set(0, 0, 0)
+    let n = 0
+    for (const i of PLATE_FACE) {
+      const p = skeleton.points[i]
+      if (!p) continue
+      _plate.add(p)
+      n++
+    }
+    if (n === 0) {
+      this.drop('noFinger', latchKey)
+      return
+    }
+    _plate.multiplyScalar(1 / n).sub(thumb)
+    if (_plate.lengthSq() < 1e-10) {
+      this.drop('degenerate', latchKey)
+      return
+    }
+    _plate.normalize()
+
+    // The jaw's FACE: whichever part of the fingers and palm reaches furthest
+    // from the thumb along that direction. That is the aperture — the widest
+    // opening this hand has — and it is what decides how big an object the
+    // hand can still get around. Taking the NEAREST point instead would make
+    // the jaw the thumb web, which is 20 mm from the thumb on an open hand and
+    // would report a squeeze on every pose a hand takes.
+    let face: Vector3 | null = null
+    let reach = -Infinity
+    for (const i of PLATE_FACE) {
+      const p = skeleton.points[i]
+      if (!p) continue
+      const t = p.dot(_plate)
+      if (t > reach) {
+        reach = t
+        face = p
+      }
+    }
+    if (!face) return
+
+    this.jaws(hand, latchKey, thumb, face, target, out, (axis, depth, sink) => {
+      // The thumb on one side; the four fingers AND the palm plate on the
+      // other, displaced rigidly as one body. Seventeen capsules against
+      // three, which is the asymmetry of a real hold — and `balanced` is what
+      // keeps an asymmetric pair from throwing the object, since the solver
+      // sums the momentum it imposed and takes it back out.
+      const at = (i: number): Vector3 | null => skeleton.points[i] ?? null
+      // Anchored on the FINGER radius because the face is always on a finger:
+      // every candidate in `PLATE_FACE` is an end of a finger bone. So the
+      // skin of whatever part of the hand reaches furthest lands exactly
+      // `depth` past its own tracked landmark, as a fingertip's does.
+      const shift = -(BONE_RADIUS.finger * skeleton.palmLength - depth)
+      const plate: Capsule[] = []
+      for (let f = 1; f < FINGER_BONES.length; f++) {
+        buildCapsules(FINGER_BONES[f]!, at, skeleton.palmLength, plate)
+      }
+      buildCapsules(PALM_BONES, at, skeleton.palmLength, plate)
+      for (const capsule of plate) {
+        sink.push(
+          capsuleContact(capsule, axis, shift, this.inverse, hand.confidence, true, _scratch),
+        )
+      }
+      const thumbBones = this.fingerCapsules(skeleton, 0)
+      const tipRadius = thumbBones[thumbBones.length - 1]?.radius ?? FINGER_RADIUS
+      for (const capsule of thumbBones) {
+        sink.push(
+          capsuleContact(
+            capsule,
+            axis,
+            tipRadius - depth,
+            this.inverse,
+            hand.confidence,
+            true,
+            _scratch,
+          ),
+        )
+      }
+    })
+  }
+
+  /**
+   * Two opposed jaws closing across the object's silhouette.
+   *
+   * Everything a caliper is, with nothing about WHICH two jaws in it: the
+   * straddle latch, the local chord, the closure filter, the grace window and
+   * the drop bookkeeping. `pa` and `pb` are the two jaw points, `deliver` is
+   * what those jaws are made of once they are pressing.
+   *
+   * Split out when the plate jaw arrived, and the split is the point — a
+   * second gesture that re-derived any of this would be a second set of
+   * thresholds to keep in step with the first.
+   */
+  private jaws(
+    hand: InputFrame['hands'][number],
+    latchKey: number,
+    pa: Vector3,
+    pb: Vector3,
+    target: Object3D,
+    out: SphereContact[],
+    deliver: (axis: Vector3, depth: number, sink: SphereContact[]) => void,
+  ): void {
     const ca = { point: pa.clone(), state: 'off' as CaliperState, squeeze: 0 }
     const cb = { point: pb.clone(), state: 'off' as CaliperState, squeeze: 0 }
     this.cursors.push(ca, cb)
@@ -669,52 +894,7 @@ export class HandContactMapper {
     ca.squeeze = depth
     cb.squeeze = depth
 
-    // THE FINGERS, not their tips.
-    //
-    // This used to push one sphere per fingertip, and that is the whole of what
-    // the owner meant by "только кончики пальца трекаются": a caliper closing on
-    // the butter touched it at two points the size of a pea, at the exact
-    // moment a real hand would be laying two whole fingers along it. Each jaw
-    // is now the finger's three phalanges, displaced RIGIDLY by the same amount
-    // the sphere used to be, so the closure the gesture measured is unchanged
-    // and only the shape that delivers it has moved.
-    //
-    // The displacement is computed from the TIP capsule's radius, which is what
-    // makes the skin of the fingertip land exactly where the single sphere's
-    // did: at `depth` past the tracked landmark.
-    const skeleton = this.skeleton(hand, camera, target, aspect)
-    for (const [index, sign] of [
-      [ia, 1],
-      [ib, -1],
-    ] as const) {
-      const capsules = skeleton ? this.fingerCapsules(skeleton, index) : []
-      if (capsules.length === 0) {
-        // No bones for this finger — a half-tracked hand, or a test feeding
-        // fingertips with no landmarks behind them. Fall back to the sphere
-        // this replaced, so nothing that used to work stops working.
-        const p = sign > 0 ? pa : pb
-        _hit.copy(p).addScaledVector(_axis, sign * (FINGER_RADIUS - depth))
-        const local = _hit.applyMatrix4(this.inverse)
-        out.push({
-          x: local.x,
-          y: local.y,
-          z: local.z,
-          radius: FINGER_RADIUS,
-          strength: hand.confidence,
-          balanced: true,
-        })
-        continue
-      }
-      const tipRadius = capsules[capsules.length - 1]!.radius
-      const shift = sign * (tipRadius - depth)
-      for (const capsule of capsules) {
-        // The two halves of a caliper push toward each other; between them they
-        // must not move the butter anywhere.
-        out.push(
-          capsuleContact(capsule, _axis, shift, this.inverse, hand.confidence, true, _scratch),
-        )
-      }
-    }
+    deliver(_axis, depth, out)
   }
 
   /**
@@ -993,6 +1173,8 @@ const _hit = new Vector3()
 const _centre = new Vector3()
 const _n = new Vector3()
 const _mid = new Vector3()
+/** The plate jaw's opposition direction, then reused for nothing else. */
+const _plate = new Vector3()
 const _rayFrom = new Vector3()
 const _reverse = new Vector3()
 const _plane = new Plane()

@@ -136,6 +136,12 @@ export interface ReplayOptions {
   /** Straddle slack as a world length, metres. */
   straddleTolM?: number
   /**
+   * The thumb-against-fingers-and-palm jaw. Defaults to on, as it ships; false
+   * measures the fingertip pairs alone, which is every caliper number this
+   * repo published before it existed.
+   */
+  plateJaw?: boolean
+  /**
    * Straddle slack as a FRACTION OF THE FRAME's width, which is the shape it
    * would take if the quantity it defends against is image-space noise. Takes
    * precedence over `straddleTolM`.
@@ -334,6 +340,7 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   if (opts.tauMs !== undefined) model.extrapolationTauMs = opts.tauMs
   const mapper = new HandContactMapper()
   if (opts.caliperGraceMs !== undefined) mapper.graceMs = opts.caliperGraceMs
+  if (opts.plateJaw !== undefined) mapper.plateJaw = opts.plateJaw
   if (opts.straddleTolFrame !== undefined) mapper.straddleTolM = opts.straddleTolFrame * frameWidthM
   else if (opts.straddleTolM !== undefined) mapper.straddleTolM = opts.straddleTolM
 

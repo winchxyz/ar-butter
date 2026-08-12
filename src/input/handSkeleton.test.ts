@@ -109,11 +109,16 @@ interface Run {
 }
 
 /** Drive the real mapper over a scripted sequence of real hands, at 60 Hz. */
-function drive(script: HandFrame[][], lens: (typeof LENSES)[keyof typeof LENSES]): Run {
+function drive(
+  script: HandFrame[][],
+  lens: (typeof LENSES)[keyof typeof LENSES],
+  plateJaw = true,
+): Run {
   const { camera, target } = augmentedRig(ASPECT, lens)
   const model = new HandInputModel(GRAB_LATCH)
   model.aspect = ASPECT
   const mapper = new HandContactMapper()
+  mapper.plateJaw = plateJaw
   const contacts: SphereContact[][] = []
   let t = 0
   for (const hands of script) {
@@ -228,12 +233,35 @@ describe('a hand brought near the butter is not a dozen presses', () => {
     //
     // Kept as a ratchet, not as evidence of a fix: the hand gained fifteen more
     // colliders in this change and this is what says none of them started
-    // touching things on their own.
+    // touching things on their own. It caught its second job later — the plate
+    // jaw runs here too, and a jaw whose face is any of sixteen landmarks is
+    // exactly the kind of thing that starts pressing on approach. It does not:
+    // both lenses still read 0 frames with any contact at all.
     for (const lens of [LENSES.narrow, LENSES.wide]) {
       const run = drive(approach(), lens)
       expect(run.peak).toBeLessThan(6)
       expect(run.framesWithAny).toBe(0)
     }
+  })
+
+  it('does not press harder for having a second jaw', () => {
+    // The plate jaw's own guard, on the pose that is not a gesture: open a hand
+    // over the butter and let it relax. `NEXT.md` §4 measured that pose at 57
+    // bonds in the first second before the hand had bones and 15 after, and
+    // this is where a jaw made of the whole hand would show up if it had made
+    // a resting hand into a press.
+    //
+    // Measured over the first second at the 414 mm lens, which is the harsher
+    // of the two here because a relaxed hand at that lens IS a caliper closure
+    // (§4: a 100-120 mm resting span against a 115 mm stick).
+    // 24 bonds either way, to the bond. The plate jaw runs only when no
+    // fingertip pair is squeezing, and on this pose one always is, so what
+    // this really gates is that the second jaw never takes a turn it should
+    // not have — which is the failure mode of a fallback.
+    const pairs = bondsOpened(drive(openThenRelax(), LENSES.narrow, false), 30, 1)
+    const both = bondsOpened(drive(openThenRelax(), LENSES.narrow, true), 30, 1)
+    expect(both).toBe(pairs)
+    expect(both).toBeLessThan(30)
   })
 
   it('opens no bonds in the first second of that approach', () => {
