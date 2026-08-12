@@ -1873,9 +1873,42 @@ Still open from that list:
   code, `makeRoom` already skips anything above `trayY + ALOFT`, so it only ever
   retires bodies that have landed — this may be stale too, but it has not been
   measured under a genuine overflow.
-- Debris stands the object in as a kinematic **axis-aligned box**, which is a
-  coarse stand-in for a deforming lofted superellipse and will read wrong now
-  that the object is routinely picked up and turned.
+- ~~Debris stands the object in as a kinematic **axis-aligned box**, which will
+  read wrong now that the object is routinely picked up and turned.~~ **The
+  orientation half is FIXED and gated; the shape half stands.**
+
+  Measured through the shipped twist gesture rather than argued, world-aligned
+  box volume against a fit that turns with the piece:
+
+  | hand turn | 0 | 30° | 60° | 90° | 120° |
+  |---|---|---|---|---|---|
+  | volume ratio | 1.000 | 1.575 | **1.652** | 1.280 | 1.043 |
+  | half-extents, mm | 18.4 × 15.2 | 23.2 × 21.4 | 24.4 × 23.9 | 21.8 × 22.2 | 19.0 × 20.9 |
+  | oriented, mm | 18.4 × 15.2 | 18.7 × 16.8 | 19.0 × 18.5 | 19.1 × 19.7 | 19.0 × 20.2 |
+
+  At the worst of it the collider's cross-section stands **5.4 mm proud of a
+  30 mm stick**, so wax that should be resting on the butter rests on air.
+  `componentBox` takes an optional quaternion now and fits in the piece's own
+  polar frame — the same decomposition `solveShapeMatch` performs every substep
+  and discards. `syncObstacles` rides it on the kinematic path, since rotating
+  is not resizing and Rapier only forbids the latter.
+
+  **Read the 120° column before quoting a bound.** The ratio comes back down to
+  1.043 not because the fit is better there but because the body has come round
+  far enough to re-align with the world axes, so a gate written at that turn
+  would have measured nothing. The gates are on 30° and 60°.
+
+  Two things kept it honest. It is free at rest — ratio 1.000 to three places,
+  box rotation under 0.5°, centres within 0.01 mm — so the fix cannot be a
+  regression in the pose the toy spends most of its life in. And the box's own
+  rotation is cross-checked against `twist.test.ts`'s independent polar
+  decomposition of two node snapshots: **72.1° against 72°**, two
+  implementations of the same quantity agreeing.
+
+  Still open, and much smaller: the box is a CUBOID standing in for a deforming
+  lofted superellipse, so it is square where the stick has an arris. That is
+  millimetres where the roll was centimetres, and it wants a convex hull
+  refreshed from the lattice rather than a third box.
 
 ## 6. Tearing (M5) — DONE, and here is what it actually cost
 

@@ -534,8 +534,8 @@ export class ShellSim {
 
   readonly events: FractureEvent[] = []
   /** Reused every frame; one entry per live piece of the core. */
-  private readonly boxPool: Array<{ centre: Vector3; half: Vector3 }> = []
-  private readonly obstacleBoxes: Array<{ centre: Vector3; half: Vector3 }> = []
+  private readonly boxPool: Array<{ centre: Vector3; half: Vector3; quat: Quaternion }> = []
+  private readonly obstacleBoxes: Array<{ centre: Vector3; half: Vector3; quat: Quaternion }> = []
 
   /**
    * @param random the debris RNG, and ONLY the debris RNG.
@@ -731,6 +731,10 @@ export class ShellSim {
       // Keep a stand-in collider under each PIECE of the object so debris can
       // rest against it rather than sinking through — or, once the butter has
       // been torn, resting on a box stretched across the gap between halves.
+      //
+      // ORIENTED, because the object is routinely turned now: a world-aligned
+      // box around a rolled stick measures up to 1.65x its volume and stands
+      // 5.4 mm proud of a 30 mm thickness, so wax settles on air above it.
       this.obstacleBoxes.length = 0
       for (let comp = 0; comp < this.core.componentCount; comp++) {
         const slot =
@@ -738,8 +742,9 @@ export class ShellSim {
           (this.boxPool[this.obstacleBoxes.length] = {
             centre: new Vector3(),
             half: new Vector3(),
+            quat: new Quaternion(),
           })
-        if (this.core.componentBox(comp, slot.centre, slot.half)) {
+        if (this.core.componentBox(comp, slot.centre, slot.half, slot.quat)) {
           this.obstacleBoxes.push(slot)
         }
       }

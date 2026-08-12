@@ -528,11 +528,19 @@ export class Debris {
    * and debris happily settles on the middle of it: measured after a tear, 22
    * plates lay in a row across empty air between halves 270 mm apart.
    *
+   * ORIENTED with the piece, and that is the second such lesson. A world-aligned
+   * box around a stick rolled about its own axis measures up to **1.65x** the
+   * object's volume through the shipped twist gesture, standing 5.4 mm proud of
+   * a 30 mm thickness — so wax that should sit on the butter sits above it. Both
+   * defects are the same one: a box that describes the object's EXTENT rather
+   * than the object.
+   *
    * Rapier cannot resize a collider, so the set is rebuilt whenever the
    * partition changes — rare, and it is the only moment the sizes are wrong.
+   * Rotation is not a resize, so it rides the kinematic path every frame.
    */
   syncObstacles(
-    boxes: ReadonlyArray<{ centre: Vector3; half: Vector3 }>,
+    boxes: ReadonlyArray<{ centre: Vector3; half: Vector3; quat?: Quaternion }>,
     generation: number,
   ): void {
     const world = this.world
@@ -544,12 +552,11 @@ export class Debris {
       for (const body of this.obstacles) world.removeRigidBody(body)
       this.obstacles.length = 0
       for (const box of boxes) {
+        const q = box.quat ?? _identity
         const body = world.createRigidBody(
-          rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(
-            box.centre.x,
-            box.centre.y,
-            box.centre.z,
-          ),
+          rapier.RigidBodyDesc.kinematicPositionBased()
+            .setTranslation(box.centre.x, box.centre.y, box.centre.z)
+            .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }),
         )
         world.createCollider(
           rapier.ColliderDesc.cuboid(box.half.x, box.half.y, box.half.z)
@@ -579,6 +586,15 @@ export class Debris {
         y: box.centre.y,
         z: box.centre.z,
       })
+      const q = box.quat ?? _identity
+      // 0.9994 is about 4 degrees of turn, the same order as the 2 mm the
+      // translation test uses: enough that a plate perched on the face has been
+      // carried somewhere else, and not so fine that resting wax never sleeps.
+      const was = body.rotation()
+      if (Math.abs(was.x * q.x + was.y * q.y + was.z * q.z + was.w * q.w) < 0.9994) {
+        shifted = true
+      }
+      body.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
     }
     // A sleeping body is not re-simulated just because the collider it was
     // touching moved away, so a plate perched on the stick would stay asleep in
@@ -620,5 +636,7 @@ export class Debris {
 
 const _p = new Vector3()
 const _q = new Quaternion()
+/** For a caller that supplies no orientation — the old world-aligned box. */
+const _identity = new Quaternion()
 const _bodyP = new Vector3()
 const _bodyQ = new Quaternion()

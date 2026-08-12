@@ -295,8 +295,20 @@ rewrite, not by reading a status line.**
    aperture against an object that has doubled — tens of squeeze samples against
    hundreds below. Going further needs a bigger OBJECT, a block rather than a
    domestic stick, and that is the owner's call rather than a measurement.
-6. **The debris obstacle is an axis-aligned box** standing in for a deforming
-   lofted superellipse. It will read wrong now the object is routinely turned.
+6. **The debris obstacle is a box, and it is now the right box in the wrong
+   shape.** ~~It is axis-aligned and will read wrong now the object is routinely
+   turned.~~ That half is fixed and gated: measured through the shipped twist,
+   a world-aligned box around a rolled stick is **1.65× the volume** of one that
+   turns with it and stands 5.4 mm proud of a 30 mm thickness, so wax that
+   should rest on the butter rested on air above it. `componentBox` fits in the
+   piece's own polar frame now — and its rotation cross-checks to 72.1° against
+   the 72° `twist.test.ts` measures by a completely different route.
+
+   What is left is the shape itself: still a cuboid standing in for a deforming
+   lofted superellipse, so it is square where the stick has an arris. Worth much
+   less than the orientation was — a corner is millimetres where the roll was
+   centimetres — and it wants a convex hull refreshed from the lattice rather
+   than another box.
 7. **No post-processing chain, deliberately.** Every stock pass composites onto
    an opaque buffer and the shipping mode needs the framebuffer transparent. That
    rules out GTAO, bloom and depth of field until someone writes an alpha-correct

@@ -21,7 +21,7 @@
  * the cell lookup arithmetic instead of a search, which matters because both the
  * core mesh and every shell shard have to be resampled every frame.
  */
-import { Vector3 } from 'three'
+import { Matrix4, Quaternion, Vector3 } from 'three'
 import type { CoreMaterial } from '../materials/presets'
 import { TRAY_Y, type StickShape } from './stickGeometry'
 
@@ -3129,7 +3129,52 @@ export class CoreLattice {
   }
 
   /**
-   * Axis-aligned box around one piece.
+   * Best-fit rotation of one piece from its rest pose, as a 3x3.
+   *
+   * The same polar decomposition `solveShapeMatch` performs on every piece every
+   * substep and then throws away, so this is the body's orientation by the
+   * simulation's own definition rather than a proxy read off two marker nodes.
+   * Null when Apq is rank-deficient — a coplanar crumb has no frame.
+   */
+  private componentRotation(comp: number, out: Float64Array): Float64Array | null {
+    const single = this.compCount <= 1
+    let cx = 0, cy = 0, cz = 0, qcx = 0, qcy = 0, qcz = 0, mass = 0
+    for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
+      const m = this.mass[i]!
+      mass += m
+      cx += this.pos[i * 3]! * m
+      cy += this.pos[i * 3 + 1]! * m
+      cz += this.pos[i * 3 + 2]! * m
+      qcx += this.restLocal[i * 3]! * m
+      qcy += this.restLocal[i * 3 + 1]! * m
+      qcz += this.restLocal[i * 3 + 2]! * m
+    }
+    if (mass <= 0) return null
+    const invM = 1 / mass
+    cx *= invM; cy *= invM; cz *= invM
+    qcx *= invM; qcy *= invM; qcz *= invM
+
+    const a = _apq
+    a.fill(0)
+    for (let i = 0; i < this.count; i++) {
+      if (!single && this.nodeComponent[i] !== comp) continue
+      const m = this.mass[i]!
+      const px = this.pos[i * 3]! - cx
+      const py = this.pos[i * 3 + 1]! - cy
+      const pz = this.pos[i * 3 + 2]! - cz
+      const qx = this.restLocal[i * 3]! - qcx
+      const qy = this.restLocal[i * 3 + 1]! - qcy
+      const qz = this.restLocal[i * 3 + 2]! - qcz
+      a[0] += m * px * qx; a[1] += m * px * qy; a[2] += m * px * qz
+      a[3] += m * py * qx; a[4] += m * py * qy; a[5] += m * py * qz
+      a[6] += m * pz * qx; a[7] += m * pz * qy; a[8] += m * pz * qz
+    }
+    return polarRotation(a, out)
+  }
+
+  /**
+   * Box around one piece, world-axis-aligned or oriented with the piece.
    *
    * One box fitted to the whole node set is a lie the moment the body is in
    * pieces: after a tear the halves sit 270 mm apart and a single box becomes a
@@ -3137,17 +3182,60 @@ export class CoreLattice {
    * plates lay in a neat row across empty air between the two halves — all of
    * them live bodies resting on a collider that had nothing inside it.
    *
+   * **Pass `quat` and the box turns with the piece, which matters now that the
+   * object is routinely turned.** A world-aligned box around a stick rolled
+   * about its own axis is much bigger than the stick. Measured on the real
+   * lattice through the shipped twist gesture, box volume against the oriented
+   * fit: 1.000 at rest, **1.575 at 30° of hand turn, 1.652 at 60°**, 1.280 at
+   * 90°. At the worst of it the collider's cross-section stands 5.4 mm proud of
+   * a stick that is only 30 mm thick, so wax resting on the top face rests on
+   * air. It falls back toward 1.0 past 90° only because the body has come round
+   * far enough to re-align with the world, which is luck rather than a bound.
+   *
+   * `centre` comes back in WORLD space and `half` in the piece's own frame, so
+   * a caller that ignores `quat` and uses `half` as world extents is wrong.
+   * Omitting it keeps the axis-aligned fit, which is what a rig measuring reach
+   * along the world axes wants.
+   *
    * Returns false for a crumb too small to be worth a collider.
    */
-  componentBox(comp: number, centre: Vector3, half: Vector3): boolean {
+  componentBox(comp: number, centre: Vector3, half: Vector3, quat?: Quaternion): boolean {
     if (this.compNodes[comp]! < MIN_SURFACE_NODES) return false
+
+    // A piece with no recoverable frame gets the axis-aligned box rather than no
+    // box: a collider slightly too big beats debris falling through the object.
+    const r = quat ? this.componentRotation(comp, _boxRot) : null
+    if (quat) {
+      if (r) {
+        // `Matrix4.set` takes its arguments in ROW-major order, which is the
+        // order `polarRotation` writes them in.
+        _boxBasis.set(
+          r[0]!, r[1]!, r[2]!, 0,
+          r[3]!, r[4]!, r[5]!, 0,
+          r[6]!, r[7]!, r[8]!, 0,
+          0, 0, 0, 1,
+        )
+        quat.setFromRotationMatrix(_boxBasis)
+      } else {
+        quat.identity()
+      }
+    }
+    // Columns of R are the piece's own axes in world space, so projecting onto
+    // them is the inverse rotation without building one.
+    const ax0 = r ? r[0]! : 1, ax1 = r ? r[3]! : 0, ax2 = r ? r[6]! : 0
+    const ay0 = r ? r[1]! : 0, ay1 = r ? r[4]! : 1, ay2 = r ? r[7]! : 0
+    const az0 = r ? r[2]! : 0, az1 = r ? r[5]! : 0, az2 = r ? r[8]! : 1
+
     let lox = Infinity, loy = Infinity, loz = Infinity
     let hix = -Infinity, hiy = -Infinity, hiz = -Infinity
     for (let i = 0; i < this.count; i++) {
       if (this.compCount > 1 && this.nodeComponent[i] !== comp) continue
-      const x = this.pos[i * 3]!
-      const y = this.pos[i * 3 + 1]!
-      const z = this.pos[i * 3 + 2]!
+      const px = this.pos[i * 3]!
+      const py = this.pos[i * 3 + 1]!
+      const pz = this.pos[i * 3 + 2]!
+      const x = px * ax0 + py * ax1 + pz * ax2
+      const y = px * ay0 + py * ay1 + pz * ay2
+      const z = px * az0 + py * az1 + pz * az2
       if (x < lox) lox = x
       if (x > hix) hix = x
       if (y < loy) loy = y
@@ -3156,8 +3244,19 @@ export class CoreLattice {
       if (z > hiz) hiz = z
     }
     if (hix < lox) return false
-    centre.set((lox + hix) / 2, (loy + hiy) / 2, (loz + hiz) / 2)
+
     half.set((hix - lox) / 2, (hiy - loy) / 2, (hiz - loz) / 2)
+    // The centre is found in the piece's frame and rotated back out, because
+    // the mid-point of the rotated extents is not the mid-point of the
+    // world-aligned ones unless the piece is square.
+    const mx = (lox + hix) / 2
+    const my = (loy + hiy) / 2
+    const mz = (loz + hiz) / 2
+    centre.set(
+      mx * ax0 + my * ay0 + mz * az0,
+      mx * ax1 + my * ay1 + mz * az1,
+      mx * ax2 + my * ay2 + mz * az2,
+    )
     return true
   }
 
@@ -3409,6 +3508,15 @@ export function polarRotation(a: Float64Array, out: Float64Array): Float64Array 
 const _moveTmp = new Vector3()
 const _apq = new Float64Array(9)
 const _rot = new Float64Array(9)
+/**
+ * `componentBox`'s own rotation scratch, NOT `_rot`.
+ *
+ * `_rot` is the solver's, and `componentBox` is called from `shellSim.step`
+ * between `core.step` and `debris.step` — inside the same frame the solver is
+ * using it. Sharing one buffer here would corrupt a shape match with a box fit.
+ */
+const _boxRot = new Float64Array(9)
+const _boxBasis = new Matrix4()
 const _polarTmp = new Float64Array(9)
 const _inertia = new Float64Array(9)
 const _inertiaInv = new Float64Array(9)

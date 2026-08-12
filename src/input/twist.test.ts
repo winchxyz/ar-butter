@@ -18,7 +18,7 @@
  * nothing here changes it — the fix is entirely in what the input layer hands
  * it, which is two anchors per fist instead of one.
  */
-import { Vector3 } from 'three'
+import { Quaternion, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import { BUTTER_PLASTIC } from '../materials/presets'
 import { CoreLattice, FLOATING_CORE, PHYSICS_DT, polarRotation } from '../sim3d/core'
@@ -96,7 +96,10 @@ function rotationOf(
  * @param arms 2 = the shipped fix, one grip either side of each palm.
  *             1 = what shipped before, a single grip at the palm centre.
  */
-function twistBy(turnDeg: number, arms: 1 | 2): { deg: number; axis: [number, number, number] } {
+function twistBy(
+  turnDeg: number,
+  arms: 1 | 2,
+): { deg: number; axis: [number, number, number]; core: CoreLattice } {
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
   for (let i = 0; i < 120; i++) core.step(PHYSICS_DT, [])
 
@@ -150,7 +153,7 @@ function twistBy(turnDeg: number, arms: 1 | 2): { deg: number; axis: [number, nu
   }
 
   const after = Float32Array.from(core.pos.subarray(0, core.count * 3))
-  return rotationOf(before, after, core.count)
+  return { ...rotationOf(before, after, core.count), core }
 }
 
 describe('twist — two fists turning the object', () => {
@@ -190,5 +193,69 @@ describe('twist — two fists turning the object', () => {
   it('turns further for a bigger turn', () => {
     // A twist that saturates is a switch, not a gesture.
     expect(twistBy(90, 2).deg).toBeGreaterThan(twistBy(30, 2).deg + 5)
+  })
+})
+
+describe('the debris collider turns with it', () => {
+  /** Box volume as `debris` would build it, world-aligned against oriented. */
+  const boxes = (turnDeg: number) => {
+    const { core, deg } = twistBy(turnDeg, 2)
+    const aabbC = new Vector3()
+    const aabbH = new Vector3()
+    const obbC = new Vector3()
+    const obbH = new Vector3()
+    const quat = new Quaternion()
+    expect(core.componentBox(0, aabbC, aabbH)).toBe(true)
+    expect(core.componentBox(0, obbC, obbH, quat)).toBe(true)
+    const vol = (h: Vector3) => 8 * h.x * h.y * h.z
+    return {
+      bodyDeg: deg,
+      boxDeg: (2 * Math.acos(Math.min(1, Math.abs(quat.w))) * 180) / Math.PI,
+      ratio: vol(aabbH) / vol(obbH),
+      // The two boxes describe the same nodes, so their centres are the same
+      // point up to the piece's own asymmetry.
+      centreDeltaMm: aabbC.distanceTo(obbC) * 1000,
+    }
+  }
+
+  it('is the object rather than the object’s extent, once it is turned', () => {
+    // `HANDOFF.md` had this open as "the debris obstacle is an axis-aligned box
+    // … it will read wrong now the object is routinely turned". Measured through
+    // the gesture above rather than argued: a world-aligned box around a rolled
+    // stick is up to 1.65x the volume of one that turns with it, and its
+    // cross-section stands 5.4 mm proud of a 30 mm thickness — so wax that
+    // should rest on the butter rests on air above it.
+    //
+    //   hand turn |  0     30     60     90    120
+    //   vol ratio | 1.000  1.575  1.652  1.280  1.043
+    //
+    // Note 120: the ratio comes back DOWN because the body has come round far
+    // enough to re-align with the world axes. That is luck, not a bound, which
+    // is why the gate is on the middle of the range.
+    expect(boxes(60).ratio).toBeGreaterThan(1.5)
+    expect(boxes(30).ratio).toBeGreaterThan(1.4)
+  })
+
+  it('costs nothing when the object has not been turned', () => {
+    // The oriented fit has to be free at rest, or it is a regression wearing a
+    // fix's clothes: an untwisted stick is what the toy spends most of its life
+    // being, and the two boxes must be the same box there.
+    const flat = boxes(0)
+    expect(flat.ratio).toBeCloseTo(1, 3)
+    expect(flat.boxDeg).toBeLessThan(0.5)
+    expect(flat.centreDeltaMm).toBeLessThan(0.01)
+  })
+
+  it('takes its orientation from the body, cross-checked against this file', () => {
+    // The box's rotation is a polar decomposition done inside `core.ts`; the
+    // `deg` these tests are built on is one done here, independently, off two
+    // snapshots of the node positions. They are two implementations of the same
+    // quantity and they have to agree, or one of them is measuring something
+    // else. 72.1 against 72.
+    const turned = boxes(90)
+    expect(turned.boxDeg).toBeCloseTo(turned.bodyDeg, 0)
+    // And it stays a description of the same material: the centre does not walk
+    // off, even at the worst of the twist.
+    expect(boxes(60).centreDeltaMm).toBeLessThan(1)
   })
 })
