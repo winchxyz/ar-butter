@@ -234,6 +234,21 @@ measurement task and it should end with a number, not a fix.
 
 ## Traps that have already cost time
 
+- **A replay harness that advances the model before it samples reads the FUTURE,
+  and everything it ever said has to be re-taken.** `replayCapture` stepped to
+  detection `i+1` and then sampled at times between `i` and `i+1`; `sample()`
+  clamps age to zero, so every sample came back freshly updated — all 1775 hand
+  samples at confidence exactly 1.0, on a feed where the live model drops the
+  hand for half of every gap. The harness never exercised the delivery path at
+  all, and it is the instrument behind every caliper number in `NEXT.md` §4,
+  §4b and §4c. The shapes survived the re-take; the numbers did not. **It was
+  caught the right way and the rule generalises: the chat noticed a gate that
+  had just started AGREEING with it** — a latch-stability test suddenly reading
+  88 % against 58 % — and went looking for the instrument instead of banking the
+  win. Corrected, that quantity does not move at all: 214 samples of 421 either
+  way. A number that suddenly flatters the change you are making is a reason to
+  audit the harness, not to celebrate.
+
 - **`npm run vendor` is mandatory in every fresh worktree, and forgetting it
   looks exactly like broken hand tracking.** `public/` is not in git, so a new
   worktree has no MediaPipe wasm and no hand model. The app then reports

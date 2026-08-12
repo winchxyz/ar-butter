@@ -457,6 +457,20 @@ The butter now lives in the player's own room by default: the webcam image fills
 the frame, the stick is composited over it, and an open palm held for 0.55 s
 calls it into your hand.
 
+> ⚠ **EVERY CALIPER COUNT IN §4, §4b AND §4c WAS TAKEN ON A BROKEN HARNESS AND
+> IS BEING RE-TAKEN.** `replayCapture` advanced the model to detection `i+1` and
+> then sampled at times between `i` and `i+1`; `sample()` clamps age to zero, so
+> every sample came back with the hand freshly updated. Measured on the owner's
+> own fixture at a 400 ms feed: all 1775 hand samples read confidence exactly
+> 1.0, where the live model drops the hand for nearly half of every gap. **The
+> harness never once exercised the delivery path.** The shapes of the
+> conclusions mostly survive; the numbers mostly do not — a jaw headline of
+> `ready` 48 → 301 and `squeeze` 0 → 72 is really 55 → 162 and 2 → 4, and the
+> closure filter that "removed the orange bursts outright" takes them from three
+> to one. Do not quote a caliper figure from these sections until the re-take
+> lands. `deliveredError` in the same file always did it correctly, which is
+> what makes this a bug rather than a convention.
+
 **This section used to open by saying all four verbs were "reachable and measured
 through the shipped path", and quoted numbers for each. That sentence was true
 about the CODE PATH and false about the INPUT, and it is the single most
