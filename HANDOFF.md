@@ -17,8 +17,29 @@ plates, manipulated by hand tracking through a webcam. The premise is the viral
 "butter squishy dipped in wax" clip — you squeeze it, the coating craze-cracks
 and comes away in flakes, and it sounds good.
 
-By default the butter appears **in the player's own room**, composited over the
-camera image, summoned onto an open palm.
+**The genre changed on 2026-08-12, by the owner's decision, and most of this
+repository was written for the previous one.** It is no longer the butter
+composited into the player's own room. It is a **studio scene — the butter on a
+table, seen from above** — with the webcam reduced to a **small service inset in
+a corner**, and the player's hands drawn **into the scene, on the table**, as
+virtual hands. The camera filling the frame was a testing arrangement, not the
+product.
+
+Three consequences, because they invalidate work rather than merely redirecting
+it. **Framing is now direction, not measurement**: `AR_DISTANCE` and
+`AR_HORIZONTAL_FOV` were a measured claim about the player's webcam and are
+correct for compositing over a room; on a table they do not bind, and "make the
+butter big" is a camera decision rather than the object-translation problem it
+was. **The drawn hand is promoted from debug overlay to the primary feedback
+channel** — with the camera in a corner the player cannot see their own hands on
+the object, so the virtual hand is the only thing that says where they are
+reaching. And the studio mode this needs **already exists** behind `A`, with a
+tray, a backdrop and its own lighting, and it measures better than the room did
+(contact darkening 72.5 against 10.2, because a room has nothing to receive a
+shadow).
+
+What did NOT change: the material. `docs/RESEARCH-06-squish-material.md` holds
+regardless of where the camera stands.
 
 Vanilla TypeScript, Vite, three.js r185, Rapier for debris, MediaPipe
 HandLandmarker in a worker. No framework. `npm run smoke` is typecheck + tests +
@@ -304,9 +325,19 @@ measurement task and it should end with a number, not a fix.
 
 ## What "done" looks like
 
-Somebody who has never seen it opens the page, shows the camera an open palm,
-and a stick of butter appears in their hand. They squeeze it and the wax cracks
-with a sound worth wearing headphones for. They pull it apart slowly. They press
-`V`, and send the clip to a friend.
+**Rewritten 2026-08-12 with the genre. The previous sentence — "a stick of
+butter appears in their hand" — described the room composite and is kept here
+because a lot of `NEXT.md` still argues for it.**
 
-Everything in `NEXT.md` is in service of that sentence.
+Somebody who has never seen it opens the page and there is a slab of butter on a
+table, seen from above, filling most of the screen. Their hands appear on the
+table beside it, and the webcam sits small in a corner where it does not compete.
+They press into it with both hands and it **stays** pressed. They fold it over
+itself and knead it, and the wax cracks off in sheets with a sound worth wearing
+headphones for, and the sheets stay in the mass rather than falling away. They
+tear it and push the pieces back together and they join. They press `V`, and send
+the clip to a friend.
+
+Everything in `NEXT.md` is in service of that sentence, and roughly half of it
+was written in service of the old one. Read it with that in mind: its
+measurements are good, its priorities are a year of a different product.
