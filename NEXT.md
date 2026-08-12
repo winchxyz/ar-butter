@@ -1650,11 +1650,30 @@ silence reads as a broken toy rather than as a reprimand.
   copy-pasted copies it was. `roomLight.test.ts` keeps its own on purpose and
   says why: it divides by `0xffffffff` rather than 2^32, so it is a different
   stream and swapping it would re-roll every number in that file.
-- **The privacy promise has no runtime backing.** `index.html` makes an explicit,
-  load-bearing trust claim. The code honours it, but there is no camera-on
-  indicator, no stop-camera control, and no way back to mouse except an
-  undocumented `f` key. Once started the webcam runs until the tab closes. For a
-  webcam toy this is the most reputationally sensitive gap in the build.
+- ~~**The privacy promise has no runtime backing.**~~ CLOSED. There is a red
+  camera-on chip in the corner whenever the stream is live and a **Turn camera
+  off** button in it that stops the tracker, stops the `MediaStream`'s own
+  tracks — which is what extinguishes the hardware light — releases every hand
+  grip, drops the room back to the studio and re-enables the start button. The
+  curtain's privacy paragraph names the control, so the claim and the affordance
+  cannot drift apart. `F` still swaps hands for mouse WITHOUT stopping the
+  camera and now says so, in the chip's own tooltip.
+
+  Gated in `src/input/cameraPrivacy.test.ts`, and the gates are text gates on
+  `index.html` and `main.ts` because vitest cannot import a module that builds a
+  WebGL scene at load — the same instrument, and the same reason, as the CSS
+  gate in `handSkeleton.test.ts`. What they hold: the chip exists, it is hidden
+  by default, the stop control exists and is wired, `stopCamera` stops the
+  tracker before the stream and clears `handGrips`, and the privacy paragraph
+  mentions the button.
+
+  **Not verified by looking at it**, and that is worth saying plainly: the
+  Browser pane this was built in does not composite, so it cannot screenshot and
+  its layout numbers are meaningless. The chip is therefore written in a shape
+  that cannot wrap rather than one measured to fit — `flex-wrap: nowrap`, the
+  label ellipses, `max-width: calc(100vw - 1.4rem)` — and the computed styles
+  were read back rather than the pixels. Somebody with a display should look at
+  it once.
 - **Vitest runs with no DOM environment**, so `main.ts`, `scene.ts`,
   `shellRenderer.ts`, `engine.ts`, `camera.ts`, `handTracker.ts` and `debris.ts`
   are never executed by any test. That is the wiring layer, and nearly every

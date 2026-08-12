@@ -204,6 +204,83 @@
         color: #ffb37a;
         opacity: 0.9;
       }
+
+      /*
+       * THE CAMERA TELL, and it is load-bearing rather than decoration: the
+       * curtain makes an explicit promise about the webcam, and until this
+       * existed there was no camera-on indicator, no way to turn the camera off,
+       * and no way back to the mouse except an undocumented key. A webcam toy
+       * that cannot be switched off is asking to be trusted on its word alone.
+       *
+       * Deliberately NOT inside #hud: the HUD is the debug read-out and can be
+       * empty, and this must be visible whenever the stream is live.
+       */
+      #camera-status {
+        position: fixed;
+        top: 0.7rem;
+        left: 0.7rem;
+        z-index: 6;
+        display: flex;
+        align-items: center;
+        /* One line, always. Written without being able to look at it — the pane
+           this was built in does not composite, so its layout numbers are not a
+           measurement — hence a shape that cannot wrap rather than one that
+           happens to fit: the row never wraps, the label ellipses, and the chip
+           can never be wider than the screen it sits on. */
+        flex-wrap: nowrap;
+        max-width: calc(100vw - 1.4rem);
+        gap: 0.5rem;
+        padding: 0.35rem 0.5rem 0.35rem 0.6rem;
+        border-radius: 999px;
+        background: rgba(12, 10, 8, 0.72);
+        border: 1px solid rgba(255, 231, 170, 0.25);
+        font-size: 0.78rem;
+        letter-spacing: 0.01em;
+        color: #f2e3c8;
+        backdrop-filter: blur(6px);
+      }
+      #camera-status[hidden] { display: none; }
+      #camera-status .dot {
+        width: 0.55rem;
+        height: 0.55rem;
+        border-radius: 50%;
+        background: #ff5f52;
+        box-shadow: 0 0 0.5rem rgba(255, 95, 82, 0.9);
+        animation: camera-pulse 2s ease-in-out infinite;
+      }
+      /* Never animate for someone who has asked the platform not to. */
+      @media (prefers-reduced-motion: reduce) {
+        #camera-status .dot { animation: none; }
+      }
+      @keyframes camera-pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.45; }
+      }
+      #camera-status-text {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      #camera-status .dot { flex: 0 0 auto; }
+      /* Stopped, and still on screen: the way back, since the curtain with the
+         "Use my hands" button is long gone by the time anyone turns it off. */
+      #camera-status.off {
+        opacity: 0.7;
+        border-color: rgba(255, 231, 170, 0.14);
+      }
+      #camera-status.off .dot {
+        background: #7d7466;
+        box-shadow: none;
+        animation: none;
+      }
+      #camera-status button {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        padding: 0.2rem 0.55rem;
+        font-size: 0.75rem;
+        border-radius: 999px;
+      }
     </style>
   </head>
   <body>
@@ -216,6 +293,15 @@
       </div>
       <div id="hud"></div>
       <div id="record-hint"></div>
+      <div
+        id="camera-status"
+        hidden
+        title="F switches between your hands and the mouse without turning the camera off"
+      >
+        <span class="dot" aria-hidden="true"></span>
+        <span id="camera-status-text">Camera on — nothing leaves this device</span>
+        <button id="stop-camera" type="button">Turn camera off</button>
+      </div>
     </div>
 
     <div id="curtain">
@@ -232,7 +318,9 @@
       <p class="privacy">
         Hand tracking runs entirely on this device. The camera feed is never
         recorded, uploaded, or sent anywhere — it goes straight from the webcam
-        into a local worker and is discarded frame by frame.
+        into a local worker and is discarded frame by frame. While it is on you
+        get a red dot and a <strong>Turn camera off</strong> button in the corner;
+        turning it off stops the webcam itself, and you carry on with the mouse.
       </p>
     </div>
 

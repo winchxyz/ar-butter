@@ -31,7 +31,7 @@ npm run dev        # http://127.0.0.1:5173
 | `1`–`5` | switch coating (wax, chocolate, sugar glass, nail polish, soft wax) |
 | `R` | fresh stick |
 | `M` | mute |
-| `F` | toggle hands / mouse (only once the camera has started) |
+| `F` | toggle hands / mouse (only once the camera has started; the camera stays on) |
 | `A` | augmented room / studio (hands mode only) |
 | `V` | start / stop recording — saves an mp4 with the sound in it |
 | `S` | cycle how much of the shell clings: coating default → 0% → 50% → 85% → 100% |
@@ -42,6 +42,14 @@ Choosing hands puts the butter in **your own room**: the webcam image fills the
 frame and the stick is composited over it. **Open your palm to the camera and
 hold it for half a second** — the butter arrives at your middle knuckle. Until
 then there is nothing there to touch.
+
+While the webcam is on there is a red dot in the top-left corner saying so, with
+a **Turn camera off** button beside it. That button stops the camera itself, not
+just the tracking: the stream's tracks are stopped, the hardware light goes out,
+and you carry on with the mouse. Nothing from the camera ever leaves the
+machine — it goes from the webcam into a local worker and is discarded frame by
+frame — but a promise in a paragraph is not a control, which is why the control
+is there.
 
 Alignment needs no calibration. Landmarks arrive in normalised image
 coordinates, the video fills the viewport, and contacts are placed by raycasting

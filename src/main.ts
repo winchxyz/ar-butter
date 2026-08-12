@@ -73,6 +73,9 @@ const messageEl = document.getElementById('message') as HTMLParagraphElement
 const startMouseBtn = document.getElementById('start-mouse') as HTMLButtonElement
 const startCameraBtn = document.getElementById('start-camera') as HTMLButtonElement
 const hudEl = document.getElementById('hud') as HTMLDivElement
+const cameraStatus = document.getElementById('camera-status') as HTMLDivElement
+const cameraStatusText = document.getElementById('camera-status-text') as HTMLSpanElement
+const stopCameraBtn = document.getElementById('stop-camera') as HTMLButtonElement
 
 const shape = DEFAULT_STICK
 let coating: CoatingMaterial = HARD_WAX
@@ -1378,11 +1381,11 @@ async function startCamera(): Promise<void> {
   try {
     await camera.start()
   } catch (err) {
-    messageEl.textContent =
+    cameraFailed(
       err instanceof CameraError && err.kind === 'denied'
         ? 'Camera permission denied. You can still play with the mouse.'
-        : `${String(err instanceof Error ? err.message : err)} You can still play with the mouse.`
-    startCameraBtn.disabled = false
+        : `${String(err instanceof Error ? err.message : err)} You can still play with the mouse.`,
+    )
     camera = null
     return
   }
@@ -1395,8 +1398,7 @@ async function startCamera(): Promise<void> {
   try {
     await tracker.start()
   } catch (err) {
-    messageEl.textContent = `Hand tracking failed to load: ${String(err)} Falling back to the mouse.`
-    startCameraBtn.disabled = false
+    cameraFailed(`Hand tracking failed to load: ${String(err)} Falling back to the mouse.`)
     camera.stop()
     camera = null
     tracker = null
@@ -1409,8 +1411,101 @@ async function startCamera(): Promise<void> {
   // experience: nothing happens and there is no way to tell why.
   overlay.attach(camera.video)
   setAugmented(true)
+  showCameraStatus(true)
   begin()
 }
+
+/**
+ * The camera did not start. Say so WHERE THE PLAYER IS LOOKING.
+ *
+ * `messageEl` lives on the curtain, which is hidden the moment play begins — so
+ * every one of these messages was invisible to anyone who had already started,
+ * and that stopped being a theoretical case the moment the chip could turn the
+ * camera back on. The chip carries the short version and the whole sentence
+ * goes in its tooltip.
+ */
+function cameraFailed(message: string): void {
+  messageEl.textContent = message
+  startCameraBtn.disabled = false
+  if (!cameraStatus.hidden) {
+    showCameraStatus(false)
+    cameraStatusText.textContent = 'Camera unavailable'
+    cameraStatus.title = message
+  }
+}
+
+/**
+ * Turn the webcam OFF, and mean it.
+ *
+ * `index.html` makes an explicit, load-bearing promise about the camera, and
+ * until this existed the code honoured it with no runtime backing at all: no
+ * camera-on indicator, no stop control, and no documented way back to the mouse
+ * — `F` toggles which input DRIVES the object and leaves the stream running.
+ * Once started, the webcam ran until the tab was closed.
+ *
+ * The order matters and each line is a separate way to leave it half-off:
+ * the tracker first, so no inference is queued against a dying stream; then the
+ * MediaStream's own tracks, which is what actually extinguishes the hardware
+ * light; then the input state, because a hand that vanishes mid-grip otherwise
+ * leaves the object held forever — the same bookkeeping that `rebuild` had to
+ * learn (see `handGrips` there, and `__butter.grabProbe`).
+ */
+function stopCamera(): void {
+  tracker?.stop()
+  tracker = null
+  camera?.stop()
+  camera = null
+  trackedVideo = null
+  mode = 'mouse'
+  tracking = false
+  lastFrame = null
+  handMapper.reset()
+  for (const [id, active] of handGrips) {
+    if (!active) continue
+    core.releaseGrip(id)
+    core.releaseGrip(id + 1)
+  }
+  handGrips.clear()
+  handPlaneZ.clear()
+  // Back to the studio: the room is a composite over a camera image that no
+  // longer exists, so leaving it on would put the butter over a frozen frame.
+  setAugmented(false)
+  overlay.detach()
+  cameraPanel.hidden = true
+  showCameraStatus(false)
+  startCameraBtn.disabled = false
+}
+
+/**
+ * The camera tell: a red dot while the stream is live, and the way back.
+ *
+ * It stays on screen AFTER the camera is stopped, greyed, offering to start it
+ * again — because the curtain that carries the "Use my hands" button is gone by
+ * then, so without this the off switch is a one-way door and the only way back
+ * to hands is to reload the page. Never shown before the camera has ever been
+ * started: a chip saying "camera off" over a mouse session nobody asked to be
+ * private about is noise, and an indicator that is always there is not one.
+ */
+function showCameraStatus(on: boolean): void {
+  cameraStatus.hidden = false
+  cameraStatus.classList.toggle('off', !on)
+  cameraStatusText.textContent = on
+    ? 'Camera on — nothing leaves this device'
+    : 'Camera off'
+  stopCameraBtn.textContent = on ? 'Turn camera off' : 'Turn it back on'
+}
+
+stopCameraBtn.addEventListener('click', () => {
+  if (camera) {
+    stopCamera()
+    return
+  }
+  // Starting again needs the same gesture-gated audio unlock the curtain's
+  // button does, or a session that turned the camera off and on comes back
+  // silent.
+  void audio.start().catch(() => {})
+  void startCamera()
+})
 
 startCameraBtn.addEventListener('click', () => {
   void audio.start().catch(() => {})
