@@ -620,7 +620,7 @@ the lever; see the sweep above.
 > **BUILT — §4d.** And measuring it moved the reason. The paragraph above
 > expected a wider jaw; what the jaw is actually worth is a wider TARGET. With
 > the object parked where the summon left it, at the size that ships, the
-> caliper reaches `ready` on 162 samples of 1323 against 55. The ceiling it was
+> caliper reaches `ready` on 163 samples of 1323 against 55. The ceiling it was
 > supposed to lift barely moves — with one exception at the very top of the
 > size range, which §4d has.
 >
@@ -767,6 +767,11 @@ errors cancelled inside the caliper; now both are right, so a 190 mm hand really
 does have to converge on a 37 mm stick. Physically correct, and considerably
 harder than what the owner's hands have learned. `STRADDLE_TOL` is an absolute
 4 mm and may want to scale with the hand rather than the world.
+
+> **FIXED — see §4e.** The constant is a fraction of the frame now, 0.0097,
+> taken on the OBJECT's plane so it follows the size knob as well as the lens.
+> The sweep below came through the harness bug in §4d; re-taken, its central
+> claim — that a frame fraction does not carry across lenses — does not hold.
 
 **`STRADDLE_TOL` has the wrong UNITS, and fixing them is still not the lever.**
 The constant is 4 mm of world length, justified by "tracking noise on a
@@ -1080,13 +1085,13 @@ past 1.8 is thumb-against-palm rather than thumb-against-fingertip, which is
 §4's own open item.
 
 **That last sentence is REFUTED, with one exception, and the band stands.**
-Thumb-against-palm is built (§4d). Held-object squeezes above 1.82 read 80, 21,
-14, 29, 40, 16 at ratios 2.02 → 3.46 against 80, 19, 12, 24, 31, 0 — tens
-against the hundreds below. The jaw is genuinely wider, by 15 % (156.3 → 179.9
-mm of aperture), and 15 % does not answer an object that has doubled. The
-exception is the top of the range: at 3.46 the pinch scores exactly 0 and the
-plate jaw scores 16, so the very biggest butter went from ungrippable to barely
-grippable. The playable band is still 1.0–1.8.
+Thumb-against-palm is built (§4d). Held-object squeezes above 1.82 read 23, 8,
+27, 12, 0 at ratios 2.02 → 3.46 against 23, 6, 19, 0, 0 — tens against the
+hundreds below. The jaw is genuinely wider, by 15 % (156.3 → 179.9 mm of
+aperture), and 15 % does not answer an object that has doubled. The exception is
+near the top: at ratio 3.0 the pinch scores 0 and the plate jaw scores 12. The
+playable band is still 1.0–1.8, and §4e made the big end harder still by
+correcting the straddle slack's units.
 
 ### The gesture is the summon, and the alternative died on measurement
 
@@ -1233,34 +1238,37 @@ which the caliper reached `squeeze`:
 
 | ratio | 0.40 | 0.61 | 0.81 | 1.04 | 1.30 | 1.50 | 1.65 | 1.82 | 2.02 | 2.27 | 2.79 | 3.00 | 3.46 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **parked**, pairs alone | 0 | 2 | 8 | 19 | 108 | 165 | 186 | 33 | 52 | 51 | 2 | 0 | 0 |
-| **parked**, + plate jaw | 0 | 2 | 9 | 26 | 144 | 171 | 205 | 179 | 78 | 51 | 2 | 0 | 0 |
-| **held**, pairs alone | 164 | 269 | 376 | 374 | 519 | 577 | 562 | 211 | 80 | 19 | 24 | 31 | **0** |
-| **held**, + plate jaw | 164 | 273 | 378 | 397 | 532 | 590 | 584 | 211 | 80 | 21 | 29 | 40 | **16** |
+| **parked**, pairs alone | 0 | 2 | 8 | 20 | 108 | 162 | 182 | 31 | 50 | 16 | 2 | 0 | 0 |
+| **parked**, + plate jaw | 1 | 5 | 14 | 27 | 142 | 170 | 200 | 51 | 50 | 16 | 2 | 0 | 0 |
+| **held**, pairs alone | 404 | 286 | 404 | 374 | 519 | 577 | 423 | 69 | 23 | 6 | 19 | **0** | 0 |
+| **held**, + plate jaw | 404 | 290 | 406 | 397 | 527 | 590 | 445 | 69 | 23 | 8 | 27 | **12** | 0 |
+
+(Taken at the straddle tolerance that ships, which §4e changed in the same pass;
+the same table at the old fixed 4 mm is in §4e, and the plate jaw's contribution
+is the same shape under both.)
 
 **A bigger TARGET, not a bigger aperture**, and both halves are measured:
 
 - the target: with the object parked at the shipped size, samples reaching
   `ready` — the caliper OPEN AROUND the object, which is the state the pinch
-  could not get to — go **55 of 1323 to 162**, a factor of 2.9. Squeeze follows
-  it 2 to 4, and 4 is the honest size of it: whether the player then closed
+  could not get to — go **55 of 1323 to 163**, a factor of 3.0. Squeeze follows
+  it 2 to 5, and 5 is the honest size of it: whether the player then closed
   their hand in those samples is theirs, not the gesture layer's.
 - the aperture: the widest finger gap the caliper ever evaluates goes
   **156.3 → 179.9 mm**, +15 %, and the median 36.3 → 56.5. Thumb-to-pinky
   really is wider than thumb-to-index.
 
 **Held barely moves through the middle of the band, and that is right rather
-than suspicious.** 1.82 and 2.02 are identical to the sample, and 1.30-1.65 gain
-2-6 %: `followGrip` puts the object between thumb and index by construction, so
-the pinch works and a jaw that only runs when the pinch does not is never
-consulted.
+than suspicious.** 0.40, 1.82 and 2.02 are identical to the sample, and
+1.30-1.65 gain 2-5 %: `followGrip` puts the object between thumb and index by
+construction, so the pinch works and a jaw that only runs when the pinch does
+not is never consulted.
 
 15 % of aperture does not answer an object that has doubled, so the ceiling
 essentially holds: above 1.82 it is tens against hundreds. **§4c's prediction
 that this was "the gesture that would reach past 1.8" is refuted** — but not
-flatly, and the exception is worth the ink: at ratio 3.46, the top of the range,
-the pinch scores exactly 0 and the plate jaw scores 16. The very biggest butter
-went from ungrippable to barely grippable. The playable band is still 1.0-1.8.
+flatly, and the exception is worth the ink: at ratio 3.0 the pinch scores 0 and
+the plate jaw scores 12. The playable band is still 1.0-1.8.
 
 What it answers instead is the other two thirds of §4's marker-out table —
 `noChord` 44 % and `straddleLost` 38 %, both of them the LINE between two points
@@ -1370,6 +1378,73 @@ and not one was an assertion. The physics gates step a 425-node lattice and a
 for eleven tests, its longest single test 7.1 s under load — against vitest's
 5 s default. `testTimeout` is 30 s in `vite.config.ts`, with the numbers beside
 it: a bound, so a genuinely hung test still fails, rather than none.
+
+## 4e. The straddle slack was a world length defending against pixels
+
+§4 ended its sweep with "correct the units because they are incorrect, not
+because it will fix the squeeze". Done, and it turns out to mean more than it
+sounded like.
+
+**The units.** `STRADDLE_TOL` was 0.004 m of world length, justified by
+"tracking noise on a fingertip is a few millimetres". That noise lives in the
+IMAGE. A fingertip's world position is its image position raycast onto the
+object's plane, so the lens sets the exchange rate — one pixel was 0.32 mm at
+the 414 mm frame and is 0.64 mm at the 817 mm one — and correcting the lens
+silently took the same 4 mm from 12.4 px of slack to 6.3.
+
+It is `STRADDLE_TOL_FRAME = 0.0097` now, 12.4 px of a 1280-wide frame, which is
+what the owner actually played with. The frame width is MEASURED rather than
+derived from the lens constants: two ray/plane intersections a frame, through
+the same projection every landmark takes, onto the OBJECT's own plane. So it
+follows the size knob as well as the lens — a nearer object sees a narrower
+frame at its own depth, and one pixel there is worth fewer millimetres.
+
+**§4's refutation of this shape is itself refuted.** That sweep concluded a
+frame fraction could not be right because the wide/narrow ratio at a fixed
+fraction "never approaches 1" — 0.04, 0.12, 0.18. It came through the harness
+bug in §4d. Re-taken: 0.56, 0.63, 0.89, 0.71, 0.64. And the identity that
+matters is exact rather than approximate — at the 414 mm frame the fraction IS
+the old 4 mm, and both read 472 squeeze samples to the digit. Gated as that
+identity.
+
+**The sweep is a cliff, and that is the finding worth keeping.** Held-object
+squeezes against the world tolerance:
+
+| tol | 4 mm | 5-7 | 7.9 | **8.0** | 9 | 10 | 16 |
+|---|---|---|---|---|---|---|---|
+| squeeze | 265 | 267 | 296 | **394** | 405 | 389 | 609 |
+
+A hundred samples arrive at a tenth of a millimetre, and 10 mm reads LOWER than
+9. An earned caliper is sticky, so one latch tipping over the line carries a
+long run of squeeze with it. **8 mm was chosen off that step first, and the step
+is the reason it is not the shipped value.** This is `NEXT.md` §1's "any
+single-seed number is noise" wearing different clothes: a metric that is
+discontinuous in the constant you are choosing cannot choose it for you.
+
+**What it costs, and it is not nothing.** The tolerance now shrinks as the
+object comes nearer, which is correct for image-space noise and makes the BIG
+end of the size knob harder. Held squeezes, pairs alone:
+
+| ratio | 0.40 | 0.61 | 1.04 | 1.30 | 1.50 | 1.65 | 1.82 |
+|---|---|---|---|---|---|---|---|
+| 4 mm fixed | 164 | 269 | 374 | 519 | 577 | 562 | 211 |
+| 0.0097 of frame | **404** | 286 | 374 | 519 | 577 | **423** | **69** |
+
+The small end gains two and a half times; 1.65 loses a quarter and 1.82 loses
+two thirds. The owner asked for a big butter, so that is a real cost against
+habit 7 — and the answer
+is not to put the units back, because a fixed world length gives a near object
+MORE slack than its own noise justifies, which is the crush complaint from the
+other side. If the big end needs help it needs it from the gesture, not from
+this constant.
+
+**The guard says the units change itself is free.** On the pose that is not a
+gesture — a hand opened over the butter and allowed to relax, at the shipped
+lens — 4 mm and 8 mm both open **69 bonds** in the first second from **6 frames**
+of contact, identical to the bond. 16 mm opens 166 from 43 frames. So there was
+headroom between the old value and the new one, and there is none past it: 16 mm
+is where this constant would start buying reach with "только я навожу руку —
+сразу масло ломается".
 
 ## 5. Debris hardening — the live bug was not live
 

@@ -150,9 +150,8 @@ export interface ReplayOptions {
    */
   plateJaw?: boolean
   /**
-   * Straddle slack as a FRACTION OF THE FRAME's width, which is the shape it
-   * would take if the quantity it defends against is image-space noise. Takes
-   * precedence over `straddleTolM`.
+   * Straddle slack as a FRACTION OF THE FRAME's width — the shape that ships.
+   * See `STRADDLE_TOL_FRAME`. `straddleTolM` overrides it with a world length.
    */
   straddleTolFrame?: number
   /**
@@ -390,7 +389,6 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   const aspect = opts.aspect ?? capture.videoWidth / Math.max(capture.videoHeight, 1)
 
   const lens = opts.lens ?? LENSES.narrow
-  const frameWidthM = 2 * Math.tan(lens.hFov / 2) * lens.distance
   const { camera, target, objectZ } = augmentedRig(aspect, lens, opts.objectDistanceM)
   const model = new HandInputModel(tuning)
   model.aspect = aspect
@@ -400,8 +398,12 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   if (opts.caliperGraceMs !== undefined) mapper.graceMs = opts.caliperGraceMs
   if (opts.plateJaw !== undefined) mapper.plateJaw = opts.plateJaw
   if (opts.closureTauMs !== undefined) mapper.closureTauMs = opts.closureTauMs
-  if (opts.straddleTolFrame !== undefined) mapper.straddleTolM = opts.straddleTolFrame * frameWidthM
-  else if (opts.straddleTolM !== undefined) mapper.straddleTolM = opts.straddleTolM
+  // Straight through, both of them: the mapper measures the frame's width on
+  // the object's own plane, which is the quantity the fraction is OF, and it
+  // is not the same as the lens's frame width once the size knob has moved the
+  // object. Converting here would have silently answered a different question.
+  if (opts.straddleTolFrame !== undefined) mapper.straddleTolFrame = opts.straddleTolFrame
+  if (opts.straddleTolM !== undefined) mapper.straddleTolM = opts.straddleTolM
 
   const samples: GestureSample[] = []
   const sampleStep = 1000 / sampleHz

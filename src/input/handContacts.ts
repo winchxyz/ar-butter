@@ -47,21 +47,67 @@ const MAX_DEPTH = 0.006
 /** How far outside the object the chord rays start, metres. */
 const CAST_BACKOFF = 0.5
 /**
- * Slack on the straddle test, metres.
+ * Slack on the straddle test, AS A FRACTION OF THE FRAME'S WIDTH.
  *
- * THE UNITS ARE THE OPEN QUESTION, not the value. The justification for 4 mm is
- * "tracking noise on a fingertip is a few millimetres" — but that noise lives in
- * the IMAGE, in pixels, and this is a world length. The two are related by the
- * lens: a fingertip's world position is its image position raycast onto the
- * object's plane, so one pixel was worth 0.32 mm at the 414 mm frame and is
- * worth 0.64 mm at the 817 mm one. The same 4 mm went from 12.3 px of slack to
- * 6.3 px. The constant became twice as strict at the moment the lens was
- * corrected, and nothing said so.
+ * THE UNITS WERE THE OPEN QUESTION AND THIS IS THE ANSWER. It was 0.004 m of
+ * world length, justified by "tracking noise on a fingertip is a few
+ * millimetres" — but that noise lives in the IMAGE, in pixels, and a
+ * fingertip's world position is its image position raycast onto the object's
+ * plane. So the lens sets the exchange rate: one pixel was 0.32 mm at the
+ * 414 mm frame and is 0.64 mm at the 817 mm one, and the same 4 mm silently
+ * went from 12.4 px of slack to 6.3 px the moment the lens was corrected.
  *
- * Settable per mapper so a sweep can ask which SHAPE is right — a length, a
- * fraction of the frame, or an angle — rather than which number.
+ * 0.0097 is 12.4 px of a 1280-wide frame, which is what 4 mm bought at the
+ * frame the owner actually played. Taken through the object's own plane rather
+ * than the lens's, so it follows the size knob as well as the lens.
+ *
+ * THE VALUE IS THE UNITS ARGUMENT AND NOTHING ELSE, and the sweep is here to
+ * say why nothing else was available. Held-object squeezes over the owner's
+ * 1323 samples, against the pose that is NOT a gesture — a hand opened over the
+ * butter and allowed to relax — as frames of contact and bonds opened in the
+ * first second, both at the shipped lens:
+ *
+ *   tol        squeeze    resting contact   bonds
+ *   4 mm         265         6 frames        69     <- was
+ *   5-7 mm       267         —               —
+ *   7.9 mm       296         6 frames        69     <- ships, = 0.0097
+ *   8.0 mm       394         6 frames        69
+ *   9 mm         405         —               —
+ *   10 mm        389         —               —
+ *   16 mm        609        43 frames       166
+ *
+ * **THE STEP BETWEEN 7.9 AND 8.0 MM IS ONE LATCH, NOT A KNEE.** A hundred
+ * samples arrive at a tenth of a millimetre and then 10 mm reads LOWER than
+ * 9 mm: an earned caliper is sticky, so a single latch that tips over the line
+ * carries a long run of squeeze with it. This metric is discontinuous in this
+ * constant, and no value should be picked off it — which is exactly why the
+ * value is picked off the units instead. 8 mm was chosen from that step first,
+ * and the step is the reason it is not.
+ *
+ * The guard is what says the units change is FREE: identical from 4 to 8 mm, to
+ * the bond, and 2.4x worse by 16. 16 mm is where this constant would start
+ * buying reach with the "только я навожу руку — сразу масло ломается" complaint.
+ *
+ * What it costs, published because it is not nothing: the tolerance now shrinks
+ * as the object comes NEARER, since a nearer object sees a narrower frame at
+ * its own plane and one pixel is worth fewer millimetres there. That is the
+ * correct behaviour for image-space noise and it makes the BIG end of the size
+ * knob harder — held squeezes at ratio 1.82 go 211 to 69, and at 1.65 562 to
+ * 423, while the small end gains (164 to 404 at 0.40). §4 said to correct the
+ * units because they are incorrect rather than because it would help, and this
+ * is what that turned out to mean.
+ *
+ * §4 of `NEXT.md` swept this before and concluded the frame-fraction shape was
+ * wrong — "the ratio never approaches 1" between the two lenses at a fixed
+ * fraction, 0.04 / 0.12 / 0.18. That sweep came through the harness bug in §4d.
+ * Re-taken, the ratio reads 0.56 / 0.63 / 0.89 / 0.71 / 0.64 and peaks at 0.89
+ * near 25 px, so a fraction of the frame DOES carry across lenses roughly as
+ * the noise argument says it should.
+ *
+ * `straddleTolM` on the mapper overrides it with an absolute length, so a sweep
+ * can still ask the question in either shape.
  */
-const STRADDLE_TOL = 0.004
+const STRADDLE_TOL_FRAME = 0.0097
 /** cos(30 deg): how far a caliper may turn and still be the same caliper. */
 const AXIS_HOLD_COS = 0.87
 /**
@@ -238,8 +284,25 @@ export class HandContactMapper {
   private nowMs = 0
   /** Overridable so a sweep can measure the grace window against 0. */
   graceMs = CALIPER_GRACE_MS
-  /** Straddle slack, metres. See `STRADDLE_TOL` — the units are the question. */
-  straddleTolM: number = STRADDLE_TOL
+  /** Straddle slack as a fraction of the frame's width. See the constant. */
+  straddleTolFrame: number = STRADDLE_TOL_FRAME
+  /** Override it with an absolute world length, metres. Null uses the fraction. */
+  straddleTolM: number | null = null
+  /**
+   * The frame's width in world units ON THE OBJECT'S OWN PLANE, metres.
+   *
+   * Measured, not derived from the lens constants, by projecting the two edges
+   * of the image onto that plane through the same raycast every landmark takes.
+   * That is what makes the straddle slack follow the SIZE knob as well as the
+   * lens: `scene.setObjectDistance` moves the object without touching the
+   * camera, and a nearer object sees a narrower frame at its own depth.
+   */
+  private frameWidthM = 0
+
+  /** The straddle slack this frame, metres. */
+  private get straddleTol(): number {
+    return this.straddleTolM ?? this.straddleTolFrame * this.frameWidthM
+  }
   /** Closure smoothing, ms. Settable so a sweep can choose it. See `settle`. */
   closureTauMs: number = CLOSURE_TAU_MS
   /** The thumb-against-fingers-and-palm jaw. Off, a sweep sees only pinches. */
@@ -265,6 +328,13 @@ export class HandContactMapper {
     // transform. Without this, pressing only works at rotation zero and the
     // contact slides off the object as it turns.
     this.inverse.copy(target.matrixWorld).invert()
+
+    // The frame's width on the object's own plane, for the straddle slack.
+    // Two ray/plane intersections a frame, through the same projection every
+    // landmark takes, so it cannot disagree with them.
+    const left = this.onPlane(-aspect, 0, camera, target, aspect, _pa)
+    const right = left ? this.onPlane(aspect, 0, camera, target, aspect, _pb) : null
+    this.frameWidthM = left && right ? left.distanceTo(right) : this.frameWidthM
 
     this.cursors.length = 0
     this.caliper.clear()
@@ -853,17 +923,18 @@ export class HandContactMapper {
     // caliper keeps squeezing something it is no longer holding. Measured: a
     // hand held ABOVE the stick pressed 2 contacts in and shed 99 plates.
     // Zero slack, unlike the test that EARNS the latch, which allows
-    // STRADDLE_TOL. The asymmetry looks wrong and measures inert: giving the
-    // release the same 4 mm changed the drop tally by one, moving a single
-    // straddleLost into a noChord. Left as it is rather than loosened on an
-    // argument.
+    // `STRADDLE_TOL_FRAME`. The asymmetry looks wrong and measures inert:
+    // giving the release the same 4 mm changed the drop tally by one, moving a
+    // single straddleLost into a noChord. Left as it is rather than loosened on
+    // an argument.
     if (ta >= span.hi || tb <= span.lo) {
       this.drop('straddleLost', latchKey)
       return
     }
     mark('over')
 
-    if (ta <= span.lo + this.straddleTolM && tb >= span.hi - this.straddleTolM) {
+    const tol = this.straddleTol
+    if (ta <= span.lo + tol && tb >= span.hi - tol) {
       const held = this.engaged.get(latchKey)
       if (held) {
         held.axis.copy(_axis)

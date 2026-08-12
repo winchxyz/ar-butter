@@ -384,8 +384,8 @@ describe('a bigger butter is a squeezable butter', () => {
     // `squeeze`, with the fingertip pairs alone and then with the plate jaw:
     //
     //   ratio  0.40  0.61  0.81  1.04  1.30  1.50  1.65  1.82  2.02  2.27  3.46
-    //   pairs     0     2     8    19   108   165   186    33    52    51     0
-    //   + plate   0     2     9    26   144   171   205   179    78    51     0
+    //   pairs     0     2     8    20   108   162   182    31    50    16     0
+    //   + plate   1     5    14    27   142   170   200    51    50    16     0
     //
     // RE-TAKEN. Everything this table said before came off a harness that
     // sampled the model in the past (`replayHarness.ts`), and the shipped-size
@@ -414,8 +414,8 @@ describe('a bigger butter is a squeezable butter', () => {
     // happened to reach the right patch of air.
     //
     //   ratio    0.40  0.61  0.81  1.04  1.30  1.50  1.65 | 1.82  2.02  2.27
-    //   pairs     164   269   376   374   519   577   562 |  211    80    19
-    //   + plate   164   273   378   397   532   590   584 |  211    80    21
+    //   pairs     404   286   404   374   519   577   423 |   69    23     6
+    //   + plate   404   290   406   397   527   590   445 |   69    23     8
     //
     // The plate jaw is worth a few per cent through the middle of the band and
     // nothing at all at 1.82 and 2.02, and that is correct rather than
@@ -428,22 +428,55 @@ describe('a bigger butter is a squeezable butter', () => {
     expect(big).toBeGreaterThan(shipped * 1.8)
   })
 
+  it('gives the owner back the pixel slack he played with', () => {
+    // `STRADDLE_TOL` was 0.004 m of WORLD length while the thing it defends
+    // against — landmark noise — is a fixed number of PIXELS. A fingertip's
+    // world position is its image position raycast onto the object's plane, so
+    // the lens sets the exchange rate, and correcting the lens silently took
+    // the same 4 mm from 12.4 px of slack to 6.3. It is a fraction of the
+    // frame now, 0.0097, measured on the OBJECT's plane so it follows the size
+    // knob too.
+    //
+    // The gate is an identity rather than a count, because the count is
+    // discontinuous in this constant — see the sweep beside it, where a tenth
+    // of a millimetre is worth a hundred samples. At the 414 mm frame the owner
+    // actually played, the fraction IS the old 4 mm, so it must reproduce it
+    // exactly; at the 817 mm frame that ships it must be looser rather than
+    // twice as strict.
+    const at = (lens: (typeof LENSES)[keyof typeof LENSES], tolM?: number): number => {
+      let n = 0
+      for (const name of ['hold', 'squeeze', 'flicker'] as const) {
+        n += replayCapture(window(name), {
+          feedEvery: FEED_EVERY,
+          summon: true,
+          followGrip: true,
+          lens,
+          straddleTolM: tolM,
+        }).squeezeFrames
+      }
+      return n
+    }
+    // 472 either way at the lens it was calibrated against.
+    expect(at(LENSES.narrow)).toBe(at(LENSES.narrow, 0.004))
+    // 296 against 265 at the lens that ships.
+    expect(at(LENSES.wide)).toBeGreaterThan(at(LENSES.wide, 0.004))
+  })
+
   it('has a ceiling, and the second jaw does not lift it', () => {
     // §4c predicted that thumb-against-fingers-and-palm was "the gesture that
     // would reach past 1.8". MEASURED, IT IS NOT, and the refutation is the
     // useful part of building it. Held, at the top of the range:
     //
-    //   ratio    1.82  2.02  2.27  2.50  2.79  3.00  3.46
-    //   pairs     211    80    19    12    24    31     0
-    //   + plate   211    80    21    14    29    40    16
+    //   ratio    1.82  2.02  2.27  2.79  3.00  3.46
+    //   pairs      69    23     6    19     0     0
+    //   + plate    69    23     8    27    12     0
     //
     // Tens against the hundreds below 1.82. The jaw IS wider — the widest gap
     // the caliper evaluates goes 156.3 mm to 179.9, +15 %, because
     // thumb-to-pinky beats thumb-to-index — and 15 % does not answer an object
-    // that has doubled. It does put 16 samples where the pinch had exactly zero
-    // at the very top of the range, which is a real difference and a small one.
-    // The ceiling is still the hand: you cannot straddle something wider than
-    // you, and the playable band is still 1.0-1.8.
+    // that has doubled. It puts 12 samples at ratio 3.0 where the pinch has
+    // none, and that is the size of it. The ceiling is still the hand: you
+    // cannot straddle something wider than you, and the band is still 1.0-1.8.
     //
     // What the plate jaw answers instead is the other two thirds of §4's
     // marker-outs — `noChord` and `straddleLost`, the LINE between two points
@@ -467,9 +500,9 @@ describe('a bigger butter is a squeezable butter', () => {
     // THE gate for the plate jaw, and it is on `ready` rather than on
     // `squeeze`: `ready` is the caliper OPEN AROUND the object, which is the
     // thing the fingertip pairs could not get to with the object parked where
-    // the summon left it. 55 samples of 1323 against 162, a factor of 2.9.
+    // the summon left it. 55 samples of 1323 against 163, a factor of 3.0.
     //
-    // Squeeze follows it 2 to 4, and that is the honest size of it at this
+    // Squeeze follows it 2 to 5, and that is the honest size of it at this
     // distance — whether the player then closed their hand in those samples is
     // theirs, not the gesture layer's, which is why the bound sits here.
     const readyAt = (plateJaw: boolean): number => {
