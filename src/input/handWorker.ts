@@ -61,10 +61,18 @@ const ctx = self as unknown as {
 }
 
 /** Capped at one hand. Carries the aiming stream whenever one hand is up. */
-let one: HandLandmarker | null = null
-/** Capped at two. The probe, and the primary once a second hand is found. */
-let two: HandLandmarker | null = null
+let solo: HandLandmarker | null = null
+/**
+ * Capped at two: the probe, and the primary once a second hand is found.
+ *
+ * Null when the app asked for one hand. That is not a hypothetical branch to
+ * tidy away — building a cap-2 instance for a caller who wants one hand is the
+ * 43.9 ms configuration this whole file exists to stop paying.
+ */
+let pair: HandLandmarker | null = null
 let schedule: HandSchedule | null = null
+/** The plan when there is only one instance: run it, publish it, never probe. */
+let single: FramePlan = { primary: 2, probe: false }
 
 /**
  * detectForVideo demands strictly increasing timestamps or it silently stalls.
@@ -76,42 +84,48 @@ let schedule: HandSchedule | null = null
  */
 let lastTimestamp = -1
 
-/** Every frame goes through the single instance — what shipped before. */
-const SINGLE: FramePlan = { primary: 2, probe: false }
-
 async function init(msg: Extract<WorkerIn, { type: 'init' }>): Promise<void> {
   let delegate: 'GPU' | 'CPU' = 'GPU'
   const make = (numHands: number): Promise<HandLandmarker> =>
     createLandmarker({ ...msg, numHands }, delegate)
 
-  try {
-    two = await make(2)
-  } catch (gpuErr) {
-    // Integrated GPUs and locked-down drivers do fail here. CPU is ~2x slower
-    // but still fast enough, and a slow toy beats a broken one.
-    console.warn('[handWorker] GPU delegate unavailable, falling back to CPU:', gpuErr)
-    delegate = 'CPU'
-    two = await make(2)
+  // The app's own cap. Everything below is an optimisation inside it, and none
+  // of it may hand back a hand the caller did not ask for.
+  const cap: Cap = msg.numHands >= 2 ? 2 : 1
+  single = { primary: cap, probe: false }
+
+  const first = async (): Promise<HandLandmarker> => {
+    try {
+      return await make(cap)
+    } catch (gpuErr) {
+      // Integrated GPUs and locked-down drivers do fail here. CPU is ~2x slower
+      // but still fast enough, and a slow toy beats a broken one.
+      console.warn('[handWorker] GPU delegate unavailable, falling back to CPU:', gpuErr)
+      delegate = 'CPU'
+      return make(cap)
+    }
   }
 
+  if (cap === 1) {
+    // Nothing to schedule: one instance, and it is already the cheap one.
+    solo = await first()
+    ctx.postMessage({ type: 'ready', delegate, interleaved: false })
+    return
+  }
+
+  pair = await first()
   // The second instance is an OPTIMISATION and is treated as one. If a machine
   // will not give us two landmarkers — two sets of weights and, on the GPU
   // delegate, two lots of device memory — the toy still works, at the rate it
   // shipped at before. Failing the whole tracker to save 17 ms would be trading
-  // the product for the improvement.
-  if (msg.numHands >= 2) {
-    try {
-      one = await make(1)
-      schedule = new HandSchedule(2)
-    } catch (err) {
-      console.warn('[handWorker] second landmarker unavailable, running cap 2 only:', err)
-      one = null
-      schedule = null
-    }
-  } else {
-    // Nothing to schedule at a cap of one: `two` is the only instance and the
-    // plan below always names it. `HandSchedule(1)` would agree and cost a
-    // branch to ask.
+  // the product for the improvement, and `interleaved` in `TrackerStats` is how
+  // a session finds out which of the two it got.
+  try {
+    solo = await make(1)
+    schedule = new HandSchedule(2)
+  } catch (err) {
+    console.warn('[handWorker] second landmarker unavailable, running cap 2 only:', err)
+    solo = null
     schedule = null
   }
 
@@ -129,7 +143,7 @@ function look(landmarker: HandLandmarker, bitmap: ImageBitmap, timestamp: number
 }
 
 function detect(msg: Extract<WorkerIn, { type: 'frame' }>): void {
-  if (!two) {
+  if (!solo && !pair) {
     msg.bitmap.close()
     return
   }
@@ -138,7 +152,7 @@ function detect(msg: Extract<WorkerIn, { type: 'frame' }>): void {
   const timestamp = msg.timestamp <= lastTimestamp ? lastTimestamp + 1 : msg.timestamp
   lastTimestamp = timestamp
 
-  const plan = schedule && one ? schedule.plan() : SINGLE
+  const plan = schedule && solo && pair ? schedule.plan() : single
   const t0 = performance.now()
   let primary: HandFrame[] = []
   let probe: HandFrame[] | null = null
@@ -146,8 +160,8 @@ function detect(msg: Extract<WorkerIn, { type: 'frame' }>): void {
     // The primary goes FIRST on a probe frame. Both results are posted together
     // either way, so this buys no latency — it is so that a throw in the probe
     // cannot cost the player the frame they are aiming with.
-    primary = look(plan.primary === 1 ? one! : two, msg.bitmap, timestamp)
-    if (plan.probe) probe = look(two, msg.bitmap, timestamp)
+    primary = look(plan.primary === 1 ? solo! : pair!, msg.bitmap, timestamp)
+    if (plan.probe && pair) probe = look(pair, msg.bitmap, timestamp)
   } finally {
     msg.bitmap.close()
   }

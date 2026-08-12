@@ -1077,8 +1077,13 @@ Still open, and this one is NOT the input layer's to fix:
   > holds both halves on purpose, so the flattering one cannot be quoted alone —
   > including the flat treads, where 61 ms and 33.4 ms deliver the identical rate.
   >
-  > **Not built here — but both of its risks were measured, and one of them
-  > killed the obvious design.** The instrument is `benchInterleaved`, as
+  > **BUILT — see §4f, which is also where the thing this section could not have
+  > seen is recorded.** What follows is the measurement that chose the design,
+  > and it stands. The claim it ends on — that it cannot be verified from here —
+  > does not.
+  >
+  > **Both of its risks were measured, and one of them killed the obvious
+  > design.** The instrument is `benchInterleaved`, as
   > `__butter.benchInterleaved(period, from, reps)`. Two landmarkers, cap 1 and
   > cap 2, 60 frames at t=6.0 with one hand in frame throughout:
   >
@@ -1109,19 +1114,21 @@ Still open, and this one is NOT the input layer's to fix:
   > The only switch left is the frame a second hand IS found, which is a frame
   > where the player is raising a hand rather than gesturing with it.
   >
-  > It was not built because **it cannot be verified from here**: the change is
-  > in `handWorker.ts`, vitest has no DOM so nothing in that file is reachable
-  > by a test, and the real pump does not run in a hidden pane (see below). That
-  > is a change to the most-complained-about subsystem with no way to run it.
+  > ~~It was not built because **it cannot be verified from here**: the change
+  > is in `handWorker.ts`, vitest has no DOM so nothing in that file is
+  > reachable by a test, and the real pump does not run in a hidden pane.~~
+  > **Both halves true, and neither is the end of it — §4f.** The policy is not
+  > in `handWorker.ts` any more, and `HandTracker.step()` drives the real path
+  > without rVFC.
   >
-  > **And none of these numbers is a RATE, because no pane here has a VISIBLE
-  > window.** Both report `document.hidden`; rAF never fires, so the render loop
-  > never runs, and `requestVideoFrameCallback` fires once and then stops, so
-  > the real pump stalls — measured, 45 s of replay with `detectMs` frozen at
-  > its first value and `dropped` still 0. Everything above is inference in
-  > isolation, which is what `benchInference` was built for. On a screen
-  > somebody can see, the confirmation is two calls:
-  > `__butter.replay('/clips/b.mp4')`, then `__butter.trackerStats()`.
+  > **None of these numbers is a RATE, and that part still holds.** No pane here
+  > has a VISIBLE window: both report `document.hidden`, rAF never fires so the
+  > render loop never runs, and `requestVideoFrameCallback` fires once and then
+  > stops — measured, 45 s of replay with `detectMs` frozen at its first value
+  > and `dropped` still 0. Everything above is inference in isolation, which is
+  > what `benchInference` was built for. On a screen somebody can see, the
+  > confirmation is two calls: `__butter.replay('/clips/b.mp4')`, then
+  > `__butter.trackerStats()`.
   >
   > If anyone does revisit the downscale, `scanVideo` now takes its own
   > `inferenceWidth`, so the accuracy half — the same frames at two widths,
@@ -1697,6 +1704,124 @@ of contact, identical to the bond. 16 mm opens 166 from 43 frames. So there was
 headroom between the old value and the new one, and there is none past it: 16 mm
 is where this constant would start buying reach with "только я навожу руку —
 сразу масло ломается".
+
+## 4f. The tracker's 2x, built — and what building it found
+
+§4's tracker bullet ends on "it cannot be verified from here", and that sentence
+cost a session: the design was fully specified and fully measured and nobody
+wrote it, because `handWorker.ts` has no DOM, no `ImageBitmap` and no MediaPipe,
+and the real pump does not run in a hidden pane. Both facts are true. Neither
+was the end of it.
+
+### What shipped
+
+`src/input/handSchedule.ts` — a pure state machine over camera frames, twelve
+gates in `handSchedule.test.ts`. Cap 1 on EVERY frame, so the hand the player
+aims with always comes from one tracker; a cap-2 probe on every tenth frame,
+purely to answer "is a second hand up?"; the switch happens on the frame the
+second hand is FOUND, because the probe's result is the only one on that frame
+carrying both hands and it is already paid for. `handWorker.ts` holds the two
+instances and nothing else that decides anything.
+
+Two of the gates are on the property the measurement BOUGHT rather than on the
+saving, and they are the ones to keep if the rest ever have to go: the published
+stream never alternates, and it switches only when the number of hands really
+changes. The cheaper design that violates both is 40 % less inference for 7-10 mm
+of injected aiming noise, and it stays refuted.
+
+**Nothing here is a knob.** `PROBE_PERIOD` is 10 because that is what
+`benchInterleaved` was swept at and what the 27.0 ms is quoted for, and the
+probe frame costs 23.7 + 33.2 = 56.9 ms, which is between one and two frame
+periods — so it drops exactly ONE camera frame however often it fires, and the
+period is nowhere near a cliff in either direction. The fallback hold is TIED to
+`HandInputModel.lostFadeMs`, not swept: past the fade a hand with no detection is
+not delivered at all, so a second hand gone longer than that is one the app has
+already stopped drawing, and dropping the cap then cannot take away anything the
+player can still see. A gate holds the two equal.
+
+Driven by the schedule's own decisions rather than a hand-written array:
+one-handed play averages **27.02 ms** against the 27.0 the design was quoted at,
+and clears the 33.33 ms step at **27.0 Hz against 15.0**. Two-handed play is
+unchanged at 15 Hz, because it is already cap 2 there — **the whole of this
+change is one-handed play**, which is summon, squeeze and grab, and saying so is
+its honest size.
+
+### The defect that only building it could find
+
+**Asking tasks-vision for a second landmarker in the worker throws
+"ModuleFactory not set."** It loads its runtime with
+`await import(wasmLoaderPath)`, relies on that module's top-level side effect to
+set `globalThis.ModuleFactory`, and then CONSUMES it — the minified source is
+`self.ModuleFactory(self.Module||i), self.ModuleFactory = self.Module = void 0`.
+An ES module import is cached, so the side effect does not re-run and the second
+create finds nothing. `landmarker.ts` gives each create in module mode a distinct
+loader URL; `wasmBinaryPath` is untouched, so the 8 MB of wasm is still fetched
+once. **Caching the FILESET was tried first and changes nothing** — the throw is
+inside `createFromOptions`, not inside `forVisionTasks` — and it is recorded here
+because it is the obvious fix and it looks right.
+
+**`benchInterleaved` was written to de-risk exactly this change and could not
+have caught it.** It builds FOUR landmarkers and works, because it runs on the
+MAIN thread where tasks-vision injects a `<script>` tag and re-running a classic
+script re-assigns the global every time. `landmarker.ts`'s own `useModule`
+docblock has said the two threads differ since the video scan died on the mirror
+image of this bug. An instrument that runs somewhere else measures somewhere
+else, and this repository now has that written down twice.
+
+The failure is also SILENT by design: the second instance is an optimisation, so
+the worker logs a warning, reports `interleaved: false` and runs the single cap-2
+path that shipped before. That is the right behaviour and it is why the flag is
+in `trackerStats` — without it the toy would simply have gone on being slow.
+
+### The instrument, and what it still cannot reach
+
+`HandTracker.step()` pushes one frame through the identical path —
+`createImageBitmap`, the postMessage, the worker's own schedule — off a promise
+instead of off `requestVideoFrameCallback`. A `for` loop is therefore a feed even
+in a pane where rVFC fires once and stops. `__butter.trackerStep(n)` is the
+console form. It found its own bug on the first run: `start()` kicks the pump, so
+the first `step()` always collided with a frame already in flight and returned
+false; it waits that one out now.
+
+A video element fed by `canvas.captureStream(30)` needs no camera permission and
+no clip, which is how the confirmation below was taken with `public/clips/` empty.
+
+**Confirmed live, GPU delegate, through the real worker:**
+
+| | `numHands = 2` | `numHands = 1` |
+|---|---|---|
+| both landmarkers built | **yes** (`interleaved: true`) | n/a (`false`) |
+| frames published from cap 1 | **22 of 22** | **22 of 22** |
+| probe frames | 0, 9, 19 — every **10th** | **none** |
+| stream switches | **0** | **0** |
+
+The right-hand column is a defect this found rather than a control. The first
+wiring built a cap-TWO instance whenever the app asked for one hand — which is
+the 43.9 ms configuration this entire section exists to stop paying, delivered
+silently to a caller who asked for the cheap one. Nothing constructs
+`HandTracker` with 1 today, so no gate and no session would have seen it.
+
+The first `step()` is not like the others and a reader should not take it for a
+cost: 978 ms at a cap of one and 1338 at two on a warm page, against 30-50 ms
+for every call after. On a freshly loaded page with two graphs still building it
+ran past `step`'s original 5 s timeout and reported a stall that read exactly
+like a broken worker. The default is 20 s now, with that measurement beside it.
+
+**NOT confirmed, and not claimed.** The cost saving and the delivered rate. The
+fixture is a painted canvas with no hand in it — MediaPipe finding nothing is not
+MediaPipe tracking something, and its 8-31 ms says nothing about a distribution
+taken on real hands. And `step` waits for each frame where `pump` drops it, so it
+reports throughput on a feed that never overruns, which is not a rate by
+construction. On a screen somebody can see, with a camera or a clip in
+`public/clips/`: `__butter.trackerStats()` should read `interleaved: true`,
+`cap: 1`, and an `fps` near 27 with one hand up against 15 before.
+
+**Still open and untouched by this**: the "decays as you play" half. `CAMERA-01`
+measured 15 Hz pristine falling to 9 Hz with 77 pieces on the floor, and the
+`numHands` mechanism explains the level rather than the decay. §4's last
+paragraph names the next hypothesis — the MAIN THREAD, where
+`computeVertexNormals()` at 0.5-0.8 ms and the substeps at 0.49 each queue ahead
+of the rVFC callback and the postMessage — and it is untested.
 
 ## 5. Debris hardening — the live bug was not live
 

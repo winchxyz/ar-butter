@@ -443,8 +443,15 @@ export class HandTracker {
    * inference and this one waits for each, so it reports throughput on a feed
    * that never overruns. A delivered rate still needs a 30 fps source and a
    * window somebody can see; `stats.fps` is the only thing that measures it.
+   *
+   * The default timeout is 20 s because the FIRST call is not like the others:
+   * measured on a warm page it took 978 ms at a cap of one and 1338 at two,
+   * against 30-50 ms for every call after it, and on a freshly loaded page with
+   * two graphs still building it ran past a 5 s default and reported a stall
+   * that looked exactly like a broken worker. MediaPipe's first
+   * `detectForVideo` on a new graph is its own event; do not read it as a cost.
    */
-  async step(timeoutMs = 5000): Promise<boolean> {
+  async step(timeoutMs = 20_000): Promise<boolean> {
     if (!this.running) return false
     // `start()` kicks the pump, so on the first call a frame is normally already
     // in flight and `submit()` would refuse. Wait that one out rather than

@@ -55,7 +55,7 @@ regardless of where the camera stands.
 
 Vanilla TypeScript, Vite, three.js r185, Rapier for debris, MediaPipe
 HandLandmarker in a worker. No framework. `npm run smoke` is typecheck + tests +
-build; 307 tests today.
+build; 339 tests today.
 
 Licence is PolyForm Noncommercial 1.0.0 — deliberately not MIT, commercial use
 forbidden.
@@ -64,7 +64,7 @@ forbidden.
 
 ## How this project works, and it is not optional
 
-Six habits carry more weight here than any individual decision. A chat that
+Nine habits carry more weight here than any individual decision. A chat that
 ignores them produces work that has to be redone.
 
 **1. Measure before believing anything, including yourself.** Nearly every hard
@@ -136,6 +136,21 @@ asked of 5827 frames and all eight were framed inside the existing design, so
 the answer could not come back. When a user reports the same class of failure
 after two separate fixes, stop tuning and ask what the thing is modelled as.
 
+**9. "It cannot be tested" is a fact about where the code SITS, and the answer
+is to move it.** Vitest here has no DOM, so `main.ts`, `scene.ts`, `camera.ts`,
+`handTracker.ts`, `handWorker.ts` and `debris.ts` are executed by nothing — and
+that is the wiring layer, where nearly every defect in `NEXT.md` lives. Three
+times now the response has been to probe by hand and hope: the grip bookkeeping
+that survived a rebuild, the room that a rebuild dropped, and a fully specified
+tracker fix that sat unbuilt for a session because the file it belonged in could
+not be run. The third one is what settled the rule. A policy is arithmetic over
+integers and milliseconds; it does not need a GPU, and it only looked as though
+it did because it was written next to one. Lift the decision into its own module
+and gate it there, leaving the untestable file holding only the calls that
+genuinely need a browser. Then build the instrument for what is left — see the
+first trap below, and note that the instrument found its own bug on its first
+run.
+
 ---
 
 ## The state of it
@@ -154,114 +169,124 @@ after two separate fixes, stop tuning and ask what the thing is modelled as.
 - **The augmented room.** Lighting and sensor grain are both estimated from the
   camera frame and fed back into the render.
 - **Tear.** Two fists apart tears the core in two at a 239 mm hand span.
+- **Twist.** A fist takes two grips either side of the palm, so turning both
+  hands through 90° turns the body 72° about the stick's own axis. This is the
+  gesture `README.md` has always sold and the code did not have.
+
+### Closed since this list was written, and NOT to be dispatched again
+
+**This section used to be item 1 of the list below — "the object does not obey
+the hands" — and it was the right list.** It came out of the owner playing on a
+real camera for an hour and two screen recordings scanned frame by frame
+(`docs/CAMERA-01.md`, 5827 frames, every one decoded), and it inverted the
+priorities the plan had predicted. Every entry on it is now fixed and gated. It
+is kept as a list of names rather than deleted, because a chat that reads an old
+commit message or an old paragraph of `NEXT.md` will meet these claims again and
+needs to know they are dead. **Each was checked by running its gate for this
+rewrite, not by reading a status line.**
+
+- ~~**Turning is not implemented.**~~ `OrientationAccumulator` no longer exists
+  anywhere in `src/`, and `handContacts.rotation()` — which used to return a
+  hardcoded zero — is live. A fist takes two grips either side of the palm, and
+  90° of hand gives 72° of body about the stick's own axis. `twist.test.ts`,
+  four gates, angle AND axis.
+- ~~**Tearing can happen exactly once, ever.**~~ `grip.test.ts`, "a piece can be
+  torn again → halves a half instead of stopping at two": 2 pieces after the
+  first tear, 3 after tearing a half, the second split at 4.15 s.
+- ~~**A grip drags 12 of 425 nodes, so 20 mm requested delivers 9 mm.**~~ The
+  11.0 mm constant shortfall was static sag — g/ω² for the 5 Hz grip spring —
+  and not lag. `carryPieces` translates the whole piece rigidly toward the mean
+  demand of the hands holding it. Gated: an ordinary carry opens 6 bonds of 444,
+  drops nothing, and lifts **19.0 mm of a requested 20**.
+- ~~**The stick renders about 2.0× oversized.**~~ Two constants, not a bug in
+  the renderer. `AR_DISTANCE`/`AR_HORIZONTAL_FOV` are 0.6 m / 68.5° framing
+  817 mm, and size is now a knob the player turns with the summon. `NEXT.md`
+  §4b, §4c.
+- ~~**The coating is a ten-second resource and then the toy is inert.**~~ The
+  mechanism was ALIASING in the pick path, not speed: contact velocity divided
+  by one 120 Hz step while landmarks arrive at 10, so a merely shaking fingertip
+  handed it 0.72 m/s. `disturb` judges a 0.5 s average now. Sixty seconds of
+  play leaves **45.8 plates of 90** against 2.0, gated in `playProbe.test.ts`.
+  `NEXT.md` §0 is the account, including the second suspect that was real
+  arithmetic and swamped by the first.
+- ~~**Sheets do not come off whole.**~~ Built in full — ring router, girth cap,
+  compound release body — and gated by eleven tests in `ring.test.ts`: 5, 9, 20,
+  6 plates severed in one coherent step across four layout seeds, against 2, 2,
+  2, 2 before. `docs/RING-PLAN.md` is the plan and `NEXT.md` §1 the record.
+  **Two measurement rules from it outlive the design and still bind: the metric
+  is *largest coherent single-step release* — plates leaving on the same step
+  AND adjacent in the bond graph — and piece size is so seed-dependent (6, 20,
+  6, 7 at one setting) that any single-seed number is noise.**
 
 ### Known broken or unfinished, in the order I would take them
 
-**This order was rewritten after the owner played the build on a real camera for
-an hour and two screen recordings were scanned frame by frame
-(`docs/CAMERA-01.md`, 5827 frames, every one decoded). It inverted the
-priorities. What follows is what that measured, not what the plan predicted.**
+1. **The tracker's rate — the mechanism is fixed, the rate is unconfirmed.** The
+   owner played at 10–15 Hz — 15 on a pristine shell, 10 during collapse, 9 with
+   77 pieces on the floor — while the render held 60 fps on every single frame.
+   The renderer was blamed for it and is not near it: the whole
+   `scene.render()`, `gl.finish()` forced, is **0.6 ms** in the room.
 
-1. **The object does not obey the hands, and that outranks everything about the
-   wax.** The owner's words: cannot move it properly, cannot grab it reliably,
-   cannot turn it at all, everything lags, and the times it worked were
-   accidents. Every one has a located mechanism, and none of them is a tuning
-   slip:
-   - **Turning is not implemented.** `OrientationAccumulator` has four green
-     tests and **zero production callers**, while `README.md` sells the gesture
-     ("a fist in each hand … turn them to twist it").
-   - **Tearing can happen exactly once, ever.** `core.ts:441`,
-     `/** True once anything has broken, so nucleation only ever happens once. */`
-     A half can never be torn again.
-   - **A grip drags 12 of 425 nodes** through a force- and rate-limited spring
-     (`core.ts:2067`, `:143`), so 20 mm requested delivers 9 mm and a soft body
-     stretches instead of travelling. `NEXT.md` §1b already names the fix —
-     accelerate the whole body — and nobody did it.
-   - **The grab latch flickers in 1–3 frame bursts** (`CAMERA-01` Q4). The
-     hysteresis that should prevent this is written AND green
-     (`input.test.ts:167`) — because every test in that area is fed synthetic
-     poses from `makeHand()`. See trap 1 below.
-   - **The tracker runs at 10 Hz and decays with play**: 15 Hz on a pristine
-     shell, 10 during collapse, 9 with 77 pieces on the floor, while the render
-     holds 60 fps on every single frame. The low-fps explanation is refuted.
+   **The mechanism is `numHands`, and it is now BUILT.** With ONE hand in frame,
+   a cap of two costs 43.9 ms an inference against 21.0 for a cap of one — and
+   9.6 ms more than actually *finding* two hands, because short of its cap
+   MediaPipe re-runs palm detection every frame hunting for the hand it is
+   missing. So the toy was at its most expensive exactly when the player had one
+   hand up, which is what summon, squeeze and grab all are, and `pump` drops any
+   frame arriving mid-inference, so delivered rate is 30 Hz over an integer:
+   43.9 ms is above the 33.33 ms frame period and 21.0 is below it.
 
-     **MECHANISM FOUND, and it is `numHands`.** With ONE hand in frame, a cap of
-     two costs 43.9 ms an inference against 21.0 for a cap of one — and 9.6 ms
-     more than actually finding two hands, because short of its cap MediaPipe
-     re-runs palm detection every frame hunting for the hand it is missing. So
-     the toy is at its most expensive exactly when the player has one hand up,
-     which is what summon, squeeze and grab all are. `pump` drops any frame
-     arriving mid-inference, so delivered rate is 30 Hz over an integer: 43.9 ms
-     is above the 33.33 ms frame period and 21.0 is below it. That is the 15 Hz.
+   `src/input/handSchedule.ts` is the policy, with twelve gates — cap 1 on EVERY
+   frame so the aiming stream never switches tracker, plus a cap-2 probe on
+   every tenth purely to notice a second hand. Publishing the probe's result
+   instead is 40 % cheaper, was measured, and is REFUTED: two instances disagree
+   about the same hand by 7–10 mm typically and 19–26 mm at p90, which is the
+   noise `CLOSURE_TAU_MS` was built to remove. The bitmap downscale, the other
+   lever `NEXT.md` named, stays empty at 3.6–5.7 % of inference and 0.0 Hz.
 
-     The renderer was blamed for this and is not near it — the whole
-     `scene.render()`, `gl.finish()` forced, is **0.6 ms** in the room. Both
-     levers `NEXT.md` named are empty: the bitmap downscale is worth 3.6-5.7 %
-     of inference and 0.0 Hz of rate on the real distribution.
+   **Confirmed live, GPU delegate, through the real worker, 40 frames**: two
+   instances build, 40 of 40 published from cap 1, the probe on exactly every
+   tenth frame, 0 stream switches.
 
-     The fix is specified and measured but NOT built, because `handWorker.ts`
-     cannot be reached by any test and the real pump does not run in a hidden
-     pane. `NEXT.md` §4 carries the design, the variant that measurement killed,
-     and the two instruments — `__butter.benchInference` and
-     `__butter.benchInterleaved`. **It needs a window somebody can see.**
-   - **The stick renders about 2.0× oversized.** Stick-length over hand-length
-     measures 1.21 against a true 0.605; the real frame at the hand is
-     766–867 mm where `AR_DISTANCE`/`AR_HORIZONTAL_FOV` assume 414 mm. The
-     renderer is doing exactly what those two constants ask — it is not a bug in
-     the code, it is two wrong numbers.
-2. **The coating is a ten-second resource and then the toy is inert.** Measured:
-   0 → 77 plates gone in ~10 s, then every shell counter frozen for the last
-   44 s of one recording and 23 s of the other. The player spends most of a
-   session squeezing a bare stick. Prime suspect, unproven: `main.ts` calls
-   `disturb` every frame for any contact above 0.05 m/s — the test rig sheds 3
-   plates where the live app sheds 84.
-3. **Sheets now come off whole — this is BUILT, do not dispatch it again.** The
-   plan is `docs/RING-PLAN.md`, kept verbatim, and it was implemented in full
-   (ring router, compound release body, arris fix) plus the measuring instrument
-   `src/sim3d/releaseProbe.ts`. Confirmed: §1's baseline reproduces to the digit
-   at `bd6965a` and does NOT describe what came after it.
+   **What is left is the rate itself, and it is the only thing here that needs a
+   person with a screen.** The live fixture was a painted canvas with no hand in
+   it, so its cost figures say nothing about a distribution taken on real hands,
+   and a pane that does not composite cannot measure a rate at all. With a real
+   camera, or a clip dropped in `public/clips/`: `__butter.trackerStats()` should
+   read `interleaved: true`, `cap: 1`, and an `fps` near 27 with one hand up
+   against 15 before. `__butter.trackerStep(n)` drives frames without
+   `requestVideoFrameCallback`, which is what made this unverifiable before —
+   rVFC fires once in a hidden pane and then stops.
+2. **The grab latch still flickers, less.** `CAMERA-01` Q4 counted 1–3 frame
+   bursts. It reproduces with the object between the fingers, and the cure is
+   NOT the compression band this list used to name — it is `CLOSURE_TAU_MS`,
+   which takes the bursts from three to one. Three single-sample gaps are left.
+   The same window holds three genuine tracker dropouts, of 3, 5 and 3 frames,
+   which a player sees as the drawn hand itself blinking, and **no gate covers
+   that yet**.
 
-   **This entry used to warn that the ring makes item 2 worse — that was my
-   guess and it is refuted.** Measured on `85492bb`, the tree that carries the
-   majority-cling rule and not the ring: 86.5 of 90 plates gone in ten seconds
-   against today's 78.5, and with the pick path switched off 65.5 against 27.5.
-   The ring MORE THAN HALVED what the coat sheds unaided. The rule inversion I
-   worried about is real and worth about 8 plates in ten seconds, and it is
-   swamped by the pick path, which is worth 59.
-
-   The diagnosis: the crack opens a MESH, not a curve. 84 open bonds forming
-   117 junctions and 40 independent cycles, none of which encloses a region — it
-   eats plates from the inside rather than drawing a line around them. The plate
-   graph was never the constraint; hand-opening exactly the 14 boundary bonds of
-   a real 6-plate blob detaches all six, and the boundary-to-internal ratio
-   *improves* with size.
-
-   The design: track the region, not the curve. A ring carries the piece it is
-   cutting, so its front is a closed curve by construction; it grows toward
-   `flakeAreaMm2` (authored in every coating and read by nothing) and cuts its
-   own boundary with `share = 1 − open/total`, a statics identity rather than a
-   knob.
-
-   A compressed version was built and reverted. It measured **3–4 plates at
-   447–495 mm² across four layout seeds**, with light presses still chipping —
-   the right band — but skipped the plan's girth cap, zombie-seed fall-through
-   and compound release body, and reconciling the gates became trading one red
-   for another. The tree is at the last green state on purpose.
-
-   **Two measurement rules from that pass matter more than the design itself.**
-   The metric is *largest coherent single-step release* — plates leaving on the
-   same step AND adjacent in the bond graph — not "largest surviving non-main
-   component"; on one tree those read 1–3 and 1, and every previous session
-   measured the wrong one, twice by me. And piece size is strongly
-   seed-dependent (6, 20, 6, 7 at one setting), so **any single-seed number is
-   noise**. A "23 plates" figure I quoted was exactly that.
-2. **Nobody has used it on a real camera except the owner**, and every session so
-   far has found something no test could. Scale, the summon threshold and
-   `GRAIN_GAIN` in particular are calibrated against reasoning, not against a
-   sensor.
-3. **The debris obstacle is an axis-aligned box** standing in for a deforming
+3. **Nobody has used it on a real camera except the owner**, and every session so
+   far has found something no test could. `GRAIN_GAIN` in particular is
+   calibrated against reasoning, not against a sensor. So is the camera-privacy
+   chip's layout, which was written in a shape that cannot wrap rather than one
+   measured to fit, because the pane it was built in cannot screenshot.
+4. **Depth is unowned, two flags are wired, both are OFF, and the decision is
+   the owner's.** Six ordinary squeezes of the owner's own landmarks walk the
+   centroid **+79.98 mm** along the view axis — which since `NEXT.md` §4c is the
+   SIZE knob, so the butter grows 15 % while the player squeezes it.
+   `CoreConfig.balanceMomentum` fixes a real momentum bug and costs the coat
+   economy; `CoreConfig.pinDepth` fixes the geometric remainder and costs three
+   gates that all push along depth. `NEXT.md`'s "no z containment" entry has the
+   per-stage diagnosis. What is undecided is a product question: whether a
+   butter that cannot be pushed in depth is the toy the owner wants.
+5. **"Filling most of the screen" is a ratio of 3.0 and the playable band is
+   1.0–1.8.** A hand cannot straddle something wider than itself, and the
+   thumb-against-palm jaw that was supposed to reach past 1.8 buys 15 % of
+   aperture against an object that has doubled — tens of squeeze samples against
+   hundreds below. Going further needs a bigger OBJECT, a block rather than a
+   domestic stick, and that is the owner's call rather than a measurement.
+6. **The debris obstacle is an axis-aligned box** standing in for a deforming
    lofted superellipse. It will read wrong now the object is routinely turned.
-4. **No post-processing chain, deliberately.** Every stock pass composites onto
+7. **No post-processing chain, deliberately.** Every stock pass composites onto
    an opaque buffer and the shipping mode needs the framebuffer transparent. That
    rules out GTAO, bloom and depth of field until someone writes an alpha-correct
    chain. Weigh it against the fact that AO on a 1 mm crack gap is invisible
@@ -307,6 +332,40 @@ measurement task and it should end with a number, not a fix.
   way. A number that suddenly flatters the change you are making is a reason to
   audit the harness, not to celebrate.
 
+- **"It cannot be verified from here" is now mostly false, and it was an
+  expensive thing to believe.** The `numHands` fix was specified, measured and
+  left unbuilt for a session on the grounds that `handWorker.ts` is unreachable
+  by any test and the real pump does not run in a hidden pane. Both halves were
+  true and neither was the end of it. The POLICY moved into
+  `src/input/handSchedule.ts`, which is arithmetic over integers and takes
+  twelve gates; and `HandTracker.step()` pushes one frame through the identical
+  path — `createImageBitmap`, the postMessage, the worker's own schedule — off a
+  promise instead of off `requestVideoFrameCallback`, so a `for` loop is a feed
+  even in a pane where rVFC fires once and stops. A video element fed by
+  `canvas.captureStream(30)` needs no camera permission and no clip.
+
+  What that still cannot reach is a RATE, because `step` waits for each frame
+  where `pump` drops it, and cost figures taken on a painted canvas are not
+  cost figures — MediaPipe finding no hand is not MediaPipe tracking one. Say
+  which of the two you have.
+
+- **A SECOND MediaPipe landmarker in the worker will not build, and the error
+  names nothing.** `createFromOptions` throws a bare "ModuleFactory not set."
+  tasks-vision loads its runtime with `await import(wasmLoaderPath)`, relies on
+  that module's top-level side effect to set `globalThis.ModuleFactory`, and
+  then CONSUMES it — `self.ModuleFactory(...), self.ModuleFactory = self.Module
+  = void 0` — while an ES module import is cached, so the second create finds
+  nothing. `landmarker.ts` gives each create in module mode a distinct loader
+  URL. Caching the fileset instead does nothing: the throw is inside
+  `createFromOptions`, not inside `forVisionTasks`.
+
+  **The instructive part is why no instrument caught it.** `benchInterleaved`
+  builds FOUR landmarkers and works, because it runs on the MAIN thread, where
+  tasks-vision injects a `<script>` tag and re-running a classic script
+  re-assigns the global every time. It was written specifically to de-risk this
+  change and it measured the wrong thread. An instrument that runs somewhere
+  else measures somewhere else.
+
 - **`npm run vendor` is mandatory in every fresh worktree, and forgetting it
   looks exactly like broken hand tracking.** `public/` is not in git, so a new
   worktree has no MediaPipe wasm and no hand model. The app then reports
@@ -350,7 +409,8 @@ measurement task and it should end with a number, not a fix.
   has corrupted UTF-8 in this repo twice. Use the editing tools.
 - **`__butter` is the console surface** and it is DEV-only: `angles`, `look`,
   `handProbe`, `mapHands`, `setRoom`, `setCoating`, `tearTest`, `loadModel`,
-  `debris`. Most measurements in `NEXT.md` came from it.
+  `debris`, `trackerStats`, `trackerStep`. Most measurements in `NEXT.md` came
+  from it.
 - **The physics timestep is `PHYSICS_DT` and nothing else.** Feeding `step()` a
   raw frame delta is a bug, not a shortcut; the resting shape is a function of
   the timestep.
