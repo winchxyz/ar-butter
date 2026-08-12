@@ -114,11 +114,22 @@ describe('the tracker delivers a staircase, not a slope', () => {
     expect(capOneOneHand.hz).toBeCloseTo(30, 1)
     expect(capTwoTwoHands.hz).toBeCloseTo(15, 1)
 
-    // The sketch in `INFERENCE_WIDTH`: cap 1 for nine frames in ten, cap 2 for
-    // the tenth to notice a second hand. Worth having only if it clears the
-    // step, so that is what is asserted rather than the average itself.
-    const interleaved = Array.from({ length: 3000 }, (_, i) => (i % 10 === 0 ? 43.9 : 21.0))
-    expect(deliveredRate(interleaved, FRAME_MS).hz).toBeGreaterThan(25)
+    // The design that survived measurement, from `benchInterleaved`: cap 1 on
+    // EVERY frame so the aiming stream never switches tracker, plus a cap-2
+    // probe on every tenth purely to notice a second hand — 23.7 ms, and 23.7 +
+    // 33.2 on the probe frames. What is asserted is that it clears the step,
+    // because clearing the step is the whole of the benefit.
+    const survives = Array.from({ length: 3000 }, (_, i) => (i % 10 === 0 ? 23.7 + 33.2 : 23.7))
+    expect(deliveredRate(survives, FRAME_MS).hz).toBeGreaterThan(25)
+
+    // And the design that did NOT survive, kept so it is not re-proposed. It is
+    // cheaper still, and it publishes a stream that jumps 11-16 px median and
+    // 30-40 at p90 between trackers — 7-10 mm at the shipped frame, against a
+    // 16 mm worst step that was judged bad enough to build `CLOSURE_TAU_MS` for.
+    const alternating = Array.from({ length: 3000 }, (_, i) => (i % 10 === 0 ? 33.2 : 23.7))
+    expect(deliveredRate(alternating, FRAME_MS).hz).toBeGreaterThan(
+      deliveredRate(survives, FRAME_MS).hz,
+    )
   })
 
   it('ships with the downscale off, and the reason is the line above', () => {

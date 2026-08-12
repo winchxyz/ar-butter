@@ -36,7 +36,7 @@ import { LANDMARK_COUNT, LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
 import { HandOverlay } from './input/handOverlay'
 import { HandTracker, landmarkerPaths } from './input/handTracker'
-import { benchInference, scanVideo } from './input/videoScan'
+import { benchInference, benchInterleaved, scanVideo } from './input/videoScan'
 import type { InputFrame } from './core/types'
 import { surfaceNormal } from './sim3d/chart'
 import { DEFAULT_STICK, surfacePoint, trayYFor } from './sim3d/stickGeometry'
@@ -1702,6 +1702,9 @@ if (import.meta.env.DEV) {
           },
         }),
       scanProgress: () => scanProgress,
+      /** Does a landmarker stay cheap on gaps? See `benchInterleaved`. */
+      benchInterleaved: (period: number, from = 6, reps = 60, url = '/clips/b.mp4') =>
+        benchInterleaved({ url, paths: landmarkerPaths(2), period, from, reps }),
       /** What one inference costs, per configuration. See `benchInference`. */
       benchInference: (
         configs: Array<{ width: number; numHands?: number }>,

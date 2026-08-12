@@ -999,15 +999,42 @@ Still open, and this one is NOT the input layer's to fix:
   > holds both halves on purpose, so the flattering one cannot be quoted alone —
   > including the flat treads, where 61 ms and 33.4 ms deliver the identical rate.
   >
-  > **Not built here, and the risk is named rather than reasoned away.** The
-  > shape is two landmarkers in the worker, cap 1 as the steady state and cap 2
-  > one frame in N to discover a second hand — at N=10 that is 22.5 ms average
-  > against 43.9, and 333 ms to notice a hand going up. What could sink it: a
-  > landmarker not called every frame loses its tracked hand, so its next call
-  > takes the detection path, and alternating could make BOTH instances
-  > expensive and measure worse than either. `benchInference` cannot see that.
-  > **The first thing to build is a variant that interleaves two landmarkers**,
-  > not the switch itself.
+  > **Not built here — but both of its risks were measured, and one of them
+  > killed the obvious design.** The instrument is `benchInterleaved`, as
+  > `__butter.benchInterleaved(period, from, reps)`. Two landmarkers, cap 1 and
+  > cap 2, 60 frames at t=6.0 with one hand in frame throughout:
+  >
+  > | period | cheap | probe | average | jump px med | p90   |
+  > |--------|-------|-------|---------|-------------|-------|
+  > | 0      | 23.0  | —     | 23.54   | —           | —     |
+  > | 20     | 22.9  | 32.65 | 23.46   | 16.10       | 40.02 |
+  > | 10     | 23.7  | 33.20 | 26.06   | 11.17       | 29.91 |
+  > | 5      | 24.4  | 35.10 | 27.71   | —           | —     |
+  >
+  > *The cost risk is refuted.* A cap-1 landmarker called one frame in twenty
+  > still costs 22.9 ms against a 23.0 control — the gaps do not lose it its
+  > track — so the average falls from 43.9 to 23.5-26.1 and crosses the step.
+  >
+  > *The correctness risk is real.* The two instances disagree about the SAME
+  > hand on the SAME frame by 11-16 px median and 30-40 at p90. At 0.64 mm a
+  > pixel that is **7-10 mm typically and 19-26 mm at p90**, injected into the
+  > aiming signal every Nth frame — and `CLOSURE_TAU_MS` exists because the
+  > tracker's worst single step was 16 mm and that was judged worth a filter.
+  > **Alternating the published stream is refuted**: it buys 40 % of inference
+  > by putting back the noise a previous session spent itself removing.
+  >
+  > **What survives, and it is what to build.** Never switch the stream. Run
+  > cap 1 on EVERY frame, so the hand being aimed with always comes from one
+  > tracker, and run cap 2 additionally one frame in ten purely to answer "is a
+  > second hand up?" — 23.7 + 33.2/10 = **27.0 ms** against 43.9, still under
+  > the step, no jump on the primary hand, and 333 ms to notice a hand going up.
+  > The only switch left is the frame a second hand IS found, which is a frame
+  > where the player is raising a hand rather than gesturing with it.
+  >
+  > It was not built because **it cannot be verified from here**: the change is
+  > in `handWorker.ts`, vitest has no DOM so nothing in that file is reachable
+  > by a test, and the real pump does not run in a hidden pane (see below). That
+  > is a change to the most-complained-about subsystem with no way to run it.
   >
   > **And none of these numbers is a RATE, because no pane here has a VISIBLE
   > window.** Both report `document.hidden`; rAF never fires, so the render loop

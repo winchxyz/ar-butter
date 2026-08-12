@@ -149,15 +149,27 @@ export function landmarkerPaths(numHands = 2): {
  * Against the step: 43.9 is over it and 21.0 is under. **This is the 2x the
  * renderer was being blamed for**, and it costs 0.6 ms of render to reach.
  *
- * NOT BUILT HERE, and the reason is a risk that has to be measured rather than
- * reasoned about. The shape is two landmarkers in the worker, cap 1 and cap 2,
- * with cap 1 as the steady state and cap 2 run one frame in N to discover a
- * second hand — at N=10 that is 22.5 ms average against 43.9, and 333 ms to
- * notice a hand going up. What could sink it: a landmarker that is not called
- * every frame loses its tracked hand, and its next call takes the detection
- * path — so alternating could make BOTH instances expensive and measure worse
- * than either. `benchInference` cannot see that; it needs a variant that
- * interleaves two landmarkers, and that is the first thing to build.
+ * NOT BUILT HERE, and both of its risks are now measured — `benchInterleaved`
+ * in `videoScan.ts`, whose docblock carries the table.
+ *
+ * The COST risk is refuted. A cap-1 landmarker called one frame in twenty still
+ * costs 22.9 ms against a 23.0 ms control, so the gaps do not lose it its
+ * track, and the average falls from 43.9 to 23.5-26.1.
+ *
+ * The CORRECTNESS risk is real and it kills the obvious design. Two instances
+ * tracking independently disagree about the same hand on the same frame by
+ * 11-16 px median and 30-40 at p90, which at 0.64 mm a pixel is **7-10 mm
+ * typically and 19-26 mm at p90** — every Nth frame, injected straight into the
+ * aiming signal. `CLOSURE_TAU_MS` exists because the worst single tracker step
+ * was 16 mm. So alternating the PUBLISHED stream buys 40 % of inference by
+ * putting back the noise a previous session removed.
+ *
+ * What survives: never switch the stream. Run cap 1 on EVERY frame, so the hand
+ * being aimed with always comes from one tracker, and run cap 2 additionally
+ * one frame in N purely to answer "is a second hand up?" — 23.7 + 33.2/10 =
+ * **27.0 ms** against 43.9, still under the step, and no jump on the primary
+ * hand at all. The only switch left is the frame a second hand IS found, which
+ * is a frame where the player is raising a hand rather than gesturing with it.
  *
  * The other measurement nobody here could take needs a VISIBLE window. Both
  * panes available to this session report `document.hidden`, rAF never fires,
