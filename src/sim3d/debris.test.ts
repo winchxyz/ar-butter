@@ -12,14 +12,7 @@ import { Debris } from './debris'
 import { Shell } from './shell'
 import { HARD_WAX } from '../materials/presets'
 import { DEFAULT_STICK } from './stickGeometry'
-
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
+import { lcg } from './rng'
 
 const TRAY_Y = -0.031
 
@@ -29,7 +22,7 @@ beforeAll(() => {
     shape: DEFAULT_STICK,
     coating: HARD_WAX,
     shardCount: 60,
-    random: seeded(4242),
+    random: lcg(4242),
   })
 })
 

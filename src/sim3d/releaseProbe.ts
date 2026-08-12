@@ -31,6 +31,7 @@ import { CoreLattice, FLOATING_CORE, PHYSICS_DT } from './core'
 import { Shell } from './shell'
 import { SHARD_FALLING, ShellSim } from './shellSim'
 import { DEFAULT_STICK } from './stickGeometry'
+import { lcg } from './rng'
 
 /** Layout seeds. Four, because one is noise — see the header. */
 export const PROBE_SEEDS = [4242, 7, 99, 31337] as const
@@ -93,14 +94,6 @@ interface Rig {
   sim: ShellSim
 }
 
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
-
 /**
  * The shipped configuration, loaded the way main.ts loads it.
  *
@@ -115,7 +108,7 @@ function build(seed: number): Rig {
     shape: DEFAULT_STICK,
     coating: HARD_WAX,
     shardCount: 150,
-    random: seeded(seed),
+    random: lcg(seed),
   })
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
   const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)

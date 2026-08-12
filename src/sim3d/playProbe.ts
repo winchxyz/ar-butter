@@ -46,6 +46,7 @@ import { Shell } from './shell'
 import { PICK_SPEED, ShellSim, type ClingHold, type PickRule } from './shellSim'
 import { DEFAULT_STICK } from './stickGeometry'
 import { CLOSURE_TAU_MS } from '../input/handContacts'
+import { lcg } from './rng'
 
 /** What `main.ts:50` gives hard wax, and what the recordings' HUD counted. */
 export const LIVE_SHARD_COUNT = 90
@@ -221,14 +222,6 @@ export const LIVE_HAND = {
   pick: true,
 } as const satisfies PlayOptions
 
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
-
 /**
  * The shipped configuration, loaded the way main.ts loads it — with main.ts's
  * shard count, which is the one thing releaseProbe deliberately does not copy.
@@ -242,7 +235,7 @@ function build(seed: number, shardCount: number, dt: number) {
     shape: DEFAULT_STICK,
     coating: HARD_WAX,
     shardCount,
-    random: seeded(seed),
+    random: lcg(seed),
   })
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
   const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
@@ -572,12 +565,12 @@ export function play(phases: readonly Phase[], opts: PlayOptions = {}): PlayResu
   // A separate stream from the layout RNG, so changing the jitter cannot change
   // which plates the shell was built with.
   const jitter = new Jitter(
-    seeded(seed ^ 0x5eed),
+    lcg(seed ^ 0x5eed),
     (opts.jitterMm ?? JITTER_MM) / 1000,
     opts.trackerHz ?? TRACKER_HZ,
     (opts.depthTauMs ?? CLOSURE_TAU_MS) / 1000,
   )
-  const wander = new Wander(seeded(seed ^ 0x0a11), (opts.wanderMm ?? 0) / 1000)
+  const wander = new Wander(lcg(seed ^ 0x0a11), (opts.wanderMm ?? 0) / 1000)
   const pick = opts.pick ?? true
 
   const c = new Vector3()

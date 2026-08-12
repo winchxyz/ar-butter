@@ -27,6 +27,7 @@ import { CoreLattice, FLOATING_CORE, PHYSICS_DT, type SphereContact } from './co
 import { Shell } from './shell'
 import { ShellSim } from './shellSim'
 import { DEFAULT_STICK } from './stickGeometry'
+import { lcg } from './rng'
 
 interface Fixture {
   videoWidth: number
@@ -89,11 +90,7 @@ function driftMm(pinDepth: boolean): { final: number; worst: number } {
   model.aspect = ASPECT
   const mapper = new HandContactMapper()
 
-  let s = 4242 >>> 0
-  const rng = (): number => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
+  const rng = lcg(4242)
   const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150, random: rng })
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, { ...FLOATING_CORE, pinDepth })
   const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)

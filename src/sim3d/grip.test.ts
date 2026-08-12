@@ -5,6 +5,7 @@ import { CoreLattice, DEFAULT_CORE, FLOATING_CORE, PHYSICS_DT } from './core'
 import { Shell } from './shell'
 import { ShellSim } from './shellSim'
 import { DEFAULT_STICK } from './stickGeometry'
+import { lcg } from './rng'
 
 /**
  * Two complaints from an hour on a real camera, turned into numbers.
@@ -19,14 +20,6 @@ import { DEFAULT_STICK } from './stickGeometry'
  */
 
 const TRACE = !!process.env.BUTTER_TRACE
-
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
 
 /**
  * The shipping pick-up rig, on the bounds the player actually plays in.
@@ -213,7 +206,7 @@ function ordinaryCarry(): { open: number; fallen: number; lift: number } {
     shape: DEFAULT_STICK,
     coating: HARD_WAX,
     shardCount: 150,
-    random: seeded(4242),
+    random: lcg(4242),
   })
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
   const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)

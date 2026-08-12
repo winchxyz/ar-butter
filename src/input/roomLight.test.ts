@@ -102,7 +102,11 @@ describe('estimateGrain', () => {
     const d = new Uint8ClampedArray(W * H * 4)
     let s = seed
     for (let i = 0; i < W * H; i++) {
-      // Deterministic: Math.random would make this test flap.
+      // Deterministic: Math.random would make this test flap. Deliberately NOT
+      // `sim3d/rng`'s `lcg` — this one divides by 0xffffffff rather than 2^32
+      // and never masks its seed, so it is a different stream. Left as it is
+      // because the numbers in this file were taken through it, and swapping a
+      // generator to save three lines would re-roll every one of them.
       s = (s * 1664525 + 1013904223) >>> 0
       const v = base + ((s / 0xffffffff) * 2 - 1) * amp
       d[i * 4] = v

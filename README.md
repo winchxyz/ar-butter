@@ -85,6 +85,11 @@ roundness from 0.26 to 0.47.
 
 If it drifts out of reach, hold an open palm up again and it comes back.
 
+Every stick has a **seed**, and `?seed=12345` brings the same one back — the
+same plates, the same bonds, breaking in the same order. `R` and the coating
+keys walk to the next seed rather than re-rolling, so a run is repeatable from
+the URL. If something breaks wrong, the seed is the whole bug report.
+
 To squeeze it, open two fingers **around** the stick and close them — a caliper
 has to be opened around a thing before it can close on it, which is also what
 stops a hand resting anywhere near the butter from crushing it. Or just take

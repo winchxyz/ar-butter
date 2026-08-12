@@ -44,6 +44,7 @@ import type { HandFrame } from './handWorker'
 import { LANDMARK_COUNT, LM } from './landmarks'
 import { augmentedRig, LENSES } from './replayHarness'
 import { makeHand } from './testing'
+import { lcg } from '../sim3d/rng'
 
 interface Fixture {
   videoWidth: number
@@ -134,11 +135,7 @@ function drive(
 }
 
 function buildSim() {
-  let s = 4242 >>> 0
-  const rng = () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
+  const rng = lcg(4242)
   const shell = new Shell({ shape: DEFAULT_STICK, coating: HARD_WAX, shardCount: 150, random: rng })
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, FLOATING_CORE)
   const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
