@@ -938,6 +938,63 @@ Still open, and this one is NOT the input layer's to fix:
   `handTracker.ts` (`createImageBitmap` currently uploads the full 1280x720 to
   the GPU every inference; `resizeWidth` is untested).
 
+  > **BOTH LEVERS MEASURED, BOTH EMPTY ON MAGNITUDE — AND THE MECHANISM NAMED
+  > ABOVE IS NOT SUPPORTED.** The instrument is `benchInference` in
+  > `videoScan.ts`, reachable as `__butter.benchInference([{width,numHands}],
+  > from, reps)`, and it reproduces all of the below in about two minutes.
+  >
+  > *The bitmap.* A 4x cut in pixels is worth **3.6-5.7 %** of
+  > `detectForVideo` — 34.50 ms native against 32.55 at 640 wide, on a run whose
+  > native row was taken twice and agreed to 0.05 ms. The upload it was supposed
+  > to save is **0.5 ms**, and downscaling hands 0.2 ms of that back because the
+  > resize is itself work. The full table is beside `INFERENCE_WIDTH`.
+  >
+  > *The renderer.* The whole `scene.render()`, CPU and GPU, `gl.finish()` to
+  > force completion, at 2400x1350 (dpr 1.25): **0.6 ms in the room, 2.1 ms in
+  > the studio.** The room is what ships, and 0.6 ms a frame is 3.6 % duty at
+  > 60 fps. A throughput story needs the render to be stealing 30 ms from a
+  > 34.5 ms inference; it costs 0.6. Turning the lights' shadow casting off in
+  > the room changes nothing at all (0.6 → 0.6), because `setAugmented` already
+  > clears `castShadow` on the core and the shell, so the two 2048² passes have
+  > no casters to draw — a suspected waste that measured as zero.
+  >
+  > **What IS there: inference straddles the camera's frame period, so the rate
+  > is bistable.** `pump` runs one inference at a time and drops whatever
+  > arrives while one is in flight, so delivered rate is 30 Hz over an integer —
+  > a staircase with its first step at 33.33 ms. Ten points across `/clips/b.mp4`
+  > read 22.7, 24.9, 27.0, 36.6, 37.9, 38.2, 39.0, 41.0, 42.1, 58.4 ms, which
+  > straddles that step in both directions. On one side the tracker delivers 30
+  > Hz; one millisecond over, 15 — and **15 Hz is exactly what `CAMERA-01` Q2
+  > measured on a pristine shell.** So a 5 % change in cost is worth 2x in rate,
+  > and every "erratic" tracker reading in this file is the same staircase.
+  > Gated in `src/input/trackerRate.test.ts`, including the flat treads: 61 ms
+  > and 33.4 ms deliver the identical rate, so a millisecond that crosses
+  > nothing is worth nothing.
+  >
+  > **Not confirmed, and it needs one thing no chat here has had: a VISIBLE
+  > window.** Both panes available to this session report `document.hidden`.
+  > rAF never fires, so the render loop never runs; `requestVideoFrameCallback`
+  > fires once and then stops, so the real pump stalls — measured, 45 s of
+  > replay with `detectMs` frozen at its first value and `dropped` still 0.
+  > Every number above is therefore inference in isolation, which is exactly
+  > what `benchInference` was built to measure and is NOT a rate.
+  >
+  > The experiment that settles it is two console calls on a screen somebody can
+  > see: `__butter.replay('/clips/b.mp4')`, then `__butter.trackerStats()` with
+  > `__butter.trackerWidth(0)` and again at `(640)`. The staircase predicts 15 Hz
+  > against 30. If that holds, `INFERENCE_WIDTH` is worth turning on and the
+  > accuracy half still has to be taken — `scanVideo`'s own `inferenceWidth`
+  > option runs the same frames at both widths, deterministically, for exactly
+  > that. If it does not hold, the constant is worth 5 % and should stay 0.
+  >
+  > **And the 2x itself is now unexplained rather than refuted.** The effect was
+  > measured; the mechanism offered for it was GPU throughput, and 0.6 ms says
+  > that is not it. The next hypothesis worth its afternoon is the MAIN THREAD —
+  > `computeVertexNormals()` at 0.5-0.8 ms, the skinning at 0.167, the substeps
+  > at 0.49 each — because rVFC callbacks, `createImageBitmap` and the
+  > postMessage to the worker all queue behind it, and a tracker starved of
+  > frames looks identical to a tracker starved of GPU from the outside.
+
 Still true regardless of room:
 
 - **Press smoothing is frame-rate dependent.** `press += (target - press) * 0.2`

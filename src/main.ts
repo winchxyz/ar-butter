@@ -36,7 +36,7 @@ import { LANDMARK_COUNT, LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
 import { HandOverlay } from './input/handOverlay'
 import { HandTracker, landmarkerPaths } from './input/handTracker'
-import { scanVideo } from './input/videoScan'
+import { benchInference, scanVideo } from './input/videoScan'
 import type { InputFrame } from './core/types'
 import { surfaceNormal } from './sim3d/chart'
 import { DEFAULT_STICK, surfacePoint, trayYFor } from './sim3d/stickGeometry'
@@ -1670,24 +1670,45 @@ if (import.meta.env.DEV) {
       /** Where the replay is, so a caller can wait for a segment to pass. */
       replayTime: () => trackedVideo?.currentTime ?? 0,
       /**
+       * The tracker's own rate counters, for a session measuring the input lag.
+       *
+       * `detectMs` is the quantity the GPU-contention question turns on:
+       * `fps` also falls when the CAMERA is slow, and only inference time
+       * separates "the tracker is starved" from "the tracker is fed slowly".
+       */
+      trackerStats: () => (tracker ? { ...tracker.stats, width: tracker.inferenceWidth } : null),
+      /** Set the inference bitmap width live, so one page can sweep it. */
+      trackerWidth: (px: number) => {
+        if (tracker) tracker.inferenceWidth = px
+        return tracker?.inferenceWidth ?? null
+      },
+      /**
        * Every frame of a recording, through the real tracker, off the clock.
        *
        * Produces the fixture the hand tests were missing. Slow on purpose —
        * one seek and one inference per video frame — but deterministic, and it
        * does not care what the render loop is doing.
        */
-      scanVideo: (url: string, from?: number, to?: number, note?: string) =>
+      scanVideo: (url: string, from?: number, to?: number, note?: string, inferenceWidth?: number) =>
         scanVideo({
           url,
           paths: landmarkerPaths(2),
           from,
           to,
           note,
+          inferenceWidth,
           onProgress: (t, end, hands) => {
             scanProgress = { t: +t.toFixed(2), end: +end.toFixed(2), hands }
           },
         }),
       scanProgress: () => scanProgress,
+      /** What one inference costs, per configuration. See `benchInference`. */
+      benchInference: (
+        configs: Array<{ width: number; numHands?: number }>,
+        from = 0,
+        reps = 20,
+        url = '/clips/b.mp4',
+      ) => benchInference({ url, paths: landmarkerPaths(2), configs, from, reps }),
       /** Park a measurement on disk under `.captures/`, where it can be read. */
       writeJson: async (name: string, value: unknown) => {
         const res = await fetch('/__json', {

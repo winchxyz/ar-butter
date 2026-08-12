@@ -48,6 +48,138 @@ export function landmarkerPaths(numHands = 2): {
   }
 }
 
+/**
+ * Width of the bitmap handed to MediaPipe, in pixels. 0 means the camera's own.
+ *
+ * SHIPS AT 0, AND THE MEASUREMENT IS WHY — but read the second half before
+ * concluding it does not matter, because the first half nearly buried it.
+ *
+ * `NEXT.md` named this as a lever: "`createImageBitmap` currently uploads the
+ * full 1280x720 to the GPU every inference; `resizeWidth` is untested." Swept
+ * with `benchInference` on `/clips/b.mp4` at t=10, 25 frames a row, two hands
+ * found on every one of them, GPU delegate, no render running.
+ *
+ * TWO RUNS, REPORTED SEPARATELY, because their absolute levels differ by ~7 ms
+ * and averaging them would invent a number neither took. Only run B carries an
+ * internal repeat, so only run B's level is trustworthy; run A is kept because
+ * it reaches widths B did not, and because the two agree on the RATIO, which is
+ * the quantity in question.
+ *
+ * Run A — median `detectForVideo`, and the `createImageBitmap` beside it:
+ *
+ * | width | bitmap   | bitmap ms | detect ms | vs native |
+ * |-------|----------|-----------|-----------|-----------|
+ * | 0     | 1280x863 | 0.50      | 41.45     | —         |
+ * | 640   | 640x432  | 0.70      | 39.95     | -3.6 %    |
+ * | 480   | 480x324  | 0.60      | 39.90     | -3.7 %    |
+ * | 320   | 320x216  | 0.70      | 37.85     | -8.7 %    |
+ * | 256   | 256x173  | 0.60      | 36.75     | -11.3 %   |
+ *
+ * Run B — the same rig an hour later, with the native row taken twice:
+ *
+ * | width | hands | bitmap ms | detect ms | p90  |
+ * |-------|-------|-----------|-----------|------|
+ * | 0     | 2     | 0.50      | **34.50** | 38.2 |
+ * | 640   | 2     | 0.70      | 32.55     | 37.3 |
+ * | 0     | 2     | 0.50      | 34.55     | 39.7 |
+ * | 0     | 1     | 0.50      | **23.75** | 26.3 |
+ * | 640   | 1     | 0.60      | 23.15     | 25.4 |
+ *
+ * So a 4x cut in pixels is worth **3.6-5.7 %** of inference, and the upload it
+ * was supposed to save is 0.5 ms — of which downscaling gives 0.2 ms BACK,
+ * because the resize is itself work. On magnitude the lever is empty, and that
+ * is how this was first written up.
+ *
+ * THE SECOND HAND IS WORTH SIX TIMES AS MUCH: 34.50 ms against 23.75, so it is
+ * **31 %** of every inference. Said precisely, because the two moved together
+ * in that run and the control separating them was NOT taken: this is two hands
+ * FOUND at a cap of two, against one hand found at a cap of one. Whether the
+ * cap alone costs anything is unmeasured, and it was left unmeasured on
+ * purpose — `numHands` is fixed when the landmarker is built, lowering it means
+ * reloading the model mid-session, and the app wants both hands for tear, roll
+ * and twist. No answer to that control changes what ships.
+ *
+ * AND THE COST IS NOT STABLE, which matters more than either row above. Six
+ * frames at each of ten points across the same clip, cap of two:
+ *
+ * | t (s)     | 0    | 5    | 15   | 20   | 25   | 30 | 35 | 40   | 45   | 50   |
+ * | hands/fr  | 0    | 1.33 | 0.33 | 0    | 0    | 2  | 1.83 | 2  | 1.33 | 1.83 |
+ * | detect ms | 41.0 | 58.4 | 42.1 | 24.9 | 22.7 | 27 | 39 | 36.6 | 37.9 | 38.2 |
+ *
+ * 22.7 to 58.4 ms, and NOT a function of hand count in any simple way — 0 hands
+ * reads 41.0 at t=0 and 24.9 at t=20. The 33.33 ms frame period sits in the
+ * middle of that spread, so a real session crosses the step in both directions
+ * continually. That is the mechanism behind every "erratic" tracker reading in
+ * this repository, and it is why a 2 ms change can read as 2x.
+ *
+ * THE MAGNITUDE IS NOT THE QUESTION. `pump` runs one inference at a time and
+ * drops any frame that arrives while one is in flight, so delivered rate is a
+ * STAIRCASE in inference time with its first step at the camera's own period.
+ * At 30 fps that step is 33.33 ms, and 34.50 sits 1.2 ms over it: every second
+ * frame is dropped and the tracker delivers 15 Hz. 32.55 sits under it and
+ * delivers 30. `deliveredRate` below is that arithmetic, gated. A 5.7 % change
+ * in the cost is worth 2.0x in the rate, and 15 Hz is exactly what
+ * `docs/CAMERA-01.md` Q2 measured on a pristine shell.
+ *
+ * IT STILL SHIPS AT 0, because 1.75 ms of net saving against a 1.2 ms margin is
+ * not a margin, and because the accuracy cost has not been taken. The one
+ * measurement that settles it needs something no chat here has had: a VISIBLE
+ * window, where `requestVideoFrameCallback` fires and the real pump runs. Both
+ * panes available to this session report `document.hidden`, rVFC never fires a
+ * second time, and the tracker stalls after one detection — 45 s of replay,
+ * `detectMs` frozen at its first value and `dropped` still 0.
+ *
+ * So: put a window on a screen, `__butter.replay('/clips/b.mp4')`, and read
+ * `__butter.trackerStats()` with `__butter.trackerWidth(0)` and then `(640)`.
+ * If the staircase is right that is 15 Hz against 30. If it is not, this
+ * constant is worth 5.7 % and should stay 0 forever.
+ */
+export const INFERENCE_WIDTH = 0
+
+/**
+ * What `pump`'s one-in-flight rule delivers, given what inference costs.
+ *
+ * A MODEL of the loop above, not the loop itself, and it exists because the
+ * thing it predicts is counter-intuitive enough that a 5.7 % measurement was
+ * nearly filed as "no effect". Frames arrive every `framePeriodMs`; one that
+ * finds an inference in flight is dropped and never retried. So the delivered
+ * rate is the camera's rate divided by an INTEGER, and it steps rather than
+ * slopes: anything under one frame period delivers every frame, and one
+ * millisecond over delivers every second frame.
+ *
+ * What it deliberately does not model: `createImageBitmap` and the postMessage
+ * to the worker, both on the main thread and both ahead of the inference, so
+ * the real cliff is slightly EARLIER than this puts it. Use it for the shape of
+ * the curve and for which side of a step a number sits on, never for a rate to
+ * quote — `HandTracker.stats.fps` is the only thing that measures that.
+ */
+export function deliveredRate(
+  inferenceMs: readonly number[],
+  framePeriodMs: number,
+): { delivered: number; dropped: number; hz: number } {
+  // A frame landing within a nanosecond of the worker finishing is kept, and
+  // the tolerance is arithmetic rather than policy: `i * framePeriodMs` and
+  // `arrival + framePeriodMs` are the same number reached two ways and differ
+  // in their last bits, so an exact `<` drops roughly one frame in seven when
+  // inference equals the frame period — 25.8 Hz for something that is 30 by
+  // construction. Far below any distinction a real feed can carry.
+  const EPS = 1e-6
+  let busyUntil = -Infinity
+  let delivered = 0
+  let dropped = 0
+  for (let i = 0; i < inferenceMs.length; i++) {
+    const arrival = i * framePeriodMs
+    if (arrival + EPS < busyUntil) {
+      dropped++
+      continue
+    }
+    busyUntil = arrival + inferenceMs[i]
+    delivered++
+  }
+  const spanMs = inferenceMs.length * framePeriodMs
+  return { delivered, dropped, hz: spanMs > 0 ? (delivered * 1000) / spanMs : 0 }
+}
+
 interface VideoFrameCallbackHost {
   requestVideoFrameCallback?: (cb: () => void) => number
 }
@@ -68,6 +200,14 @@ export class HandTracker {
     fps: 0,
     dropped: 0,
   }
+
+  /**
+   * Width, in pixels, of the bitmap handed to MediaPipe. 0 keeps the camera's.
+   *
+   * Mutable on purpose: a session sweeps this from the console without a
+   * reload, which is how the number beside `INFERENCE_WIDTH` was taken.
+   */
+  inferenceWidth = INFERENCE_WIDTH
 
   /** Called on every successful detection, on the main thread. */
   onResult: ((hands: HandFrame[]) => void) | null = null
@@ -173,7 +313,15 @@ export class HandTracker {
     this.lastFrameTime = this.video.currentTime
 
     this.pending = true
-    createImageBitmap(this.video)
+    // Only `resizeWidth`. The spec computes the other side from the source's
+    // aspect, and MediaPipe returns landmarks normalised to the bitmap it was
+    // given — so a uniform downscale moves no coordinate, and a non-uniform one
+    // would move every one of them.
+    const resize =
+      this.inferenceWidth > 0 && this.video.videoWidth > this.inferenceWidth
+        ? ({ resizeWidth: this.inferenceWidth, resizeQuality: 'medium' } as ImageBitmapOptions)
+        : undefined
+    createImageBitmap(this.video, resize)
       .then((bitmap) => {
         if (!this.running || !this.worker) {
           bitmap.close()
