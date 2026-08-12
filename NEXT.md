@@ -1736,11 +1736,32 @@ silence reads as a broken toy rather than as a reprimand.
   block. `rateCrossover` is documented in the presets as *the* kinetic-sand
   parameter, and rate stiffening is what would make a fast pull snap while a slow
   pull stretches — precisely the distinction a tear model needs.
-- **Dead code**: `src/sim3d/srf.ts` (238 lines + 305 lines of tests) and
-  `src/input/mouseInput.ts` (117 lines) are imported by nothing. `mouseInput.ts`
-  is worse than unused — it documents the *opposite* binding to the one `main.ts`
-  implements, so it is a trap. `Shard.component` is set to the shard index and
-  never updated, so anything reading it is reading a lie. `src/sim3d/__headSim.ts`
+- **Dead code, and one of the two was worse than dead.** `src/sim3d/srf.ts`
+  (238 lines + 305 of tests) and `src/input/mouseInput.ts` (117 lines) are
+  imported by nothing — verified by grep, not by reading this entry.
+
+  `mouseInput.ts` is **FIXED**, and the trap was in two places rather than one.
+  Its header documented `left = press, shift = grab`; `main.ts:216` binds
+  `left = grab, right or shift = press`; and `onDown` IMPLEMENTED the header
+  rather than the app, so anyone wiring the fallback up would have shipped
+  inverted controls. Worse, `onKey` set `grabbing = e.shiftKey` on every key
+  event, so merely holding shift grabbed the object with no click at all. Both
+  corrected, the key listener removed (the shipped path reads shift at click
+  time and keeps no state of its own), and the header now leads with the fact
+  that it is unwired. `README.md`'s control table was right throughout, which is
+  the only reason this never reached a player. Not gated: vitest here has no
+  DOM, so the binding is checked by reading `main.ts` — which is exactly how it
+  came to be wrong.
+
+  `srf.ts` is **left alone deliberately.** It is a generalised Kelvin chain with
+  a Perzyna slider and a densification lock, and its header carries the
+  derivation plus four decisions each recorded as "arrived at by getting it
+  wrong first". That is unwired design rather than dead weight, and this
+  repository has no remote — deleting 543 lines of worked-out rheology from the
+  only copy is not a tidy-up. Wire it or keep it; do not bin it on a line count.
+
+  `Shard.component` is set to the shard index and never updated, so anything
+  reading it is reading a lie. `src/sim3d/__headSim.ts`
   is gone — it was a 1138-line verbatim snapshot of `shellSim.ts` and it was
   deleted with the ring work.
 - **EVERY GESTURE TEST IS FED A SYNTHETIC HAND, and green there means the code

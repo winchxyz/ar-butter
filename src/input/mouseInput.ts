@@ -1,14 +1,31 @@
 /**
- * Pointer fallback.
+ * Pointer fallback. NOT WIRED, and it documented the controls BACKWARDS.
  *
- * Not an afterthought: without it the toy is unplayable on a machine with no
- * webcam, unusable by anyone who can't or won't hold their hands up, and
- * impossible to debug when tracking misbehaves. It produces exactly the same
- * InputFrame the camera path does, so nothing downstream knows the difference.
+ * Read the second sentence before the first. `main.ts` owns the pointer path
+ * and always has — `main.ts:216`, `left = grab and move, right or shift =
+ * press into it` — and nothing imports this file. What it carried until now was
+ * the opposite binding, in the header AND in `onDown`, which made it a trap
+ * rather than merely dead: a reader learning the mouse controls from the module
+ * named after them learned them inverted, and anyone wiring it up would have
+ * shipped the inversion. `README.md`'s table has been right the whole time.
  *
- *   move        — glide over the surface
- *   hold left   — press in
- *   hold shift  — grab and pull
+ * Corrected to match what ships:
+ *
+ *   move                     — glide over the surface
+ *   hold left                — grab and move the stick
+ *   hold right, or shift     — press into the surface
+ *
+ * Kept rather than deleted because the argument in its favour still holds:
+ * without a pointer path the toy is unplayable on a machine with no webcam,
+ * unusable by anyone who can't or won't hold their hands up, and hard to debug
+ * when tracking misbehaves. It produces exactly the same `InputFrame` the
+ * camera path does, so nothing downstream knows the difference.
+ *
+ * Two things to know before wiring it up. It attaches its OWN listeners in the
+ * constructor, so it would double up with the ones `main.ts` already installs
+ * on the canvas; and vitest here runs with no DOM, so none of this can be
+ * covered by a test — the binding above is checked by reading `main.ts`, which
+ * is exactly how it came to be wrong.
  */
 import type { Fingertip, InputFrame } from '../core/types'
 
@@ -39,14 +56,14 @@ export class MouseInput {
     element.addEventListener('pointerleave', () => {
       this.inside = false
       this.pressing = false
+      this.grabbing = false
     })
-    window.addEventListener('keydown', this.onKey)
-    window.addEventListener('keyup', this.onKey)
   }
 
-  private onKey = (e: KeyboardEvent): void => {
-    this.grabbing = e.shiftKey
-  }
+  // No keydown/keyup listener, deliberately: shift is read AT CLICK TIME, which
+  // is what `main.ts` does. Tracking it as its own state is what let the two
+  // paths disagree — this file used to set `grabbing = e.shiftKey` on every key
+  // event, so merely holding shift grabbed the object without a click.
 
   private onMove = (e: PointerEvent): void => {
     const rect = this.element.getBoundingClientRect()
@@ -58,12 +75,14 @@ export class MouseInput {
   }
 
   private onDown = (e: PointerEvent): void => {
-    if (e.button === 0) this.pressing = true
-    this.grabbing = e.shiftKey
+    // The same split as `main.ts:216`, and it used to be the other way round.
+    if (e.button === 0 && !e.shiftKey) this.grabbing = true
+    else this.pressing = true
   }
 
   private onUp = (): void => {
     this.pressing = false
+    this.grabbing = false
   }
 
   sample(dt: number): InputFrame {
