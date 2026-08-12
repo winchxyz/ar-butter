@@ -124,6 +124,8 @@ export interface ReplayOptions {
   closureTauMs?: number
   /** How far the delivered hand is carried past its last detection, ms. */
   tauMs?: number
+  /** How long a hand survives without a detection, ms. See `lostFadeMs`. */
+  lostFadeMs?: number
   /** Which lens to measure through. Every screen-space number depends on it. */
   lens?: { distance: number; hFov: number }
   /**
@@ -332,6 +334,55 @@ export function deliveredError(
   return { median: p(0.5), p90: p(0.9), max: p(1), n: errors.length }
 }
 
+/**
+ * Is there a hand on screen at all, when there is one in front of the camera?
+ *
+ * `deliveredError`'s sibling, and the half it does not measure: that one asks
+ * how far the drawn fingertip is from the tracked one, which presupposes a hand
+ * to draw. This asks whether one is delivered — every marker, every collider
+ * and the whole drawn hand ride on it, so a frame with no hand is a frame in
+ * which the toy visibly stops responding.
+ *
+ * Fed at a fixed INTERVAL rather than every Nth frame, because the quantity
+ * that decides this is how long the model waits between detections against how
+ * long it keeps a hand alive without one, and the live tracker's interval is
+ * the number `docs/CAMERA-01.md` measured: median 46-77 ms, p90 259-486.
+ *
+ * `blank` is the count that matters — a real hand and nothing drawn. `ghost` is
+ * its price, a drawn hand with none in front of the camera.
+ */
+export function handPresence(
+  capture: LandmarkCapture,
+  opts: { intervalMs: number; lostFadeMs?: number; tuning?: GrabLatchTuning },
+): { truth: number; blank: number; empty: number; ghost: number } {
+  const model = new HandInputModel(opts.tuning ?? GRAB_LATCH)
+  model.aspect = capture.videoWidth / Math.max(capture.videoHeight, 1)
+  if (opts.lostFadeMs !== undefined) model.lostFadeMs = opts.lostFadeMs
+  let nextFeed = capture.frames[0]?.t ?? 0
+  let truth = 0
+  let blank = 0
+  let empty = 0
+  let ghost = 0
+  let fed = false
+  for (const frame of capture.frames) {
+    if (frame.t >= nextFeed) {
+      model.update(toHandFrames(frame), frame.t)
+      nextFeed = frame.t + opts.intervalMs
+      fed = true
+    }
+    if (!fed) continue
+    const drawn = model.sample(frame.t).hands.length > 0
+    if (frame.hands.length > 0) {
+      truth++
+      if (!drawn) blank++
+    } else {
+      empty++
+      if (drawn) ghost++
+    }
+  }
+  return { truth, blank, empty, ghost }
+}
+
 export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}): ReplayResult {
   const feedEvery = opts.feedEvery ?? 1
   const sampleHz = opts.sampleHz ?? 60
@@ -344,6 +395,7 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   const model = new HandInputModel(tuning)
   model.aspect = aspect
   if (opts.tauMs !== undefined) model.extrapolationTauMs = opts.tauMs
+  if (opts.lostFadeMs !== undefined) model.lostFadeMs = opts.lostFadeMs
   const mapper = new HandContactMapper()
   if (opts.caliperGraceMs !== undefined) mapper.graceMs = opts.caliperGraceMs
   if (opts.plateJaw !== undefined) mapper.plateJaw = opts.plateJaw
@@ -369,9 +421,35 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
     fed++
     if (frame.hands.length > 0) fedWithHands++
 
-    // Sample forward to this detection's time, the way the render loop reads
-    // the model between updates.
-    for (; nextSample <= frame.t; nextSample += sampleStep) {
+    /*
+     * Sample forward from this detection to just before the NEXT one — which is
+     * where the render loop reads, and IT USED TO READ THE OTHER WAY.
+     *
+     * This loop ran `nextSample <= frame.t` AFTER updating with `frame`, so
+     * every sample was taken at a time at or before the model's own last
+     * update. `sample()` clamps `age = max(0, nowMs - lastSeenMs)` to zero, so
+     * the delivered hand was never extrapolated and `confidenceAt` never fell
+     * below 1: the harness read the future and handed back a hand with no
+     * delivery lag at all. Measured on the owner's own fixture at a 400 ms
+     * feed against a 220 ms fade — a rate at which the live model drops the
+     * hand for nearly half of every gap — all 1775 hand samples came out at
+     * confidence exactly 1.
+     *
+     * So every caliper number this function has ever produced was taken on a
+     * hand that had just been updated. `deliveredError` in this same file does
+     * it correctly, and always did, which is what makes this a bug rather than
+     * a convention: it feeds, then scores the frames AFTER the fed one and
+     * skips the fed one explicitly.
+     *
+     * The horizon is the next detection's time, exclusive, so the sample that
+     * lands exactly on a detection belongs to that detection.
+     */
+    const nextIdx = i + feedEvery
+    const horizon =
+      nextIdx < capture.frames.length
+        ? capture.frames[nextIdx]!.t
+        : capture.frames[capture.frames.length - 1]!.t + sampleStep
+    for (; nextSample < horizon; nextSample += sampleStep) {
       const dt = nextSample - lastT
       lastT = nextSample
       const input = model.sample(nextSample)

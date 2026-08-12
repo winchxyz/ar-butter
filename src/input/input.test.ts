@@ -204,11 +204,21 @@ describe('HandInputModel tracking loss', () => {
     const model = new HandInputModel()
     const { now } = feed(model, hand, 40)
 
+    // Expressed in the constant rather than in the numbers it happened to have.
+    // This test read 110 ms and 400 ms against a 220 ms fade, so raising the
+    // fade to cover the tracker's own p90 interval failed it — on the value,
+    // not on the behaviour.
+    const fade = model.lostFadeMs
     expect(model.sample(now).hands[0]!.confidence).toBeCloseTo(1, 2)
-    const mid = model.sample(now + 110)
-    expect(mid.hands[0]!.confidence).toBeGreaterThan(0.2)
-    expect(mid.hands[0]!.confidence).toBeLessThan(0.8)
-    expect(model.sample(now + 400).hands).toHaveLength(0)
+    const mid = model.sample(now + fade * 0.5)
+    expect(mid.hands[0]!.confidence).toBeGreaterThan(0.4)
+    expect(mid.hands[0]!.confidence).toBeLessThan(0.6)
+    expect(model.sample(now + fade + 10).hands).toHaveLength(0)
+    // And the value is a measurement, so it gets a ratchet: it has to outlast
+    // the p90 interval between detections that `docs/CAMERA-01.md` measured on
+    // the live tracker, 259-486 ms, or an ordinary stall blanks the hand and
+    // every marker with it. The sweep is beside `lostFadeMs`.
+    expect(fade).toBeGreaterThanOrEqual(486)
   })
 
   it('keeps left and right hands in stable, separate slots', () => {

@@ -89,9 +89,9 @@ To squeeze it, open two fingers **around** the stick and close them — a calipe
 has to be opened around a thing before it can close on it, which is also what
 stops a hand resting anywhere near the butter from crushing it. Or just take
 hold of it: thumb one side, fingers and palm the other, the way you would pick
-up anything. Same rule, wider jaw — and on the owner's own recorded hands, with
-the butter left where the summon put it, the whole-hand grip is what fires where
-a two-finger pinch never did (`NEXT.md` §4d). The on-object markers say which
+up anything. Same rule, wider jaw — 15 % more of one, and a far bigger target,
+so the caliper finds the butter about three times as often when it is sitting
+where you left it (`NEXT.md` §4d). The on-object markers say which
 state you are in: grey off the object, pale over it, green once the caliper is
 open around it and a squeeze will register, orange while squeezing.
 

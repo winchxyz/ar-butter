@@ -620,8 +620,13 @@ the lever; see the sweep above.
 > **BUILT — §4d.** And measuring it moved the reason. The paragraph above
 > expected a wider jaw; what the jaw is actually worth is a wider TARGET. With
 > the object parked where the summon left it, at the size that ships, the
-> caliper reaches `ready` on 301 samples of 1320 against 48, and `squeeze` on
-> 72 against **0**. The ceiling it was supposed to lift does not move.
+> caliper reaches `ready` on 162 samples of 1323 against 55. The ceiling it was
+> supposed to lift barely moves — with one exception at the very top of the
+> size range, which §4d has.
+>
+> Taking that measurement is also what found the instrument bug that
+> invalidates most of the counts in this section and in §4c. Read §4d before
+> trusting a number here.
 
 Still open, and only a camera can close them:
 
@@ -883,17 +888,21 @@ Still true regardless of room:
   cure was already in the tree. The symptom is real: with `followGrip` — the
   object between the fingers, which is the control this entry said was missing
   — the `squeeze` window at the 414 mm lens the owner played shows gaps between
-  runs of `squeeze` of `[25, 41, 6, 6, 11]` in 60 Hz samples. Two gaps of
-  exactly 6 samples is 100 ms is the 3 video frames `docs/CAMERA-01.md` Q4
-  counted.
+  runs of `squeeze` of `[6, 7, 2, 42, 7, 1, 6, 14]` in 60 Hz samples. Gaps of 6,
+  2 and 6 samples are 100, 33 and 100 ms — the 1-3 video frames
+  `docs/CAMERA-01.md` Q4 counted.
 
-  What this entry named as the cure — a band on `compression` — is **refuted,
-  because there is nothing left for it to fix.** The same window with
-  `CLOSURE_TAU_MS` at its shipped 90 reads `[25, 41, 35]`: both bursts and the
-  11 are gone. The closure filter was built for a completely different reason
-  (a tracked finger gap steps 16 mm inside one 8.3 ms substep) and it removed
-  this on the way past. Gated in `realCapture.test.ts`, and the numbers are
-  beside the constant.
+  What this entry named as the cure — a band on `compression` — is **refuted:
+  the lever is the closure filter.** The same window with `CLOSURE_TAU_MS` at
+  its shipped 90 reads `[7, 46, 1, 1, 1, 3, 14]`, one burst in the 2-6 band
+  against three. The filter was built for a completely different reason (a
+  tracked finger gap steps 16 mm inside one 8.3 ms substep) and it cut this on
+  the way past. Gated in `realCapture.test.ts`, numbers beside the constant.
+
+  **Both readings above are the SECOND set.** The first, `[25, 41, 6, 6, 11]`
+  against `[25, 41, 35]`, came off the harness bug in §4d and said the filter
+  removed the bursts outright. It does not — three to one, with three
+  single-sample gaps left behind. Smaller claim, true one.
 
   Two candidates excluded rather than argued away. The delivered hand never
   vanishes in that run — `lostFadeMs` carries it — and the `squeeze` window has
@@ -1048,6 +1057,13 @@ denominator). Samples in which the caliper reached `squeeze`:
 | object held | 118 | 293 | 264 | 295 | 512 | **594** | 565 | 156 | 0 | 20 | 0 |
 | object parked | 0 | 0 | 0 | 123 | 205 | 10 | 162 | 261 | 33 | 11 | 0 |
 
+> **Every count in this subsection came through the harness bug in §4d** —
+> `replayCapture` sampling the model in the past — and none of them survives
+> re-taking. The re-taken table is in §4d. The SHAPE holds: parked squeezes are
+> scarce at and below the shipped size and plentiful above it, and the held
+> column peaks around 1.5. The numbers do not: the shipped-size parked column
+> reads 2 rather than 0, and the "0" at ratio 2.02 in both columns is really 80.
+
 **Parked reads 0 at every size at or below the one that ships** — the "0 of
 7953" reproduced — and never 0 above it until the object outgrows the hand. But
 parked is a lottery about where the hand wandered, re-rolled by every change of
@@ -1063,12 +1079,14 @@ so `settings-menu` can mark the band on its slider. The gesture that would reach
 past 1.8 is thumb-against-palm rather than thumb-against-fingertip, which is
 §4's own open item.
 
-**That last sentence is REFUTED and the ceiling stands.** Thumb-against-palm is
-built (§4d) and held-object squeezes above 1.82 read 0, 21, 20, 40, 25, 0 at
-ratios 2.02 → 3.46 against 0, 21, 20, 25, 0, 0 — tens against the hundreds
-below, and zero at the top either way. The jaw is genuinely wider, by 21 %
-(148.9 → 179.7 mm of aperture), and 21 % does not answer an object that has
-doubled. The band is still 1.0–1.8.
+**That last sentence is REFUTED, with one exception, and the band stands.**
+Thumb-against-palm is built (§4d). Held-object squeezes above 1.82 read 80, 21,
+14, 29, 40, 16 at ratios 2.02 → 3.46 against 80, 19, 12, 24, 31, 0 — tens
+against the hundreds below. The jaw is genuinely wider, by 15 % (156.3 → 179.9
+mm of aperture), and 15 % does not answer an object that has doubled. The
+exception is the top of the range: at 3.46 the pinch scores exactly 0 and the
+plate jaw scores 16, so the very biggest butter went from ungrippable to barely
+grippable. The playable band is still 1.0–1.8.
 
 ### The gesture is the summon, and the alternative died on measurement
 
@@ -1203,71 +1221,89 @@ preference, it is correctness. The index finger belongs to both jaws, so running
 them together would deliver one finger's three capsules twice, at two different
 depths, into the same lattice on the same step.
 
-### What it buys, and it is not what was predicted
+### What it buys — and every number below is the SECOND set
 
-On the owner's own landmarks (`fixtures/hands-real.json`, 1320 samples through
+The first set was published in a commit and retracted in the next, because
+taking these measurements is what found the instrument bug in the section after
+this one. Read that first if you are comparing against anything older than it.
+
+On the owner's own landmarks (`fixtures/hands-real.json`, 1323 samples through
 three windows of the 7953-frame scan), at the 817 mm lens that ships, samples in
 which the caliper reached `squeeze`:
 
 | ratio | 0.40 | 0.61 | 0.81 | 1.04 | 1.30 | 1.50 | 1.65 | 1.82 | 2.02 | 2.27 | 2.79 | 3.00 | 3.46 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **parked**, pairs alone | 0 | **0** | 0 | 124 | 210 | 10 | 162 | 261 | 33 | 11 | 8 | 12 | 0 |
-| **parked**, + plate jaw | 0 | **72** | 127 | 145 | 210 | 61 | 162 | 263 | 42 | 71 | 8 | 12 | 0 |
-| **held**, pairs alone | 118 | 295 | 265 | 298 | 514 | 594 | 565 | 156 | 0 | 21 | 25 | 0 | 0 |
-| **held**, + plate jaw | 118 | 312 | 385 | 323 | 514 | 594 | 571 | 156 | 0 | 21 | 40 | 25 | 0 |
+| **parked**, pairs alone | 0 | 2 | 8 | 19 | 108 | 165 | 186 | 33 | 52 | 51 | 2 | 0 | 0 |
+| **parked**, + plate jaw | 0 | 2 | 9 | 26 | 144 | 171 | 205 | 179 | 78 | 51 | 2 | 0 | 0 |
+| **held**, pairs alone | 164 | 269 | 376 | 374 | 519 | 577 | 562 | 211 | 80 | 19 | 24 | 31 | **0** |
+| **held**, + plate jaw | 164 | 273 | 378 | 397 | 532 | 590 | 584 | 211 | 80 | 21 | 29 | 40 | **16** |
 
-Read the two rows that matter together and the mechanism falls out.
-
-**§4c's "zero at every size at or below the one that ships" was the PINCH's
-zero, not the hand's.** That sentence, and the `toBe(0)` gate under it, were
-true of two nominated fingertips closing on a 37 mm object and false of a hand.
-At the shipped size with the object parked where the summon left it — the exact
-configuration §4's "0 frames of 7953" was measured in — it now reads 72.
-
-**Held barely moves, and that is right rather than suspicious.** 1.30, 1.50 and
-1.82 are identical to the sample, because `followGrip` puts the object between
-the thumb and index by construction, the pinch therefore works, and a jaw that
-only runs when the pinch does not is never consulted.
-
-**A bigger TARGET, not a bigger aperture** — and both halves are measured:
+**A bigger TARGET, not a bigger aperture**, and both halves are measured:
 
 - the target: with the object parked at the shipped size, samples reaching
-  `ready` — the caliper open around the object, which is the state the pinch
-  could not get to — go **48 of 1320 to 301**.
+  `ready` — the caliper OPEN AROUND the object, which is the state the pinch
+  could not get to — go **55 of 1323 to 162**, a factor of 2.9. Squeeze follows
+  it 2 to 4, and 4 is the honest size of it: whether the player then closed
+  their hand in those samples is theirs, not the gesture layer's.
 - the aperture: the widest finger gap the caliper ever evaluates goes
-  **148.9 → 179.7 mm**, +21 %, and the median 34.8 → 55.0. Thumb-to-pinky
+  **156.3 → 179.9 mm**, +15 %, and the median 36.3 → 56.5. Thumb-to-pinky
   really is wider than thumb-to-index.
 
-21 % of aperture does not answer an object that has doubled, which is why the
-ceiling does not move: 3.46 is zero either way and everything above 1.82 is tens
-against hundreds. **§4c's prediction that this was "the gesture that would reach
-past 1.8" is refuted.** What it answers is the other two thirds of §4's
-marker-out table — `noChord` 44 % and `straddleLost` 38 %, both of them the LINE
-between two points missing a small object at a median finger gap of 37.3 mm.
-The fingers were at the right distance; the line was in the wrong place. A jaw
-sixteen landmarks wide has a face wherever the hand is.
+**Held barely moves through the middle of the band, and that is right rather
+than suspicious.** 1.82 and 2.02 are identical to the sample, and 1.30-1.65 gain
+2-6 %: `followGrip` puts the object between thumb and index by construction, so
+the pinch works and a jaw that only runs when the pinch does not is never
+consulted.
 
-### The gate that was scoped by the code it was measuring
+15 % of aperture does not answer an object that has doubled, so the ceiling
+essentially holds: above 1.82 it is tens against hundreds. **§4c's prediction
+that this was "the gesture that would reach past 1.8" is refuted** — but not
+flatly, and the exception is worth the ink: at ratio 3.46, the top of the range,
+the pinch scores exactly 0 and the plate jaw scores 16. The very biggest butter
+went from ungrippable to barely grippable. The playable band is still 1.0-1.8.
 
-`realCapture.test.ts` bounded caliper flicker at 1 flip per 3 s **inside the
-longest continuous stretch in which any caliper was not `off`** — a window whose
-length is decided by the code under test. With the pairs alone that stretch is
-216 samples of 420; with the plate jaw it is all 420, so the same definition
-returned 6 flips in 6.98 s instead of 1 in 3.58 and the gate failed for the
-caliper being engaged twice as long. Habit 4, on a gate that had been green.
+What it answers instead is the other two thirds of §4's marker-out table —
+`noChord` 44 % and `straddleLost` 38 %, both of them the LINE between two points
+missing a small object at a median finger gap of 37.3 mm. The fingers were at
+the right distance; the line was in the wrong place. A jaw sixteen landmarks
+wide has a face wherever the hand is.
 
-Re-measured on spans that are not chosen by the answer:
+### The instrument was reading the future, and that is the real finding here
 
-| span | pairs alone | + plate jaw |
-|---|---|---|
-| the old code's 216 samples | 1 flip, 204 latched | 1 flip, 204 latched — identical |
-| the whole 420 | 5 flips, 243 latched | 6 flips, **368** latched |
+`replayCapture` — the harness behind every caliper number in this file, §4's
+and §4c's included — updated the model with detection *i+1* and THEN sampled it
+at times between *i* and *i+1*. `sample()` clamps `age = max(0, now - lastSeen)`
+to zero, so every sample came back with the hand freshly updated: no
+extrapolation, and `confidenceAt` never below 1.
 
-88 % of the capture latched against 58 %, for one extra flip: **0.98 flips per
-latched second against 1.24**. It thrashes less per second of gesture while
-giving half as much again of one. Both readings are gated, and the "identical
-inside the old window" row is gated as its own test, because it is what says
-everything the jaw adds it adds where the pairs had nothing.
+Measured, on the owner's own fixture, feeding at 400 ms against a 220 ms fade —
+a rate at which the live model drops the hand for nearly half of every gap:
+**all 1775 hand samples read confidence exactly 1.0.**
+
+So the harness has never exercised the delivery path at all. `deliveredError` in
+the same file does it correctly and always did — it feeds, then scores the
+frames AFTER the fed one and skips the fed one explicitly — which is what makes
+this a bug rather than a convention.
+
+**What it invalidates.** Every caliper count in §4, §4b and §4c, and the first
+version of this section. The shapes mostly survive and the numbers mostly do
+not: the §4c held column read 118/293/295/512/594/565/156 and now reads
+164/269/374/519/577/562/211, the shipped-size parked column read a flat 0 and
+now reads 2, and a "hole" at ratio 2.02 that read 0 in both columns turns out to
+be 80. What does NOT survive is any claim resting on a specific count.
+
+**And a gate that had just started agreeing with me.** The latch-stability test
+briefly asserted the plate jaw held the caliper for 88 % of a capture against
+58 %. On the corrected instrument it is 214 samples of 421 either way, 4 flips
+either way, 1.12 flips per latched second either way — the plate jaw does not
+move that quantity at all. The number that flattered the change was the broken
+harness talking, and it took a second bug in the same hour to catch it.
+
+That gate had ALSO been wrong for an unrelated reason first, and it is the more
+ordinary trap: it bounded flips inside "the longest continuous stretch with any
+caliper not `off`", a window whose length is decided by the code under test. A
+change that keeps the caliper engaged for longer fails a stability bound by
+being more stable.
 
 ### What it costs, and what it cannot do
 
@@ -1283,11 +1319,48 @@ pressing on approach, and it does not. An open-then-relax at the 414 mm lens
 opens **24 bonds either way, to the bond**.
 
 Still open, and this jaw does not touch them: `STRADDLE_TOL`'s units are still
-wrong (§4's sweep says fixing them is not the lever either); the ceiling above
-ratio 1.8 is the hand and stays; and the `squeeze` state still has no hysteresis
-of its own, which is the 1–3 frame orange burst in `docs/CAMERA-01.md` Q4.
+wrong (§4's sweep says fixing them is not the lever either), and the ceiling
+above ratio 1.8 is the hand and stays. The `squeeze` state's own flicker was
+open when this section was written and is answered in §4 above — it reproduces,
+and the closure filter rather than a compression band is what cuts it.
 
 ### Found on the way, and fixed
+
+**The drawn hand blinks out at the rate the tracker actually runs.**
+`lostFadeMs` was 220 ms — shorter than the p90 interval between detections,
+which `docs/CAMERA-01.md` measured at 259-486 ms. Past the fade nothing is
+delivered at all: no markers, no colliders, no drawn hand. Feeding the owner's
+own 648 frames at fixed intervals and asking how often a hand is really in front
+of the camera and none is delivered:
+
+| feed interval | 46 | 77 | 100 | 180 | 259 | 350 | 486 ms |
+|---|---|---|---|---|---|---|---|
+| fade 220 (was) | 0.2 % | 0 | 0 | 2.0 | **14.0** | **37.2** | **52.9** |
+| fade 500 (ships) | 0 | 0 | 0 | 0.5 | 1.1 | 0.5 | **0** |
+
+No gate could see it, because every gate in this repo feeds the model at a
+uniform 10 Hz and 100 ms is comfortably inside 220. `handPresence` in
+`replayHarness.ts` is the instrument — `deliveredError`'s sibling, and the half
+it cannot see: that one asks how far the drawn fingertip is from the tracked
+one, which presupposes a hand to draw.
+
+What it buys the caliper, on the CORRECTED harness, object in the grip, by feed
+interval — `ready`/`squeeze`:
+
+| feed | fade 220 | fade 500 |
+|---|---|---|
+| 100 ms | 827/255 | 843/265 |
+| 167 ms | 889/298 | 934/297 |
+| 266 ms | 725/185 | 871/154 |
+| **400 ms** | **477/129** | **838/228** |
+
+Nearly double at 400 ms, which is inside the measured p90 band. The 266 ms cell
+is the one that is not flattering — `ready` up 20 % and `squeeze` down 17 % —
+and it is published rather than smoothed over. The price, a hand drawn with none
+in front of the camera, this fixture CANNOT pay: every hand-free stretch in it
+is 1-5 frames, so all 15 such frames sit inside a fade window at 220 as well as
+at 700 and the ghost count is identical across the whole sweep. Judge that half
+against a real camera.
 
 **The suite was a coin toss and it read as a broken build.** One full run of
 `npm test` failed SEVEN tests across four files; a second run of the same tree

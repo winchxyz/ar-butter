@@ -46,8 +46,44 @@ const TUNING = {
   /** Fingertip collider radius in world units, at zero and full press. */
   radiusMin: 0.05,
   radiusMax: 0.095,
-  /** Confidence reaches 0 this long after a hand was last seen (ms). */
-  lostFadeMs: 220,
+  /**
+   * Confidence reaches 0 this long after a hand was last seen (ms), and past
+   * it nothing is delivered at all — no markers, no colliders, no drawn hand.
+   *
+   * 500, and 220 IS WHAT IT WAS. The old value was shorter than the tracker's
+   * own p90 interval between detections, which `docs/CAMERA-01.md` measured at
+   * 259-486 ms, so an ordinary stall — not a dropout, a stall — blanked the
+   * hand. Nothing said so, because every gate in this repo feeds the model at a
+   * uniform 10 Hz and 100 ms is comfortably inside 220.
+   *
+   * Swept on the owner's own 648 frames, feeding at fixed intervals and asking
+   * how often a hand is really in front of the camera and none is delivered:
+   *
+   *   feed interval    46    77   100   180   259   350   486 ms
+   *   fade 220 %      0.2   0.0   0.0   2.0  14.0  37.2  52.9   <- was
+   *   fade 350 %      0.0   0.0   0.0   1.1   1.7   0.9  26.4
+   *   fade 500 %      0.0   0.0   0.0   0.5   1.1   0.5   0.0   <- ships
+   *   fade 700 %      0.0   0.0   0.0   0.0   0.3   0.0   0.0
+   *
+   * 500 is the knee: it takes the worst measured p90 to zero, and 700 buys
+   * 0.3 points at one interval for another 200 ms of ghost.
+   *
+   * The price is a hand drawn with none in front of the camera, and this
+   * fixture CANNOT price it — every hand-free stretch in it is 1-5 frames, so
+   * all 15 such frames sit inside a fade window at 220 as well as at 700, and
+   * the ghost count is identical across the whole sweep. What is bounded by
+   * construction: the ghost is stationary, because `maxExtrapolationMs` stops
+   * carrying it after 110 ms, and it is fading, because that is what this
+   * constant does. Judge it against a real camera.
+   *
+   * Two consumers change with it, both in the right direction. A grip is
+   * released at confidence 0 (`main.ts:414`), so it now survives a stall
+   * instead of dropping the butter for no reason — the exact complaint
+   * `grabDebounceMs` above exists for. And the summon's `confidence > 0.5`
+   * window goes 110 ms to 250; it needs 550 ms of continuous open palm, so a
+   * stale sample extends a dwell rather than inventing one.
+   */
+  lostFadeMs: 500,
   /**
    * How far the hand is carried past its last tracked frame, ms.
    *
@@ -292,10 +328,13 @@ class Slot {
     }
   }
 
+  /** How long confidence takes to reach zero, ms. Set by the model. */
+  fadeMs = TUNING.lostFadeMs
+
   confidenceAt(nowMs: number): number {
     if (!this.active) return 0
     const since = nowMs - this.lastSeenMs
-    return 1 - clamp01(since / TUNING.lostFadeMs)
+    return 1 - clamp01(since / this.fadeMs)
   }
 }
 
@@ -312,6 +351,17 @@ export class HandInputModel {
    */
   extrapolationTauMs = TUNING.maxExtrapolationMs
   extrapolationEase = false
+
+  /**
+   * How long a hand survives without a detection, ms. See `lostFadeMs`.
+   * Public for the same reason as the two above: so it can be swept.
+   */
+  get lostFadeMs(): number {
+    return this.slots[0]!.fadeMs
+  }
+  set lostFadeMs(ms: number) {
+    for (const s of this.slots) s.fadeMs = ms
+  }
 
   /** @param tuning grab-latch band, overridable so a gate can compare tunings. */
   constructor(tuning: GrabLatchTuning = GRAB_LATCH) {
@@ -338,7 +388,7 @@ export class HandInputModel {
       const slot = this.slots[idx]!
       // A hand that has been gone a while is a new hand: drop the filter state
       // so it appears where it actually is instead of sliding in from limbo.
-      if (nowMs - slot.lastSeenMs > TUNING.lostFadeMs * 4) slot.reset()
+      if (nowMs - slot.lastSeenMs > slot.fadeMs * 4) slot.reset()
       slot.ingest(frame, dt, nowMs, this.aspect)
     }
 
