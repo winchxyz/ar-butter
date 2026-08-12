@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest'
 import { validate, type LandmarkCapture } from './capture'
 import { countFlips, isLatched, longestRun } from './gestureTrace'
 import { GRAB_LATCH, GRAB_LATCH_BEFORE } from './grabLatch'
+import { CLOSURE_TAU_MS } from './handContacts'
 import { handOpenness } from './handPose'
 import { deliveredError, LENSES, replayCapture } from './replayHarness'
 import { makeHand } from './testing'
@@ -237,6 +238,72 @@ describe('the caliper on a real hand', () => {
     // the plate jaw's, and one over seven seconds is not the 1-3 frame burst
     // this file exists to catch.
     expect(both.reEarned, LENS).toBeLessThanOrEqual(1)
+  })
+
+  it('stops the orange bursts, and it is the closure filter that stops them', () => {
+    // `docs/CAMERA-01.md` Q4: orange at f717, gone f718-723, back f724-726.
+    // `NEXT.md` §4 has carried that as "the caliper's `squeeze` state has no
+    // hysteresis... not reproduced in the replay rig and so not fixed", with a
+    // band on `compression` as the named cure. BOTH HALVES ARE NOW ANSWERED AND
+    // THE SECOND ONE IS WRONG.
+    //
+    // It reproduces, and what it needed was the control that did not exist when
+    // it was last tried: `followGrip`, the object between the fingers, because
+    // the recorded player was carrying theirs while the replay parked it. At
+    // the 414 mm lens the player used, on the `squeeze` window, gaps between
+    // runs of `squeeze` in 60 Hz samples — 2 to 6 of them is the 1-3 video
+    // frames CAMERA-01 counted:
+    //
+    //   closure filter off (0 ms)   [25, 41, 6, 6, 11]   <- two bursts, and an 11
+    //   closure filter on (90 ms)   [25, 41, 35]         <- none
+    //
+    // So the cure is already in the tree and it was built for something else:
+    // `CLOSURE_TAU_MS` exists because a tracked finger gap steps 16 mm in one
+    // 8.3 ms substep, and killing the flicker is a second thing it buys that
+    // nobody had measured. A band on compression would be a second mechanism
+    // for a symptom that no longer has one.
+    //
+    // Not the tracker, either: the delivered hand never vanishes in this run
+    // (`lostFadeMs` carries it), and the `squeeze` window has a hand on 211 of
+    // 211 raw frames. The `flicker` window does have three real dropouts, of 3,
+    // 5 and 3 frames — that is a different mechanism and it is NOT this one.
+    const spans = (closureTauMs: number) => {
+      const r = replayCapture(window('squeeze'), {
+        feedEvery: FEED_EVERY,
+        summon: true,
+        followGrip: true,
+        closureTauMs,
+      })
+      const runsBetween = (flags: boolean[]): number[] => {
+        const out: number[] = []
+        let seen = false
+        let run = 0
+        for (const f of flags) {
+          if (f) {
+            if (seen && run > 0) out.push(run)
+            seen = true
+            run = 0
+          } else if (seen) run++
+        }
+        return out
+      }
+      return {
+        gaps: runsBetween(r.samples.map((s) => s.hands.some((h) => h.caliper === 'squeeze'))),
+        handGaps: runsBetween(r.samples.map((s) => s.hands.length > 0)),
+      }
+    }
+    const burst = (g: number[]): number[] => g.filter((x) => x >= 2 && x <= 6)
+    const raw = spans(0)
+    const filtered = spans(CLOSURE_TAU_MS)
+    // LENS-DEPENDENT in the same way everything else here is; the COMPARISON
+    // between two filter settings on one capture is not.
+    expect(burst(raw.gaps).length, LENS).toBeGreaterThanOrEqual(2)
+    expect(burst(filtered.gaps), LENS).toHaveLength(0)
+    expect(filtered.gaps.length, LENS).toBeLessThan(raw.gaps.length)
+    // The hand itself is present throughout, so nothing here is the tracker
+    // dropping out — which is the other candidate and it is excluded, not
+    // assumed away.
+    expect(raw.handGaps, LENS).toHaveLength(0)
   })
 
   it('still reports the old window unchanged, which is what says the rest is new', () => {

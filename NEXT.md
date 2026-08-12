@@ -879,14 +879,32 @@ Still true regardless of room:
 - **Press smoothing is frame-rate dependent.** `press += (target - press) * 0.2`
   lives in `currentContacts()`, which runs once per SUBSTEP, so a tap ramps
   2-4x faster on a slow machine.
-- **The caliper's `squeeze` state has no hysteresis.** `compression = chord -
-  gap` is tested against zero bare, and at the moment of closing that is exactly
-  where the signal sits, so the marker chatters — which is what
-  `docs/CAMERA-01.md` Q4 read as orange present at f717, gone f718-723, back
-  f724-726. Not reproduced in the replay rig and so not fixed: the replayed
-  object is parked where the summon put it while the recorded player was
-  carrying theirs, so the two never line up long enough. Reproducing it needs
-  the object to follow the hand, which the grab now does.
+- ~~**The caliper's `squeeze` state has no hysteresis.**~~ REPRODUCED, and the
+  cure was already in the tree. The symptom is real: with `followGrip` — the
+  object between the fingers, which is the control this entry said was missing
+  — the `squeeze` window at the 414 mm lens the owner played shows gaps between
+  runs of `squeeze` of `[25, 41, 6, 6, 11]` in 60 Hz samples. Two gaps of
+  exactly 6 samples is 100 ms is the 3 video frames `docs/CAMERA-01.md` Q4
+  counted.
+
+  What this entry named as the cure — a band on `compression` — is **refuted,
+  because there is nothing left for it to fix.** The same window with
+  `CLOSURE_TAU_MS` at its shipped 90 reads `[25, 41, 35]`: both bursts and the
+  11 are gone. The closure filter was built for a completely different reason
+  (a tracked finger gap steps 16 mm inside one 8.3 ms substep) and it removed
+  this on the way past. Gated in `realCapture.test.ts`, and the numbers are
+  beside the constant.
+
+  Two candidates excluded rather than argued away. The delivered hand never
+  vanishes in that run — `lostFadeMs` carries it — and the `squeeze` window has
+  a hand on 211 of 211 raw frames, so this is the caliper and not the tracker.
+  And `maxExtrapolationMs` is not the lever: at 45 ms and at 110 the bursts are
+  identical with the closure filter off.
+
+  Still true and NOT this: the `flicker` window has three genuine tracker
+  dropouts, of 3, 5 and 3 frames at 30 fps. Nothing in the replay turns those
+  into caliper losses, but they are what a player would see as the drawn hand
+  itself blinking, and no gate covers that yet.
 - ~~**Two-hand twist is computed every frame and voided.**
   `OrientationAccumulator` has four passing tests and zero production callers.~~
   Stale twice over. The class was already gone — `grep OrientationAccumulator`

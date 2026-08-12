@@ -132,6 +132,23 @@ const PALM_FACE_RADIUS = 0.4
  * says it should: the noise arrives at the tracker's own rate, about 10 Hz, and
  * a filter has to be at least that slow to see it as noise rather than as
  * motion.
+ *
+ * IT ALSO KILLS THE ORANGE FLICKER, and that was found afterwards rather than
+ * designed for. `docs/CAMERA-01.md` Q4 — orange at f717, gone f718-723, back
+ * f724-726 — was blamed on `compression = chord - gap` being tested against
+ * zero bare, and the named cure was a band on compression. It reproduces at
+ * last, with the object following the grip rather than parked (which is why
+ * two earlier attempts could not raise it), and this constant is what removes
+ * it. Gaps between runs of `squeeze`, in 60 Hz samples, on the owner's own
+ * `squeeze` window at the 414 mm lens he played:
+ *
+ *     0 ms    [25, 41, 6, 6, 11]   two 3-frame bursts, and an 11
+ *     90 ms   [25, 41, 35]         none
+ *
+ * So there is no band on compression and there should not be one: the symptom
+ * it was for is gone, and a second mechanism aimed at it would fire on nothing.
+ * `maxExtrapolationMs` is NOT the lever here either — at 45 and at 110 the
+ * bursts are identical with this at zero.
  */
 export const CLOSURE_TAU_MS = 90
 /**

@@ -116,6 +116,12 @@ export interface ReplayOptions {
   aspect?: number
   /** Caliper grace window, ms. 0 reproduces the per-frame latch that shipped. */
   caliperGraceMs?: number
+  /**
+   * Closure smoothing, ms. See `CLOSURE_TAU_MS`. 0 reproduces the raw
+   * `chord - gap` the app shipped with while `docs/CAMERA-01.md` was recorded,
+   * which is what any question about that recording has to be asked against.
+   */
+  closureTauMs?: number
   /** How far the delivered hand is carried past its last detection, ms. */
   tauMs?: number
   /** Which lens to measure through. Every screen-space number depends on it. */
@@ -341,6 +347,7 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   const mapper = new HandContactMapper()
   if (opts.caliperGraceMs !== undefined) mapper.graceMs = opts.caliperGraceMs
   if (opts.plateJaw !== undefined) mapper.plateJaw = opts.plateJaw
+  if (opts.closureTauMs !== undefined) mapper.closureTauMs = opts.closureTauMs
   if (opts.straddleTolFrame !== undefined) mapper.straddleTolM = opts.straddleTolFrame * frameWidthM
   else if (opts.straddleTolM !== undefined) mapper.straddleTolM = opts.straddleTolM
 
