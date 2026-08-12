@@ -14,6 +14,42 @@ export interface LandmarkerPaths {
   numHands: number
 }
 
+/** tasks-vision declares `WasmFileset` but does not export it. */
+type VisionFileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>
+
+/**
+ * Landmarkers built in this thread so far, in ES-module mode.
+ *
+ * THE SECOND ONE FAILS WITHOUT THIS, and the mechanism is the same one
+ * `useModule` below is about. tasks-vision loads its runtime with
+ * `await import(wasmLoaderPath)` and expects the `_module_internal` build's
+ * top-level side effect to have set `globalThis.ModuleFactory`. It then CONSUMES
+ * it — the minified source is
+ * `self.ModuleFactory(self.Module||i), self.ModuleFactory = self.Module = void 0`
+ * — and ES module imports are cached, so on a second create the side effect does
+ * not re-run, the global is `undefined`, and it throws a bare "ModuleFactory not
+ * set."
+ *
+ * Measured, not reasoned about: `handWorker` asked for a cap-1 instance beside
+ * its cap-2 one and got exactly that, `interleaved` came back false, and the
+ * schedule fell back to the single-instance path that shipped before it.
+ * Caching the FILESET was tried first and changes nothing — the throw is inside
+ * `createFromOptions`, not inside `forVisionTasks`.
+ *
+ * A distinct loader URL per create is what makes the import miss the module
+ * cache and re-run. `wasmBinaryPath` is untouched, so the 8 MB of wasm is still
+ * fetched once and served from the HTTP cache after that; only the ~1 MB loader
+ * is re-imported.
+ *
+ * `benchInterleaved` could not have caught this and did not. It builds FOUR
+ * landmarkers and works, because it runs on the MAIN thread where `useModule` is
+ * false, tasks-vision injects a `<script>` tag, and re-running a classic script
+ * re-assigns the global every time. An instrument that runs somewhere else
+ * measures somewhere else — which is the whole reason `handTracker.step()`
+ * exists.
+ */
+let moduleModeCreates = 0
+
 export async function createLandmarker(
   { wasmBase, modelPath, numHands }: LandmarkerPaths,
   delegate: 'GPU' | 'CPU',
@@ -31,7 +67,11 @@ export async function createLandmarker(
   // bare "ModuleFactory not set." Measured: the offline video scan died on
   // exactly that when it inherited the worker's flag.
   const useModule = typeof document === 'undefined'
-  const fileset = await FilesetResolver.forVisionTasks(wasmBase, useModule)
+  let fileset: VisionFileset = await FilesetResolver.forVisionTasks(wasmBase, useModule)
+  if (useModule) {
+    const n = moduleModeCreates++
+    if (n > 0) fileset = { ...fileset, wasmLoaderPath: `${fileset.wasmLoaderPath}?take=${n}` }
+  }
   return HandLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath: modelPath, delegate },
     numHands,

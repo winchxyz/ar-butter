@@ -23,6 +23,24 @@ export interface TrackerStats {
   fps: number
   /** Frames skipped because the worker was still busy. */
   dropped: number
+  /**
+   * Whether the worker got its second landmarker. False means it is running
+   * one instance at cap 2 on every frame — what shipped before `handSchedule.ts`
+   * — either because `numHands` is 1 or because the machine would not build a
+   * second one.
+   */
+  interleaved: boolean
+  /** `numHands` of the instance the last result came from. See `handSchedule.ts`. */
+  cap: 1 | 2
+  /** Frames on which the cap-2 probe also ran. */
+  probes: number
+  /**
+   * Times the published instance changed. This is the quantity the design is
+   * careful about — every switch is 7-10 mm of disagreement injected into the
+   * aiming signal — so it is counted rather than assumed. It should track the
+   * number of times a second hand went up or came down, and nothing else.
+   */
+  capSwitches: number
 }
 
 /** Resolves asset URLs identically under `vite dev`, `vite build`, and file://. */
@@ -149,8 +167,10 @@ export function landmarkerPaths(numHands = 2): {
  * Against the step: 43.9 is over it and 21.0 is under. **This is the 2x the
  * renderer was being blamed for**, and it costs 0.6 ms of render to reach.
  *
- * NOT BUILT HERE, and both of its risks are now measured — `benchInterleaved`
- * in `videoScan.ts`, whose docblock carries the table.
+ * BOTH OF ITS RISKS ARE MEASURED — `benchInterleaved` in `videoScan.ts`, whose
+ * docblock carries the table — and it is BUILT: `handSchedule.ts` is the policy
+ * and `handWorker.ts` holds the two instances. That file is where the design
+ * lives now; what follows is the measurement that chose it.
  *
  * The COST risk is refuted. A cap-1 landmarker called one frame in twenty still
  * costs 22.9 ms against a 23.0 ms control, so the gaps do not lose it its
@@ -238,12 +258,20 @@ export class HandTracker {
   private windowStart = 0
   /** Media time of the last frame handed to the worker, for the rAF fallback. */
   private lastFrameTime = -1
+  /** The cap of the previous result, or null before the first one. */
+  private capSeen: 1 | 2 | null = null
+  /** Resolver for an in-flight `step()`. */
+  private stepResolve: (() => void) | null = null
 
   readonly stats: TrackerStats = {
     delegate: 'unknown',
     detectMs: 0,
     fps: 0,
     dropped: 0,
+    interleaved: false,
+    cap: 2,
+    probes: 0,
+    capSwitches: 0,
   }
 
   /**
@@ -272,6 +300,7 @@ export class HandTracker {
         const msg = e.data
         if (msg.type === 'ready') {
           this.stats.delegate = msg.delegate
+          this.stats.interleaved = msg.interleaved
           worker.onmessage = (ev: MessageEvent<WorkerOut>) => this.handleMessage(ev.data)
           resolve()
         } else if (msg.type === 'error') {
@@ -298,12 +327,20 @@ export class HandTracker {
     if (msg.type === 'error') {
       this.onError?.(msg.message)
       this.pending = false
+      this.settleStep()
       return
     }
     if (msg.type !== 'result') return
 
     this.pending = false
     this.stats.detectMs = msg.detectMs
+    // Counted from the SECOND result, not against `stats.cap`'s initial value:
+    // an interleaved worker's first frame comes from cap 1, and scoring that
+    // against a field initialised to 2 would report a switch nobody made.
+    if (this.capSeen !== null && msg.cap !== this.capSeen) this.stats.capSwitches++
+    this.capSeen = msg.cap
+    this.stats.cap = msg.cap
+    if (msg.probed) this.stats.probes++
     this.frameCount++
 
     const now = performance.now()
@@ -315,6 +352,8 @@ export class HandTracker {
     }
 
     this.onResult?.(msg.hands)
+    // After `onResult`, so a `step()` loop sees the same state the app does.
+    this.settleStep()
   }
 
   /**
@@ -347,14 +386,18 @@ export class HandTracker {
       this.frameHandle = schedule()
       return
     }
-    if (this.video.readyState < 2 || this.video.videoWidth === 0) {
-      this.frameHandle = schedule()
-      return
-    }
     if (!host.requestVideoFrameCallback && this.video.currentTime === this.lastFrameTime) {
       this.frameHandle = schedule()
       return
     }
+    this.submit()
+    this.frameHandle = schedule()
+  }
+
+  /** Hands the video's current frame to the worker. False if it could not. */
+  private submit(): boolean {
+    if (this.pending || !this.worker) return false
+    if (this.video.readyState < 2 || this.video.videoWidth === 0) return false
     this.lastFrameTime = this.video.currentTime
 
     this.pending = true
@@ -377,10 +420,70 @@ export class HandTracker {
       })
       .catch((err) => {
         this.pending = false
+        this.settleStep()
         this.onError?.(String(err))
       })
+    return true
+  }
 
-    this.frameHandle = schedule()
+  /**
+   * Push ONE frame through the worker and resolve when its result is back.
+   *
+   * The instrument that closes "it cannot be verified from here". `pump` rides
+   * `requestVideoFrameCallback`, which in a pane that does not composite fires
+   * once and then stops — measured, 45 s of replay with `detectMs` frozen at its
+   * first value and `dropped` still 0 — so every previous attempt to confirm
+   * anything about this tracker off a real screen stalled on the first frame.
+   * This drives the identical path (`createImageBitmap`, the postMessage, the
+   * worker's own schedule) off nothing but a promise, so a `for` loop is a feed.
+   *
+   * What it measures and what it does NOT. It exercises the SCHEDULE — which
+   * instance ran, which result was published, how often the probe fired — and
+   * inference cost. It is not a rate: `pump` drops frames that arrive mid-
+   * inference and this one waits for each, so it reports throughput on a feed
+   * that never overruns. A delivered rate still needs a 30 fps source and a
+   * window somebody can see; `stats.fps` is the only thing that measures it.
+   */
+  async step(timeoutMs = 5000): Promise<boolean> {
+    if (!this.running) return false
+    // `start()` kicks the pump, so on the first call a frame is normally already
+    // in flight and `submit()` would refuse. Wait that one out rather than
+    // returning a false the caller cannot act on — measured, this is exactly
+    // what a loop calling `step()` straight after `start()` hits, every time.
+    if (this.pending && !(await this.settled(timeoutMs))) return false
+
+    const done = this.settled(timeoutMs)
+    if (!this.submit()) {
+      this.settleStep()
+      return false
+    }
+    return done
+  }
+
+  /**
+   * Resolves when the next worker result lands, false on timeout.
+   *
+   * One resolver, so this assumes the caller is the only thing driving frames.
+   * It is: in a pane that composites, `pump` owns the feed and nobody calls
+   * `step`; in one that does not, rVFC has already stopped firing and `step` is
+   * the only source.
+   */
+  private settled(timeoutMs: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.stepResolve = null
+        resolve(false)
+      }, timeoutMs)
+      this.stepResolve = () => {
+        clearTimeout(timer)
+        this.stepResolve = null
+        resolve(true)
+      }
+    })
+  }
+
+  private settleStep(): void {
+    this.stepResolve?.()
   }
 
   stop(): void {

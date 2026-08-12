@@ -6,11 +6,21 @@
  * and results go back as transferred Float32Arrays, so nothing is structurally
  * cloned on the hot path.
  *
+ * It holds TWO landmarkers, one capped at a hand and one at two, and
+ * `handSchedule.ts` says which of them runs on each frame and which result is
+ * posted. The measurement behind that — a cap of two costs 43.9 ms with ONE
+ * hand in frame against 21.0 for a cap of one, which is the 15 Hz the owner
+ * played at — is in that file's docblock, and the policy is gated there because
+ * nothing in THIS file can be reached by a test: vitest has no DOM, no
+ * `ImageBitmap` and no MediaPipe. Keep it that way. Anything here that decides
+ * something belongs next door.
+ *
  * This is bundled as a CLASSIC worker (vite.config.ts -> worker.format: 'iife').
  * See the comment there before changing it.
  */
 import type { HandLandmarker } from '@mediapipe/tasks-vision'
 import { createLandmarker, flattenResult } from './landmarker'
+import { HandSchedule, type Cap, type FramePlan } from './handSchedule'
 
 export interface HandFrame {
   handedness: 'Left' | 'Right'
@@ -32,35 +42,94 @@ export type WorkerIn =
   | { type: 'frame'; bitmap: ImageBitmap; timestamp: number }
 
 export type WorkerOut =
-  | { type: 'ready'; delegate: 'GPU' | 'CPU' }
+  | { type: 'ready'; delegate: 'GPU' | 'CPU'; interleaved: boolean }
   | { type: 'error'; message: string }
-  | { type: 'result'; timestamp: number; detectMs: number; hands: HandFrame[] }
+  | {
+      type: 'result'
+      timestamp: number
+      detectMs: number
+      /** The `numHands` cap of the instance this result came from. */
+      cap: Cap
+      /** Whether the cap-2 probe also ran on this frame. */
+      probed: boolean
+      hands: HandFrame[]
+    }
 
 const ctx = self as unknown as {
   onmessage: ((e: MessageEvent<WorkerIn>) => void) | null
   postMessage: (msg: WorkerOut, transfer?: Transferable[]) => void
 }
 
-let landmarker: HandLandmarker | null = null
-/** detectForVideo demands strictly increasing timestamps or it silently stalls. */
+/** Capped at one hand. Carries the aiming stream whenever one hand is up. */
+let one: HandLandmarker | null = null
+/** Capped at two. The probe, and the primary once a second hand is found. */
+let two: HandLandmarker | null = null
+let schedule: HandSchedule | null = null
+
+/**
+ * detectForVideo demands strictly increasing timestamps or it silently stalls.
+ *
+ * One counter for both instances rather than one each, which is enough and is
+ * the simpler thing to be sure of: the values it hands out strictly increase, so
+ * the subsequence either instance actually sees strictly increases too. On a
+ * probe frame both are called with the SAME value, and each sees it once.
+ */
 let lastTimestamp = -1
+
+/** Every frame goes through the single instance — what shipped before. */
+const SINGLE: FramePlan = { primary: 2, probe: false }
 
 async function init(msg: Extract<WorkerIn, { type: 'init' }>): Promise<void> {
   let delegate: 'GPU' | 'CPU' = 'GPU'
+  const make = (numHands: number): Promise<HandLandmarker> =>
+    createLandmarker({ ...msg, numHands }, delegate)
+
   try {
-    landmarker = await createLandmarker(msg, 'GPU')
+    two = await make(2)
   } catch (gpuErr) {
     // Integrated GPUs and locked-down drivers do fail here. CPU is ~2x slower
     // but still fast enough, and a slow toy beats a broken one.
     console.warn('[handWorker] GPU delegate unavailable, falling back to CPU:', gpuErr)
     delegate = 'CPU'
-    landmarker = await createLandmarker(msg, 'CPU')
+    two = await make(2)
   }
-  ctx.postMessage({ type: 'ready', delegate })
+
+  // The second instance is an OPTIMISATION and is treated as one. If a machine
+  // will not give us two landmarkers — two sets of weights and, on the GPU
+  // delegate, two lots of device memory — the toy still works, at the rate it
+  // shipped at before. Failing the whole tracker to save 17 ms would be trading
+  // the product for the improvement.
+  if (msg.numHands >= 2) {
+    try {
+      one = await make(1)
+      schedule = new HandSchedule(2)
+    } catch (err) {
+      console.warn('[handWorker] second landmarker unavailable, running cap 2 only:', err)
+      one = null
+      schedule = null
+    }
+  } else {
+    // Nothing to schedule at a cap of one: `two` is the only instance and the
+    // plan below always names it. `HandSchedule(1)` would agree and cost a
+    // branch to ask.
+    schedule = null
+  }
+
+  ctx.postMessage({ type: 'ready', delegate, interleaved: schedule !== null })
+}
+
+/** Runs one instance and returns what it found, or `[]` if it threw. */
+function look(landmarker: HandLandmarker, bitmap: ImageBitmap, timestamp: number): HandFrame[] {
+  try {
+    return flattenResult(landmarker.detectForVideo(bitmap, timestamp))
+  } catch (err) {
+    ctx.postMessage({ type: 'error', message: String(err) })
+    return []
+  }
 }
 
 function detect(msg: Extract<WorkerIn, { type: 'frame' }>): void {
-  if (!landmarker) {
+  if (!two) {
     msg.bitmap.close()
     return
   }
@@ -69,18 +138,35 @@ function detect(msg: Extract<WorkerIn, { type: 'frame' }>): void {
   const timestamp = msg.timestamp <= lastTimestamp ? lastTimestamp + 1 : msg.timestamp
   lastTimestamp = timestamp
 
+  const plan = schedule && one ? schedule.plan() : SINGLE
   const t0 = performance.now()
-  let hands: HandFrame[] = []
+  let primary: HandFrame[] = []
+  let probe: HandFrame[] | null = null
   try {
-    hands = flattenResult(landmarker.detectForVideo(msg.bitmap, timestamp))
-  } catch (err) {
-    ctx.postMessage({ type: 'error', message: String(err) })
+    // The primary goes FIRST on a probe frame. Both results are posted together
+    // either way, so this buys no latency — it is so that a throw in the probe
+    // cannot cost the player the frame they are aiming with.
+    primary = look(plan.primary === 1 ? one! : two, msg.bitmap, timestamp)
+    if (plan.probe) probe = look(two, msg.bitmap, timestamp)
   } finally {
     msg.bitmap.close()
   }
+  const detectMs = performance.now() - t0
+
+  const source =
+    schedule?.settle(plan, { primary: primary.length, probe: probe?.length ?? null }, t0) ??
+    'primary'
+  const hands = source === 'probe' ? probe! : primary
 
   ctx.postMessage(
-    { type: 'result', timestamp, detectMs: performance.now() - t0, hands },
+    {
+      type: 'result',
+      timestamp,
+      detectMs,
+      cap: source === 'probe' ? 2 : plan.primary,
+      probed: plan.probe,
+      hands,
+    },
     hands.flatMap((h) => [h.landmarks.buffer, h.world.buffer]),
   )
 }

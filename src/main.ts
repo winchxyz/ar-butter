@@ -1763,6 +1763,47 @@ if (import.meta.env.DEV) {
        * separates "the tracker is starved" from "the tracker is fed slowly".
        */
       trackerStats: () => (tracker ? { ...tracker.stats, width: tracker.inferenceWidth } : null),
+      /**
+       * Push `n` frames through the tracker off a promise instead of off
+       * `requestVideoFrameCallback`, and report what the schedule did with them.
+       *
+       * This is the instrument the `numHands` work was blocked on. `pump` rides
+       * rVFC, which in a pane that does not composite fires once and stops, so
+       * the real path could not be run at all from a headless session — 45 s of
+       * replay with `detectMs` frozen at its first value. `HandTracker.step`
+       * drives the identical path off nothing but a promise.
+       *
+       * `caps` is the histogram of which instance published, `probes` the
+       * frames the cap-2 probe also ran on, and `capSwitches` the times the
+       * published instance changed — the quantity `handSchedule.ts` is careful
+       * about, since every switch is 7-10 mm of disagreement in the aiming
+       * signal. `meanMs` is inference cost, NOT a rate: this waits for each
+       * frame where `pump` would drop it, so nothing here overruns. A delivered
+       * rate still needs a 30 fps source and a window somebody can see.
+       */
+      trackerStep: async (n = 30) => {
+        if (!tracker) return null
+        const before = { ...tracker.stats }
+        const caps: Record<number, number> = { 1: 0, 2: 0 }
+        const costs: number[] = []
+        let ran = 0
+        for (let i = 0; i < n; i++) {
+          if (!(await tracker.step())) break
+          ran++
+          caps[tracker.stats.cap] = (caps[tracker.stats.cap] ?? 0) + 1
+          costs.push(tracker.stats.detectMs)
+        }
+        costs.sort((a, b) => a - b)
+        return {
+          ran,
+          interleaved: tracker.stats.interleaved,
+          caps,
+          probes: tracker.stats.probes - before.probes,
+          capSwitches: tracker.stats.capSwitches - before.capSwitches,
+          meanMs: +(costs.reduce((a, b) => a + b, 0) / Math.max(1, costs.length)).toFixed(2),
+          medianMs: +(costs[costs.length >> 1] ?? 0).toFixed(2),
+        }
+      },
       /** Set the inference bitmap width live, so one page can sweep it. */
       trackerWidth: (px: number) => {
         if (tracker) tracker.inferenceWidth = px
