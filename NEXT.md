@@ -56,6 +56,60 @@ under load (0.451 ms before fatigue, so +9 %); 0.167 ms to skin 5,883 core verts
 
 ---
 
+## 0a. The genre change, built — and the two things it leaves open
+
+The owner decided on 2026-08-12 that the product is a studio scene, not a
+composite over the player's room: butter on a table seen from above, the webcam
+a service inset in a corner, the player's hands drawn into the scene. Built
+2026-08-13. Read `HANDOFF.md` for the decision; this is what it cost and what
+it did not cover.
+
+**What shipped.** Choosing hands opens the table (`A` still goes to the room).
+The shot is 45° above the table at 0.242 m on the **same measured lens the room
+uses** — that unification is the point, because a studio with its own field of
+view is how the drawn hand came to be a third of the butter's size with nothing
+failing. The table plane went 0.5 → 1.2 m so its corners leave the picture. The
+solid hand moved out of the camera panel onto `#hand-layer`, a full-viewport
+canvas that draws in **both** modes; the panel keeps the wireframe at 240 px,
+which is the right picture for "am I tracked" and the wrong one for "where am I
+reaching".
+
+**Measured, end to end through the shipped drawing, with a recorded hand:**
+
+| | old studio shot | now |
+|---|---|---|
+| butter : hand, on screen | 4.05 | **1.79** |
+| butter, % of viewport width | 88 | **38.7** |
+| `look()` p5–p95 (gate 90) | 93.7 | **97.7** |
+| `look()` contact (gate 40) | **10.0** | **62.1** |
+| hand painted, % of viewport | 2.98 | 2.98 (unchanged — it is NDC-mapped) |
+
+The drawn fingertip lands on the pixel the contact is computed at, and that is
+now gated twice: as arithmetic in `handSkeleton.test.ts`, and as alpha sampled
+off the live layer by `__butter.drawHands`.
+
+**Open, and both are honest consequences rather than bugs.**
+
+1. **The size gesture is unreachable in the mode that ships.** `distanceForPalm`
+   and the summon dwell are the size knob, and `applyObjectDistance` is a no-op
+   outside the room — so the shot's 1.5 is fixed and "поставить масло дальше или
+   ближе" has no expression on the table. The mechanism it needs is not the same
+   one: in the room the OBJECT moves along the view axis, and on a table that
+   lifts it off the table. Moving the table with it, or dollying the locked-off
+   camera, are the two candidates and they are not equivalent — the camera one
+   is a motion-sickness vector in a toy whose audience is trying to relax.
+2. **"Filling most of the screen" is still not what it does, and cannot be for
+   this stick.** The genre sentence asks for a screen-filling slab AND hands on
+   the table beside it. A real hand spans 22–25 % of the frame; a 115 mm stick
+   filling 70 % of that frame is a size ratio of 3.0, and the caliper is dead by
+   2.0 because a hand cannot straddle something wider than itself (the sweep is
+   above `SIZE_NEAR_M`). 1.5 is the peak and 1.8 is the top of the band. Going
+   past it needs a **bigger object** — a block rather than a domestic stick —
+   or the thumb-against-palm grip §4 already names, not a nearer camera. That
+   is a product decision and it is the owner's.
+
+---
+
 ## 0. The ten-second coat — measured, split and fixed
 
 HANDOFF's item 2 was "the coating is a ten-second resource and then the toy is
@@ -394,11 +448,35 @@ Still open, and the first one is a decision rather than a task:
   vignette with it. Reopen only with an alpha-correct chain, and weigh it
   against the fact that AO on a 1 mm crack gap is invisible against a live
   camera image anyway.
-- **The contact-darkening gate is stale, not failing.** It reads 10.2 against a
-  gate of 40 because the shipped configuration floats at zero gravity, measured
-  13 mm clear of the tray. There is no contact to cast a shadow into.
-- **The backdrop is a flat constant colour** meeting a hard tray edge 69 % up
-  the frame. Only visible in the studio mode now, which is the debug view.
+- **~~The contact-darkening gate is stale, not failing.~~ REFUTED, and it was
+  measuring the camera.** The claim here — and in `HANDOFF.md` — was that it
+  reads 10.2 against a gate of 40 because the object floats 13 mm clear of the
+  tray, so there is no contact to cast a shadow into. The float is real
+  (`trayYFor` puts the tray at −31.4 mm under a body whose underside is at
+  −18.4 mm; measured live, not inferred). It is not what the gate was reading.
+  Swept live at a fixed distance, changing nothing but the eye's elevation:
+
+  | elevation | p5–p95 | contact |
+  |---|---|---|
+  | 12 (as shipped) | 93.7 | **10.0** |
+  | 30 | 99.1 | 65.3 |
+  | 45 | 98.0 | 65.0 |
+  | 60 | 96.8 | 63.7 |
+  | 75 | **71.6** | 63.0 |
+  | 88 | **33.0** | 62.1 |
+
+  Same float at every row. The shadow was always being cast; from 12° the
+  object stood between the camera and its own shadow and hid it. Habit 4, and
+  the gate was right for three months while the explanation beside it was
+  wrong. The other half of the sweep is new: past 60° the form gate collapses,
+  because the overhead softbox lights the top face flat and a top-down view
+  sees nothing else. **"Seen from above" has a ceiling as well as a floor.**
+  The studio now stands at 45° and both gates pass — 97.7 and 62.1.
+- **~~The backdrop is a flat constant colour~~ meeting a hard tray edge 69 % up
+  the frame. Gone with the genre change:** the studio looks down at the table
+  and never sees a horizon, and the tray is 1.2 m so its own corners are
+  outside the picture. The background colour is still there and is now only
+  ever seen past the table's far edge in `angles()`.
 
 ### The authored model — its shape is in, the asset is not
 

@@ -28,6 +28,39 @@
       #scene { z-index: 2; }
 
       /*
+       * The player's hands, drawn INTO the scene, over the butter and the
+       * table. Since the genre changed this is the primary feedback channel:
+       * the webcam is a corner inset now, so nothing else on screen says where
+       * the player is reaching.
+       *
+       * MIRRORED, and that transform is load-bearing rather than cosmetic.
+       * `SceneHands` paints at ((1 - ndc.x) / 2) * w and this flips it back to
+       * ((ndc.x + 1) / 2) * w, which is where `HandContactMapper.onPlane` puts
+       * the contact for the same landmark. Drop the mirror and the drawn hand
+       * moves to the other side of the screen while the physics stays put.
+       *
+       * Above `#scene`, because the whole reason it is drawn is aiming and the
+       * object would hide it at exactly the moment of contact. Below `#hud` and
+       * `#record-hint`, which follow it in the document at the same z-index.
+       *
+       * NO VISIBILITY RULE, deliberately, and no class the script toggles. An
+       * empty canvas is already invisible, so `SceneHands` shows and hides the
+       * hand by drawing or clearing it. This project has lost the drawn hand to
+       * a stylesheet once already — the whole of `docs/CAMERA-01.md` Q1 is that
+       * story — and the cheapest way not to lose it again is to leave CSS with
+       * no say in whether it appears.
+       */
+      #hand-layer {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 3;
+        pointer-events: none;
+        transform: scaleX(-1);
+      }
+
+      /*
        * Camera preview. The whole point is that the player can SEE what is
        * tracked — without it, a hand that is out of frame, badly lit or simply
        * not detected is indistinguishable from a toy that is broken, which is
@@ -90,9 +123,23 @@
       }
       /* The room, under the butter. */
       #camera-panel.ar video { z-index: 1; }
-      /* The hand the simulation has, over it. Translucent, so the wax still
-         reads through the fingers — the crackle is what the player came for. */
-      #camera-panel.ar #camera-overlay { z-index: 3; }
+      /*
+       * No wireframe at full bleed. It used to be `display: none` here on the
+       * argument that a player looking at their own hands does not need one
+       * over the top, and that argument was measured wrong — `docs/CAMERA-01.md`
+       * Q1 scanned both recordings and the panel appears on none of them, while
+       * the report was "до сих пор целиться нормально невозможно".
+       *
+       * It is `display: none` again, and this is not that regression coming
+       * back. What answered the complaint was drawing the hand the SIMULATION
+       * has, and `#hand-layer` now draws exactly that, full-screen, in both
+       * modes — so the aiming aid is unconditional where it used to depend on
+       * being in the room. What is hidden here is the 21-joint wireframe
+       * blown up to 1280 px, which is the noise the original argument was
+       * about. If you ever find no hand drawn in the room, look at
+       * `#hand-layer` and `SceneHands`, not at this line.
+       */
+      #camera-panel.ar #camera-overlay { display: none; }
       #camera-panel.ar #camera-hint {
         z-index: 3;
         background: none;
@@ -286,6 +333,7 @@
   <body>
     <div id="stage">
       <canvas id="scene"></canvas>
+      <canvas id="hand-layer"></canvas>
       <div id="camera-panel" hidden>
         <video id="camera-video" playsinline muted></video>
         <canvas id="camera-overlay"></canvas>

@@ -32,16 +32,30 @@ npm run dev        # http://127.0.0.1:5173
 | `R` | fresh stick |
 | `M` | mute |
 | `F` | toggle hands / mouse (only once the camera has started; the camera stays on) |
-| `A` | augmented room / studio (hands mode only) |
+| `A` | studio table / augmented room (hands mode only) |
 | `V` | start / stop recording — saves an mp4 with the sound in it |
 | `S` | cycle how much of the shell clings: coating default → 0% → 50% → 85% → 100% |
 
 ### With your hands
 
-Choosing hands puts the butter in **your own room**: the webcam image fills the
-frame and the stick is composited over it. **Open your palm to the camera and
-hold it for half a second** — the butter arrives at your middle knuckle. Until
-then there is nothing there to touch.
+Choosing hands puts the butter **on a table, seen from above**, filling the
+middle of the screen. The webcam is a small inset in the corner, and **your
+hands are drawn into the scene** — the same twenty capsules the physics
+collides with, at the same radii, laid over the table where the simulation
+believes your fingers are. That drawing is the aiming aid, not a decoration:
+with the camera in a corner it is the only thing on screen that says where you
+are reaching.
+
+`A` puts the butter in **your own room** instead: the webcam image fills the
+frame and the stick is composited over it. There, **open your palm to the
+camera and hold it for half a second** — the butter arrives at your middle
+knuckle, and until then there is nothing there to touch. On the table it is
+already in front of you.
+
+The table was the debug view until 2026-08-12 and the room was the product;
+that is the other way round now, by the owner's decision. The table also
+measures better on the one gate that reads the shot — contact darkening 62
+against the room's 10, because a room has no surface to receive a shadow.
 
 While the webcam is on there is a red dot in the top-left corner saying so, with
 a **Turn camera off** button beside it. That button stops the camera itself, not
@@ -256,9 +270,17 @@ Two things worth knowing, both measured by sweeping live rather than guessed:
 - **Raising the key COMPRESSES the range.** Past about 1.0 it pushes the lit face
   into the top of the curve: 2.1 gave 78.9 levels, 3.0 gave 45.4.
 
-Result against the research's acceptance gates: p5–p95 **10.1 → 93.1** (gate 90),
-contact darkening **1 → 72.5** levels (gate 40). `__butter.look()` measures both,
+Result against the research's acceptance gates: p5–p95 **10.1 → 97.7** (gate 90),
+contact darkening **1 → 62.1** levels (gate 40). `__butter.look()` measures both,
 so this is a number that can be regressed rather than an opinion.
+
+The contact figure is the one to be careful with, because it spent months
+reading **10.2** in the shot that shipped and being explained away as "the
+object floats 13 mm clear of the tray, so there is no contact". It floats, and
+that was not the reason: the eye stood 12.8° above the table and the object hid
+its own shadow. Raising it to 45° reads 62 with the same float. A fourth
+lighting sweep would never have found that — see `STUDIO_ELEVATION` in
+`src/render3d/scene.ts` for the elevation sweep that did.
 
 ### Rendering — `src/render3d/`
 

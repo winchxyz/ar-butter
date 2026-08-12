@@ -25,6 +25,15 @@ a corner**, and the player's hands drawn **into the scene, on the table**, as
 virtual hands. The camera filling the frame was a testing arrangement, not the
 product.
 
+**It is built, as of 2026-08-13.** Choosing hands opens the table; `A` still
+goes to the room. The shot stands 45° above the table at 0.242 m on the same
+measured lens the room uses (`STUDIO_ELEVATION`, `STUDIO_DISTANCE` in
+`scene.ts`), the table is 1.2 m so its edges are outside the picture, and the
+hands are drawn full-viewport by `SceneHands` in `handOverlay.ts` — in BOTH
+modes, so switching rooms can no longer take the aiming aid away. Measured
+end to end through the shipped drawing, with a recorded hand: butter-to-hand
+on screen **4.05 → 1.79**, and `look()` **93.7/10.0 → 97.7/62.1**.
+
 Three consequences, because they invalidate work rather than merely redirecting
 it. **Framing is now direction, not measurement**: `AR_DISTANCE` and
 `AR_HORIZONTAL_FOV` were a measured claim about the player's webcam and are
@@ -33,10 +42,13 @@ butter big" is a camera decision rather than the object-translation problem it
 was. **The drawn hand is promoted from debug overlay to the primary feedback
 channel** — with the camera in a corner the player cannot see their own hands on
 the object, so the virtual hand is the only thing that says where they are
-reaching. And the studio mode this needs **already exists** behind `A`, with a
-tray, a backdrop and its own lighting, and it measures better than the room did
-(contact darkening 72.5 against 10.2, because a room has nothing to receive a
-shadow).
+reaching. And the studio mode this needs **already existed** behind `A`, with a
+tray, a backdrop and its own lighting, and it measures better than the room does
+(contact darkening 62.1 against 10.2, because a room has nothing to receive a
+shadow). **The 72.5 this file quoted was mine and was wrong** — it is a figure
+from a lighting sweep in `scene.ts`, not a reading of the shipped studio, which
+measured 10.2 exactly like the room until the eye was raised. Do not take a
+number out of a comment and quote it as the state of the build.
 
 What did NOT change: the material. `docs/RESEARCH-06-squish-material.md` holds
 regardless of where the camera stands.
@@ -73,10 +85,15 @@ invisible in the metrics.
 a fix and a gate in the same chat, not written up for later.
 
 **4. Check the metric, not just the code.** A failing gate is very often
-measuring the wrong thing. The contact-shadow gate reads 10 against a bound of
-40, and that is correct — the shipped object floats 13 mm clear of the tray, so
-there is no contact to shadow. Moving a gate is allowed; moving one without
-saying why in the file is not.
+measuring the wrong thing — and so is a confident explanation of why it fails.
+The contact-shadow gate read 10 against a bound of 40 for months, and this file
+said that was correct because the shipped object floats 13 mm clear of the tray
+so there is no contact to shadow. **Refuted on 2026-08-13.** The float is real
+and measures 13.0 mm; the gate was reading the CAMERA. Nothing changed but the
+eye's elevation, 12° to 45°, and the same floating object read 65. The shadow
+was always cast, and from 12° the object stood between the camera and it. An
+explanation that accounts for a number is not a measurement of it. Moving a
+gate is allowed; moving one without saying why in the file is not.
 
 **5. Comments carry the measurement, not the intent.** Constants in this codebase
 sit next to the sweep that chose them and, where it happened, the value that was

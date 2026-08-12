@@ -34,7 +34,7 @@ import { fistArm, handOpenness, OPENNESS } from './input/handPose'
 import { estimateGrain, estimateRoomLight } from './input/roomLight'
 import { LANDMARK_COUNT, LM } from './input/landmarks'
 import { HandInputModel } from './input/handModel'
-import { HandOverlay } from './input/handOverlay'
+import { HandOverlay, SceneHands } from './input/handOverlay'
 import { HandTracker, landmarkerPaths } from './input/handTracker'
 import { scanVideo } from './input/videoScan'
 import type { InputFrame } from './core/types'
@@ -191,6 +191,14 @@ const overlay = new HandOverlay(
   document.getElementById('camera-overlay') as HTMLCanvasElement,
   document.getElementById('camera-hint') as HTMLElement,
 )
+/**
+ * The hands, drawn into the scene rather than into the corner.
+ *
+ * Separate from `overlay` because they answer different questions at different
+ * sizes — "am I tracked" at 240 px against "where am I reaching" at full
+ * viewport. See the class header.
+ */
+const sceneHands = new SceneHands(document.getElementById('hand-layer') as HTMLCanvasElement)
 /** Last sampled input, kept so the overlay can draw it after the physics loop. */
 let lastFrame: InputFrame | null = null
 let tracker: HandTracker | null = null
@@ -229,10 +237,18 @@ let handRotating = false
 /**
  * Augmented: the butter lives in the player's own room, over the camera image.
  *
- * On by default the moment hands are chosen, because it is the whole point of
- * using hands — squishing something that appears to be in front of you is a
- * different act from steering an object in a box somewhere else. `A` toggles
- * back to the studio.
+ * OFF by default since the genre changed, and it used to be the opposite. The
+ * argument for on-by-default was that squishing something which appears to be
+ * in front of you is a different act from steering an object in a box; the
+ * owner's decision is that the product is the box — a studio table seen from
+ * above, with the webcam a service inset in the corner and the player's hands
+ * drawn into the scene. The camera filling the frame was a testing
+ * arrangement.
+ *
+ * `A` still toggles into the room, and nothing about the room was removed: it
+ * measures worse on the one gate that reads the shot (contact darkening 10
+ * against the table's 62, because a room has no surface to receive a shadow)
+ * and it is the mode every number in `docs/CAMERA-01.md` was taken in.
  */
 let augmented = false
 /** Has the butter been called into the room yet? */
@@ -273,6 +289,11 @@ window.addEventListener('keydown', (e) => {
     audio.setMuted(muted)
   } else if (key === 'f' && tracker) {
     mode = mode === 'camera' ? 'mouse' : 'camera'
+    // The drawn hand follows what is DRIVING the object, not whether the camera
+    // is on: `F` leaves the stream running deliberately, and a hand painted
+    // over the scene while the mouse has the object would be pointing at
+    // nothing.
+    sceneHands.setVisible(mode === 'camera')
   } else if (key === 'a' && mode === 'camera') {
     setAugmented(!augmented)
   } else if (key === 'v') {
@@ -718,8 +739,14 @@ let lastBoundAspect = 0
 
 function applyRoomBounds(): void {
   const cam = scene.camera
-  // The camera sits on the z axis looking down it, so the gap between its own z
-  // and the turntable's IS the distance to the object's plane. It used to be
+  // ROOM ONLY, and the line below is why rather than a preference. The camera
+  // sits on the z axis looking down it, so the gap between its own z and the
+  // turntable's IS the distance to the object's plane. That stopped being true
+  // in the studio when the eye went up to 45 degrees: there `position.z` is
+  // 0.171 where the distance is 0.242, and a wall derived from it would stand
+  // 29 % too close. The studio has its own fixed walls in `setAugmented`.
+  //
+  // It used to be
   // `cam.position.z` alone, which was the same number while the object could
   // only ever be at z = 0; with a size knob that moves it, a wall derived from
   // the lens's own distance would stand at the wrong width the moment the player
@@ -735,12 +762,15 @@ function setAugmented(on: boolean): void {
   augmented = on
   scene.setAugmented(on)
   cameraPanel.classList.toggle('ar', on)
-  // The room draws the SOLID hand — the twenty capsules the physics collides
-  // with — where it used to draw nothing at all. The corner panel keeps the
-  // wireframe: at 240 px a filled hand is a blob.
-  overlay.room = on
+  // Nothing to say about the hand here any more, and that is the point: the
+  // solid hand is drawn by `sceneHands` over the whole viewport in BOTH modes,
+  // so switching rooms cannot take the aiming aid away. It used to be a
+  // property of the room.
   // No floor and much wider walls: the room is the player's, and the visible
-  // frame is 577 mm across rather than the studio's 165 mm.
+  // frame is 817 mm across rather than the table's 330 mm. Both of those used
+  // to be different numbers here — 577 and 165 — and both were stale; the room
+  // was re-measured off the recordings and the table now reads the same lens
+  // at a nearer plane.
   if (!on) {
     scene.setGrain(0)
     prevRoomPixels = null
@@ -1276,6 +1306,11 @@ function frame(now: number): void {
 
   if (mode === 'camera' && lastFrame) {
     overlay.draw(lastFrame.hands, tracking, scene.aspect)
+    // The same landmarks again, at scene scale and over the object. Drawn from
+    // `lastFrame.hands` rather than from the mapper's contacts on purpose: this
+    // is the whole hand, twenty capsules of it, and the contacts are the subset
+    // of it that happens to be touching.
+    sceneHands.draw(lastFrame.hands, scene.aspect)
     // The gesture is only discoverable if it is written down. Progress rather
     // than a static line, so a hand that is open but not open ENOUGH — or that
     // keeps drifting closed — tells the player which of the two it is.
@@ -1332,6 +1367,7 @@ function frame(now: number): void {
     scene.setCursors(pts, cols, scales)
   } else {
     scene.setCursors([], [], [])
+    sceneHands.clear()
   }
 
   if (recorder.recording && recordHint.textContent?.startsWith('● REC')) {
@@ -1408,9 +1444,11 @@ async function startCamera(): Promise<void> {
   mode = 'camera'
   // Show the player what the camera sees. Without this, "no hand detected",
   // "hand out of frame" and "tracking fine but aimed elsewhere" are the same
-  // experience: nothing happens and there is no way to tell why.
+  // experience: nothing happens and there is no way to tell why. A corner
+  // inset now, not the whole frame — see `augmented`.
   overlay.attach(camera.video)
-  setAugmented(true)
+  sceneHands.setVisible(true)
+  setAugmented(false)
   showCameraStatus(true)
   begin()
 }
@@ -1471,6 +1509,9 @@ function stopCamera(): void {
   // longer exists, so leaving it on would put the butter over a frozen frame.
   setAugmented(false)
   overlay.detach()
+  // A hand left painted over the scene after the camera is off is the same
+  // class of lie the camera chip exists to prevent.
+  sceneHands.setVisible(false)
   cameraPanel.hidden = true
   showCameraStatus(false)
   startCameraBtn.disabled = false
@@ -1576,6 +1617,45 @@ if (import.meta.env.DEV) {
       mapHands: (frame: InputFrame) =>
         handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect, performance.now()),
       /**
+       * Paint a frame's hands onto the scene layer and report where they landed.
+       *
+       * The hand layer is a 2D canvas over the WebGL one, so `capture()` and
+       * `angles()` cannot see it — they read the renderer's framebuffer and the
+       * hand is not in it. Without this, the one drawing whose whole job is to
+       * agree with the physics is the one drawing no measurement can reach, in
+       * a project whose most expensive bug was a picture that had quietly
+       * stopped being drawn at all.
+       *
+       * Returns the painted extent and each fingertip's position in SCREEN
+       * pixels — the mirror already applied, so these are directly comparable
+       * with a contact point projected through `scene.camera`.
+       */
+      drawHands: (frame: InputFrame) => {
+        sceneHands.setVisible(true)
+        sceneHands.draw(frame.hands, scene.aspect)
+        const layer = document.getElementById('hand-layer') as HTMLCanvasElement
+        const w = layer.width
+        const h = layer.height
+        const ctx = layer.getContext('2d')
+        let painted = 0
+        if (ctx && w > 0 && h > 0) {
+          const px = ctx.getImageData(0, 0, w, h).data
+          for (let i = 3; i < px.length; i += 4) if (px[i]! > 8) painted++
+        }
+        const TIP_LM = [4, 8, 12, 16, 20] as const
+        return {
+          canvas: [w, h],
+          paintedPx: painted,
+          paintedFraction: w && h ? +(painted / (w * h)).toFixed(5) : 0,
+          tips: frame.hands.map((hand) =>
+            TIP_LM.map((lm) => {
+              const sx = hand.points[lm * 2]! / Math.max(scene.aspect, 0.001)
+              return [+(((sx + 1) / 2) * w).toFixed(2), +(((1 - hand.points[lm * 2 + 1]!) / 2) * h).toFixed(2)]
+            }),
+          ),
+        }
+      },
+      /**
        * What the gesture layer has been deciding, as numbers.
        *
        * The counterpart of `look()` for the hands: vitest here has no DOM, no
@@ -1662,6 +1742,12 @@ if (import.meta.env.DEV) {
         tracker.onError = (msg) => console.warn('[tracker]', msg)
         await tracker.start()
         mode = 'camera'
+        sceneHands.setVisible(true)
+        // The ROOM, deliberately, while the product now opens in the studio.
+        // This harness exists to reproduce `docs/CAMERA-01.md`, and every
+        // number in that file was taken with the webcam full-bleed. Replaying
+        // those clips into the table shot would compare two different products
+        // and quietly retire the baseline.
         setAugmented(true)
         trace.clear()
         begin()

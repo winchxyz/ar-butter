@@ -416,22 +416,85 @@ describe('the hand is drawn in the mode that ships', () => {
     // rule, and no test in this repo reads CSS — so the drawing code was
     // correct, green and invisible at the same time. This is a text gate on the
     // one file that can do that again.
+    //
+    // IT MOVED. The solid hand used to be painted onto the camera panel's own
+    // overlay, so the rule to watch was the room's `display: none` on it. Since
+    // the genre change it is painted onto `#hand-layer`, a full-viewport canvas
+    // that draws in BOTH modes — because with the webcam demoted to a corner
+    // inset there is nothing else on screen saying where the player is
+    // reaching, and a hand that depends on which room you are in is exactly the
+    // conditional this test exists to forbid.
     const html = readFileSync('index.html', 'utf8')
-    expect(html).not.toMatch(/#camera-panel\.ar\s+#camera-overlay\s*\{[^}]*display:\s*none/)
+    // Comments stripped first. This file explains at length what the rules are
+    // for, and every selector named in that prose would otherwise read as a
+    // rule — the check below found itself matching a sentence.
+    const css = html.replace(/\/\*[\s\S]*?\*\//g, '')
+    const layer = /#hand-layer\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(layer).not.toBe('')
+    expect(layer).not.toMatch(/display:\s*none/)
+    expect(layer).not.toMatch(/visibility:\s*hidden/)
+    // And nothing may re-hide it under a class or a mode either. `SceneHands`
+    // shows and hides by drawing or clearing; an empty canvas is invisible on
+    // its own and the stylesheet is kept out of the decision entirely.
+    for (const [, body] of css.matchAll(/#hand-layer[^{}]*\{([^}]*)\}/g)) {
+      expect(body).not.toMatch(/display:\s*none|visibility:\s*hidden/)
+    }
 
-    // And the layering, which is the other way to lose it: the video belongs
-    // under the object's canvas and the hand over it, so the panel must not
-    // form a stacking context that traps both on one side of `#scene`.
+    // The mirror is load-bearing, not cosmetic. `solidHandGeometry` paints at
+    // ((1 - ndc.x) / 2) * w and this flips it to ((ndc.x + 1) / 2) * w, which
+    // is where `onPlane` puts the contact for the same landmark. Without it the
+    // drawn hand is on the wrong side of the screen and the physics is not.
+    expect(layer).toMatch(/transform:\s*scaleX\(-1\)/)
+
+    // And the layering, which is the other way to lose it: the hand belongs
+    // over the object's canvas, or the butter hides it at the moment of
+    // contact. The panel must still not form a stacking context, so its video
+    // can sit under `#scene` while the panel itself is full bleed.
     const z = (selector: string): number => {
       const rule = new RegExp(`${selector}\\s*\\{[^}]*?z-index:\\s*(\\d+)`, 's').exec(html)
       return rule ? Number(rule[1]) : NaN
     }
     expect(z('#camera-panel\\.ar video')).toBeLessThan(z('#scene'))
-    expect(z('#camera-panel\\.ar #camera-overlay')).toBeGreaterThan(z('#scene'))
-    // Verified in a browser: panel z-index `auto`, video 1, #scene 2, overlay 3,
-    // and nothing else on the panel (opacity, transform, filter, contain,
-    // isolation) forcing a context.
+    expect(z('#hand-layer')).toBeGreaterThan(z('#scene'))
+    // Verified in a browser: panel z-index `auto`, video 1, #scene 2, hand
+    // layer 3, and nothing else on the panel (opacity, transform, filter,
+    // contain, isolation) forcing a context.
     expect(/#camera-panel\.ar\s*\{[^}]*z-index/s.test(html)).toBe(false)
+  })
+
+  it('draws the hand exactly where the contact for it is computed', () => {
+    // The alignment claim, as arithmetic. `HandContactMapper.onPlane` raycasts
+    // through NDC (sx / aspect, sy); the drawing maps the same landmark to
+    // ((1 - sx / aspect) / 2) * w and the canvas mirrors it. Those compose to
+    // the screen position of that NDC, which is why this needs no calibration
+    // in either mode and at any window shape.
+    //
+    // This gates the CONVENTION, not just the result, and that is deliberate.
+    // Painting unmirrored and dropping `scaleX(-1)` from the CSS would put the
+    // hand in the same place and fail here anyway — which is the behaviour
+    // wanted, because the composition of the two is written down in exactly
+    // three places (this test, the class header, the stylesheet) and somebody
+    // changing it has to come and say so in all of them.
+    const hand = stageHand(OPEN.h)
+    const capsules = solidHandGeometry(hand, VIEW.w, VIEW.h, ASPECT)
+    expect(capsules.length).toBe(HAND_BONES.length)
+    for (let b = 0; b < HAND_BONES.length; b++) {
+      const bone = HAND_BONES[b]!
+      const drawn = capsules[b]!
+      for (const [lm, paintedX, paintedY] of [
+        [bone.a, drawn.ax, drawn.ay],
+        [bone.b, drawn.bx, drawn.by],
+      ] as const) {
+        const ndcX = hand.points[lm * 2]! / ASPECT
+        const ndcY = hand.points[lm * 2 + 1]!
+        // The mirror is applied by the browser, so what lands on screen is
+        // `w - painted`. It must equal the screen position of the NDC the
+        // raycast uses; screen y runs the other way from NDC y and carries no
+        // mirror at all.
+        expect(VIEW.w - paintedX).toBeCloseTo(((ndcX + 1) / 2) * VIEW.w, 6)
+        expect(paintedY).toBeCloseTo(((1 - ndcY) / 2) * VIEW.h, 6)
+      }
+    }
   })
 
   it('draws the same twenty capsules the physics collides with', () => {

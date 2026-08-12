@@ -1,4 +1,18 @@
 /**
+ * The two pictures of the player's hands, and they are not the same picture.
+ *
+ * `SceneHands` draws the hand the SIMULATION has, full-viewport, over the
+ * table — the twenty capsules the physics collides with, at the same radii, in
+ * the coordinates the contacts are computed in. That is the aiming aid, and
+ * since the genre change it is the primary feedback channel: the webcam is a
+ * corner inset, so nothing else says where the player is reaching.
+ *
+ * `HandOverlay` is that corner inset — the camera preview and the wireframe
+ * skeleton over it, answering "am I tracked" rather than "where am I reaching".
+ * Its header follows.
+ *
+ * ---
+ *
  * The camera preview and the skeleton drawn on it.
  *
  * This exists because of one report: "I tried squeezing the butter through the
@@ -110,26 +124,151 @@ export function handDrawnPixels(capsules: readonly DrawnCapsule[], w: number, h:
   return hits * step * step
 }
 
-export class HandOverlay {
+/**
+ * The hand the simulation has, painted into a 2D context.
+ *
+ * Twenty capsules, drawn with round line caps — which IS a capsule, a segment
+ * swept by a circle — so the picture and `solveContacts` are the same shape and
+ * cannot drift apart. Radii come from `BONE_RADIUS` against this hand's own
+ * palm length in pixels, exactly as `handContacts.ts` sizes them against the
+ * same distance in metres.
+ *
+ * Two passes, dark under light, because a single stroke over a live camera
+ * image is invisible against half the kitchens it will be seen in, and over a
+ * lit table it is invisible against the butter.
+ *
+ * What this CANNOT show, and the player should not be led to expect: depth.
+ * Every bone here is flat in the screen plane, which is exactly what the
+ * physics believes too — see the header of `handSkeleton.ts`. A hand held in
+ * front of the butter and a hand held level with it draw identically.
+ *
+ * A free function rather than a method on `HandOverlay`, where it used to live:
+ * exactly one surface paints it — the full-screen `SceneHands` layer — and that
+ * surface is not the camera panel. Keeping ONE painter for it is the point. The
+ * hand the player aims with and the hand the physics collides with have to stay
+ * one drawing, and the cheapest way to guarantee that is for there to be
+ * nowhere else the picture could be produced.
+ */
+export function paintSolidHand(
+  ctx: CanvasRenderingContext2D,
+  hand: HandState,
+  w: number,
+  h: number,
+  aspect: number,
+): void {
+  const capsules = solidHandGeometry(hand, w, h, aspect)
+  if (capsules.length === 0) return
+  const p = hand.points
+  const a = Math.max(aspect, 0.001)
+  const x = (i: number) => ((1 - p[i * 2]! / a) / 2) * w
+  const y = (i: number) => ((1 - p[i * 2 + 1]!) / 2) * h
+  const palmPx = Math.hypot(x(LM.MIDDLE_MCP) - x(LM.WRIST), y(LM.MIDDLE_MCP) - y(LM.WRIST))
+
+  const pressing = hand.fingertips.reduce((m, f) => Math.max(m, f?.press ?? 0), 0)
+  const skin = hand.grabbing ? COLOUR.grabbing : pressing > 0.15 ? COLOUR.pressing : COLOUR.tip
+
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  for (const pass of [0, 1] as const) {
+    ctx.globalAlpha = pass === 0 ? Math.max(0.2, hand.confidence) * 0.55 : Math.max(0.25, hand.confidence) * 0.4
+    ctx.strokeStyle = pass === 0 ? 'rgba(0, 0, 0, 0.85)' : skin
+    for (const c of capsules) {
+      ctx.lineWidth = 2 * c.r + (pass === 0 ? 2.5 : 0)
+      ctx.beginPath()
+      ctx.moveTo(c.ax, c.ay)
+      ctx.lineTo(c.bx, c.by)
+      ctx.stroke()
+    }
+  }
+
+  // The joints on top, so the drawing still says "all twenty-one landmarks
+  // are tracked" — which was the whole point of the wireframe and is the one
+  // thing a solid silhouette hides.
+  ctx.globalAlpha = Math.max(0.35, hand.confidence)
+  ctx.fillStyle = COLOUR.joint
+  for (let i = 0; i < 21; i++) {
+    ctx.beginPath()
+    ctx.arc(x(i), y(i), Math.max(1.5, palmPx * 0.022), 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.globalAlpha = 1
+}
+
+/**
+ * The player's hands, drawn INTO the scene at the size the scene sees them.
+ *
+ * This is the primary feedback channel since the genre changed, and it is a
+ * promotion rather than a new feature. When the webcam filled the frame the
+ * player could see their own hands and the drawn hand was an aiming aid over
+ * the top of them. With the camera demoted to a corner inset there is nothing
+ * else on screen that says where they are reaching: the table, the butter and
+ * the hands are all rendered, and only this one is not made of triangles.
+ *
+ * A separate full-viewport canvas rather than the corner panel's, because those
+ * are two different pictures at two different scales. The panel answers "am I
+ * tracked" at 240 px, where a filled hand is a blob and the wireframe is right.
+ * This answers "where am I reaching", and to do that it has to be laid over the
+ * scene in exactly the coordinates the contacts are computed in.
+ *
+ * ALIGNMENT IS BY CONSTRUCTION, and needs no calibration for the same reason
+ * the room mode's did not. `HandContactMapper.onPlane` projects a stage point
+ * through the scene camera with `ndc = (x / aspect, y)`; `solidHandGeometry`
+ * maps the same point to `((1 - x/aspect) / 2) * w`, and the canvas carries a
+ * CSS `scaleX(-1)` — which composes to `((ndc.x + 1) / 2) * w`, the screen
+ * position of that same NDC. So a fingertip is drawn exactly where the physics
+ * believes it is, in either mode, at any window shape. If the mirror is ever
+ * dropped from the CSS, the hand lands on the wrong side of the screen and the
+ * contacts do not move: the picture is the thing that would be lying.
+ */
+export class SceneHands {
   private readonly ctx: CanvasRenderingContext2D | null
 
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext('2d')
+  }
+
+  private on = false
+
   /**
-   * Draw the SOLID hand rather than the wireframe. Set in the augmented room.
+   * Show or hide the hand. Hiding clears it, so none is left frozen on screen.
    *
-   * The room used to draw nothing at all — `index.html` carried
-   * `#camera-panel.ar #camera-overlay { display: none }`, and the reasoning
-   * beside it was that you are looking at your own hands so a wireframe over
-   * them is noise. Confirmed by frame-by-frame scan: `docs/CAMERA-01.md` Q1,
-   * "the panel does not appear on a single frame of either recording."
-   *
-   * That reasoning was wrong for the same reason the whole complaint is: what
-   * the player needs to see is not their hand, it is where the SYSTEM thinks
-   * their hand is and how thick it thinks it is. "До сих пор целиться нормально
-   * невозможно" is not solved by looking at your own fingers. So this draws the
-   * same twenty capsules the physics collides with, at the same radii — the
-   * picture is the collider, not a decoration of it.
+   * In script rather than in CSS on purpose: the room drew no hand for its
+   * whole life because of one `display: none`, and the stylesheet has no say
+   * here — an empty canvas is already invisible.
    */
-  room = false
+  setVisible(on: boolean): void {
+    this.on = on
+    if (!on) this.clear()
+  }
+
+  clear(): void {
+    this.ctx?.clearRect(0, 0, this.canvas.width, this.canvas.height)
+  }
+
+  /**
+   * Draw this frame's hands over the scene.
+   *
+   * The backing store tracks the CSS box rather than the device pixel ratio:
+   * this is a soft, translucent silhouette, not text, and a 2x buffer over a
+   * 1280-wide viewport costs four times the fill for nothing the eye can find.
+   */
+  draw(hands: readonly HandState[], aspect: number): void {
+    const ctx = this.ctx
+    if (!ctx || !this.on) return
+    const w = this.canvas.clientWidth
+    const h = this.canvas.clientHeight
+    if (w === 0 || h === 0) return
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w
+      this.canvas.height = h
+    }
+    ctx.clearRect(0, 0, w, h)
+    for (const hand of hands) paintSolidHand(ctx, hand, w, h, Math.max(aspect, 0.001))
+  }
+}
+
+export class HandOverlay {
+  private readonly ctx: CanvasRenderingContext2D | null
 
   constructor(
     private readonly panel: HTMLElement,
@@ -175,78 +314,17 @@ export class HandOverlay {
     }
     ctx.clearRect(0, 0, w, h)
 
-    for (const hand of hands) {
-      if (this.room) this.drawSolidHand(ctx, hand, w, h, Math.max(aspect, 0.001))
-      else this.drawHand(ctx, hand, w, h, Math.max(aspect, 0.001))
-    }
+    // Always the wireframe. The solid hand moved out to `SceneHands`, which
+    // draws it over the whole viewport in scene coordinates; this panel is
+    // 240 px of "am I tracked", where a filled hand is a blob and every joint
+    // being visible is the entire point.
+    for (const hand of hands) this.drawHand(ctx, hand, w, h, Math.max(aspect, 0.001))
 
     this.hint.textContent = !tracking
       ? 'no hand — hold it up, palm toward the camera'
       : hands.length > 1
         ? 'two hands'
         : 'pinch to grab · poke to press'
-  }
-
-  /**
-   * The hand as the simulation actually holds it: twenty capsules.
-   *
-   * Drawn with round line caps, which IS a capsule — a segment swept by a
-   * circle — so the picture and `solveContacts` are the same shape and cannot
-   * drift apart. Radii come from `BONE_RADIUS` against this hand's own palm
-   * length in pixels, exactly as `handContacts.ts` sizes them against the same
-   * distance in metres.
-   *
-   * Two passes, dark under light, because a single stroke over a live camera
-   * image is invisible against half the kitchens it will be seen in.
-   *
-   * What this CANNOT show, and the player should not be led to expect: depth.
-   * Every bone here is flat in the screen plane, which is exactly what the
-   * physics believes too — see the header of `handSkeleton.ts`. A hand held in
-   * front of the butter and a hand held level with it draw identically.
-   */
-  private drawSolidHand(
-    ctx: CanvasRenderingContext2D,
-    hand: HandState,
-    w: number,
-    h: number,
-    aspect: number,
-  ): void {
-    const capsules = solidHandGeometry(hand, w, h, aspect)
-    if (capsules.length === 0) return
-    const p = hand.points
-    const a = Math.max(aspect, 0.001)
-    const x = (i: number) => ((1 - p[i * 2]! / a) / 2) * w
-    const y = (i: number) => ((1 - p[i * 2 + 1]!) / 2) * h
-    const palmPx = Math.hypot(x(LM.MIDDLE_MCP) - x(LM.WRIST), y(LM.MIDDLE_MCP) - y(LM.WRIST))
-
-    const pressing = hand.fingertips.reduce((m, f) => Math.max(m, f?.press ?? 0), 0)
-    const skin = hand.grabbing ? COLOUR.grabbing : pressing > 0.15 ? COLOUR.pressing : COLOUR.tip
-
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    for (const pass of [0, 1] as const) {
-      ctx.globalAlpha = pass === 0 ? Math.max(0.2, hand.confidence) * 0.55 : Math.max(0.25, hand.confidence) * 0.4
-      ctx.strokeStyle = pass === 0 ? 'rgba(0, 0, 0, 0.85)' : skin
-      for (const c of capsules) {
-        ctx.lineWidth = 2 * c.r + (pass === 0 ? 2.5 : 0)
-        ctx.beginPath()
-        ctx.moveTo(c.ax, c.ay)
-        ctx.lineTo(c.bx, c.by)
-        ctx.stroke()
-      }
-    }
-
-    // The joints on top, so the drawing still says "all twenty-one landmarks
-    // are tracked" — which was the whole point of the wireframe and is the one
-    // thing a solid silhouette hides.
-    ctx.globalAlpha = Math.max(0.35, hand.confidence)
-    ctx.fillStyle = COLOUR.joint
-    for (let i = 0; i < 21; i++) {
-      ctx.beginPath()
-      ctx.arc(x(i), y(i), Math.max(1.5, palmPx * 0.022), 0, Math.PI * 2)
-      ctx.fill()
-    }
-    ctx.globalAlpha = 1
   }
 
   private drawHand(

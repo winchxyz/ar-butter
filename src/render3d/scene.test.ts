@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   arFrameWidthMm,
@@ -10,6 +11,9 @@ import {
   SIZE_NEAR_M,
   sizeRatioAt,
   stickShareOfFrame,
+  studioElevationDeg,
+  studioFrameWidthMm,
+  studioSizeRatio,
 } from './scene'
 import { DEFAULT_STICK } from '../sim3d/stickGeometry'
 
@@ -155,5 +159,120 @@ describe('the hand that sets it', () => {
     // A palm that could not be measured leaves the object where it was.
     expect(distanceForPalm(0)).toBeCloseTo(0.6, 6)
     expect(distanceForPalm(Number.NaN)).toBeCloseTo(0.6, 6)
+  })
+})
+
+/*
+ * The studio, which is now the shot that ships.
+ *
+ * It used to be a private rig — 16 degrees at 0.33 m, a 165 mm frame, the eye
+ * 12.8 degrees above the tray — chosen when the studio was the debug mode and
+ * the product was a composite over the player's room. The genre changed on
+ * 2026-08-12 and inverted that: the table IS the product, the webcam is a
+ * corner inset, and the player's hands are drawn into the scene.
+ *
+ * Three of these gates are on numbers a sweep chose. The first is on a number
+ * nobody chose — that the two shots read ONE lens — and it is the one that
+ * matters most: a studio with its own private field of view is how the drawn
+ * hand came to be a third of the butter's size with nothing failing.
+ */
+describe('the studio shot', () => {
+  it('reads the same measured lens as the room, not a second one', () => {
+    // Asserted as the field of view rather than as "the same function was
+    // called", so it survives either being rewritten: frame width over
+    // distance is 2·tan(hfov/2), and it has to be one number for both shots.
+    // If somebody gives the table its own lens, the hand and the butter come
+    // apart in that mode only, silently, exactly as they did before.
+    const studioD = distanceForSizeRatio(1.5)
+    const roomD = distanceForPalm(PALM_FRACTION_REF)
+    expect(studioFrameWidthMm() / studioD).toBeCloseTo(arFrameWidthMm() / roomD, 6)
+  })
+
+  it('sets the frame where the caliper measurably works best', () => {
+    // 1.5 is not a taste. Replaying the owner's own landmarks with the object
+    // held between thumb and index, samples in which the caliper reached
+    // `squeeze` run 293 at the shipped 0.605, 594 at 1.5 and 0 by 2.0 — the
+    // table above `SIZE_NEAR_M`. A hand cannot straddle something wider than
+    // itself, so the band has a top and this sits at its peak.
+    expect(studioSizeRatio()).toBeCloseTo(1.5, 6)
+    expect(studioFrameWidthMm()).toBeCloseTo(330, 0)
+    // 115 mm of a 330 mm frame. Big enough to be the subject, and it is the
+    // one number the genre sentence and the physics disagree about — "filling
+    // most of the screen" wants more and the caliper stops working past 1.8.
+    expect(stickShareOfFrame(distanceForSizeRatio(1.5))).toBeCloseTo(0.349, 3)
+  })
+
+  it('draws the player a hand the size of a hand', () => {
+    // The reason the frame width is a hand measurement and not a taste. A real
+    // hand spans 22-25 % of the frame in both recordings (`docs/CAMERA-01.md`
+    // Q5: 420-438 px of 1918, 376-381 px of 1516), and the drawn hand is that
+    // fraction of whatever the frame is worth in millimetres.
+    const drawnHandMm = (frameMm: number) => 0.236 * frameMm
+    expect(drawnHandMm(studioFrameWidthMm())).toBeGreaterThan(70)
+
+    // The old 165 mm studio frame drew a 190 mm hand at 39 mm, so the butter
+    // read 2.95 hand-lengths — 4.9x life, by nobody's decision, in the mode
+    // that is now the product. That is the "spheres on fingertips" failure
+    // with more polygons, and it is what this shot is for.
+    expect(drawnHandMm(165)).toBeLessThan(40)
+    expect(115 / drawnHandMm(165)).toBeGreaterThan(2.9)
+
+    // What ships is still oversized — 1.5 hand-lengths against a physical
+    // 0.605 — and deliberately so, at the caliper's peak. Gated in BOTH
+    // directions, because the number that must not drift is the one somebody
+    // will be tempted to push toward "almost the whole screen": the caliper is
+    // gone by 2.0 and there is no warning in the picture when it goes.
+    const handLengths = 115 / drawnHandMm(studioFrameWidthMm())
+    expect(handLengths).toBeGreaterThan(1.2)
+    expect(handLengths).toBeLessThan(1.8)
+    // And half what the old shot drew, which is the improvement stated as one
+    // number rather than as an intention.
+    expect(handLengths).toBeLessThan(0.55 * (115 / drawnHandMm(165)))
+  })
+
+  it('looks down at the table without looking straight down', () => {
+    // Swept live against `__butter.look()`, both gates, at a fixed distance:
+    //
+    //   elevation | p5-p95 (>=90) | contact (>=40)
+    //   12 shipped|      93.7     |    10.0
+    //   30        |      99.1     |    65.3
+    //   45        |      98.0     |    65.0
+    //   60        |      96.8     |    63.7
+    //   75        |      71.6     |    63.0
+    //   88        |      33.0     |    62.1
+    //
+    // The floor is the contact shadow, which the old shot could not see at all
+    // because the object stood between the camera and its own shadow. The
+    // ceiling is form: past 60 the overhead softbox lights the top face flat
+    // and the butter becomes a slab of one colour.
+    expect(studioElevationDeg()).toBeGreaterThan(30)
+    expect(studioElevationDeg()).toBeLessThan(60)
+  })
+})
+
+/*
+ * Which room the product opens in.
+ *
+ * A text gate, for the reason `cameraPrivacy.test.ts` gives at length: `main.ts`
+ * builds a WebGL scene at module load, so vitest cannot import it and no test
+ * here can call `startCamera`. What this asserts is that choosing hands does not
+ * silently go back to filling the frame with the webcam.
+ */
+describe('choosing hands opens the studio', () => {
+  const MAIN = readFileSync('src/main.ts', 'utf8')
+
+  it('does not put the player in the room when the camera starts', () => {
+    const start = MAIN.slice(MAIN.indexOf('mode = \'camera\''))
+    const call = /setAugmented\((true|false)\)/.exec(start)
+    expect(call?.[1]).toBe('false')
+  })
+
+  it('keeps the room reachable, and keeps the replay harness in it', () => {
+    // `A` is the way back, and the room is not deprecated — it is where every
+    // number in `docs/CAMERA-01.md` was taken.
+    expect(MAIN).toMatch(/key === 'a'[\s\S]{0,120}setAugmented\(!augmented\)/)
+    // And the clip replay must stay in the room, or it compares two products.
+    const replay = MAIN.slice(MAIN.indexOf('replay: async'))
+    expect(replay.slice(0, replay.indexOf('trace.clear()'))).toMatch(/setAugmented\(true\)/)
   })
 })

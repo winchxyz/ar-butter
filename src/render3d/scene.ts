@@ -303,9 +303,18 @@ export class ButterScene {
     this.addGrain(this.tearCap.material as MeshStandardMaterial)
     this.turntable.add(this.shell.batch)
 
-    // A tray for fallen pieces to land on and stay.
+    // The table. A tray for fallen pieces to land on and stay, and since the
+    // genre change it is also the whole backdrop — the studio shot looks down
+    // at it and never sees a horizon.
+    //
+    // 1.2 m, not the 0.5 m it was, and the number is the shot's rather than a
+    // guess: from 0.242 m at 45 degrees the top of the frame meets the table
+    // 0.384 m out (0.171 m of camera height over tan 24 deg) and spans 0.29 m
+    // either side there. At 0.5 m the plane's own far corners were inside the
+    // picture — a lit trapezoid floating on the background colour, which is
+    // exactly what a table must not look like.
     const tray = new Mesh(
-      new PlaneGeometry(0.5, 0.5),
+      new PlaneGeometry(1.2, 1.2),
       new MeshStandardMaterial({ color: 0x8d8375, roughness: 0.85 }),
     )
     tray.rotation.x = -Math.PI / 2
@@ -924,9 +933,19 @@ export class ButterScene {
       const halfH = halfW / Math.max(this.aspect, 0.001)
       cam.fov = 2 * Math.atan(halfH / AR_DISTANCE) * (180 / Math.PI)
     } else {
-      cam.position.set(0, 0.075, 0.33)
-      cam.lookAt(0, -0.004, 0)
-      cam.fov = 16
+      // The table, seen from above, on the SAME measured lens as the room —
+      // see STUDIO_ELEVATION and STUDIO_DISTANCE. The only difference between
+      // the two shots is now where the eye stands, which is the whole of what
+      // the genre change said: framing is direction, not a second measurement.
+      cam.position.set(
+        0,
+        STUDIO_DISTANCE * Math.sin(STUDIO_ELEVATION),
+        STUDIO_DISTANCE * Math.cos(STUDIO_ELEVATION),
+      )
+      cam.lookAt(0, 0, 0)
+      const halfW = arHalfFrameM(STUDIO_DISTANCE)
+      const halfH = halfW / Math.max(this.aspect, 0.001)
+      cam.fov = 2 * Math.atan(halfH / STUDIO_DISTANCE) * (180 / Math.PI)
     }
     cam.aspect = this.aspect
     cam.updateProjectionMatrix()
@@ -1403,6 +1422,100 @@ export function sizeRatioAt(objectDistanceM: number): number {
 /** `sizeRatioAt` inverted: how far away a given ratio wants the object. */
 export function distanceForSizeRatio(ratio: number): number {
   return (DEFAULT_STICK.length / HAND_LENGTH_M) * (AR_DISTANCE / Math.max(ratio, 1e-6))
+}
+
+/**
+ * How high above the table the eye stands, radians from the table plane.
+ *
+ * The genre is "a table seen from above", and this is the only number in it
+ * that had to be chosen rather than inherited. Swept live at a fixed 0.33 m
+ * and fov 16, reading `__butter.look()` at each stop — p5-p95 across the
+ * object (gate >= 90) and contact darkening under it (gate >= 40):
+ *
+ * | elevation | p5-p95 | contact |
+ * |-----------|--------|---------|
+ * | 12 (shipped) | 93.7 | **10.0** |
+ * | 30        | 99.1   | 65.3    |
+ * | 45        | 98.0   | 65.0    |
+ * | 60        | 96.8   | 63.7    |
+ * | 75        | **71.6** | 63.0  |
+ * | 88        | **33.0** | 62.1  |
+ *
+ * TWO THINGS THAT MEASUREMENT SETTLED, and both were believed the other way.
+ *
+ * The contact-shadow gate has read ~10 for this project's whole life, and both
+ * `HANDOFF.md` and `NEXT.md` §2 explain it as "the object floats 13 mm clear of
+ * the tray, so there is no contact to shadow". That is refuted. The float is
+ * real (`trayYFor` puts the tray at -31.4 mm under a body whose underside is at
+ * -18.4 mm, measured live) and it is NOT what the gate was reading: raise the
+ * eye and the same float reads 65. The shadow was always there, cast behind the
+ * object, hidden by the object, from a camera looking along the tray. The gate
+ * was measuring the camera angle.
+ *
+ * And straight down is wrong, which was not obvious. Past 60 degrees the form
+ * gate collapses — 33 levels at 88 — because the overhead softbox lights the
+ * top face flat and a top-down view sees nothing else. "Seen from above" has to
+ * mean a steep three-quarter or the butter becomes a slab of one colour.
+ *
+ * 45 is the middle of the band where both gates pass, and it is where the
+ * `above` light's own shadow stays behind the object; at 55 it emerges past the
+ * far edge and reads as a second grey object sitting on the table.
+ */
+const STUDIO_ELEVATION = (45 * Math.PI) / 180
+
+/**
+ * How far the eye stands from the butter in the studio, metres.
+ *
+ * Not a framing preference — it is `distanceForSizeRatio(1.5)` to five figures,
+ * and 1.5 is the measured peak of the caliper. The sweep is published above
+ * `SIZE_NEAR_M`: replaying the owner's own landmarks, samples in which the
+ * caliper reached `squeeze` run 293 at the shipped 0.605 ratio, 594 at 1.5, and
+ * 0 by 2.0, because a hand cannot straddle something wider than itself.
+ *
+ * The studio used to be its own private rig — 16 degrees at 0.33 m, a 165 mm
+ * frame — and that is the number the genre change invalidated. A 165 mm frame
+ * draws the player's hand at 0.236 x 165 = 39 mm (the hand spans 22-25 % of the
+ * frame in both recordings, `docs/CAMERA-01.md` Q5: 420-438 px of 1918 and
+ * 376-381 px of 1516) against a 115 mm stick. A hand a third the size of the
+ * butter is the "spheres on fingertips" failure with more polygons, and with
+ * the webcam demoted to a corner inset that drawn hand is the ONLY thing that
+ * says where the player is reaching.
+ *
+ * Reading the same lens at 0.242 m instead puts the frame at 330 mm: the stick
+ * covers 34.9 % of it and the hand draws at 78 mm. Measured on the shipped
+ * tree: p5-p95 98.9, contact 62.1.
+ *
+ * THE BUTTER IS STILL 2.5x OVERSIZED AGAINST THE HAND, and that is a choice
+ * rather than an oversight — 1.5 hand-lengths where life is 0.605. It is the
+ * same class of error the room mode was corrected FOR, so it is worth being
+ * exact about why it is allowed here. In the room the object was composited
+ * into the player's own kitchen, and a stick of butter twice life size hanging
+ * in a real room is the tell that it is not there; the number had to be honest
+ * because the picture around it was. A studio table has no such reference in
+ * frame, the owner asked for большое масло, and 1.5 is where the caliper
+ * measurably peaks. The old studio was 4.9x by nobody's decision at all.
+ *
+ * What this does NOT do is make the butter fill the screen, and the genre
+ * sentence asks for that too. It cannot have both: the playable band ends at
+ * 1.8 (the caliper is gone by 2.0, because a hand cannot straddle something
+ * wider than itself) and "almost the whole screen" is 3.0. Going past the band
+ * needs a bigger stick or a thumb-against-palm grip, not a nearer camera.
+ */
+const STUDIO_DISTANCE = distanceForSizeRatio(1.5)
+
+/** How wide the studio frames the table at the butter, millimetres. */
+export function studioFrameWidthMm(): number {
+  return arFrameWidthMm(STUDIO_DISTANCE)
+}
+
+/** Stick length over hand length as the studio shot draws them. */
+export function studioSizeRatio(): number {
+  return sizeRatioAt(STUDIO_DISTANCE)
+}
+
+/** How high the studio eye stands above the table plane, degrees. */
+export function studioElevationDeg(): number {
+  return (STUDIO_ELEVATION * 180) / Math.PI
 }
 
 /** Half the width of the augmented frame at a given distance, metres. */
