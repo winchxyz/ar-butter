@@ -16,7 +16,7 @@ npm run dev        # http://127.0.0.1:5173
 | command | what it does |
 |---|---|
 | `npm run dev` | dev server |
-| `npm test` | unit tests (108 passing, 1 skipped) |
+| `npm test` | unit tests (307 passing, none skipped) |
 | `npm run check` | typecheck + tests |
 | `npm run smoke` | typecheck + tests + production build |
 | `npm run build` | typecheck + production build |

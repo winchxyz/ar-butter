@@ -22,7 +22,7 @@ camera image, summoned onto an open palm.
 
 Vanilla TypeScript, Vite, three.js r185, Rapier for debris, MediaPipe
 HandLandmarker in a worker. No framework. `npm run smoke` is typecheck + tests +
-build; 178 tests today.
+build; 307 tests today.
 
 Licence is PolyForm Noncommercial 1.0.0 — deliberately not MIT, commercial use
 forbidden.
