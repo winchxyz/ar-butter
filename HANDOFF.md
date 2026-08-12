@@ -81,6 +81,23 @@ turned on a person instead of a gate, and it cost a day. When the owner reports
 how something behaves under their own hands, that report IS the measurement;
 the job is to find the mechanism, never to litigate the symptom.
 
+**8. Three different fixes and the same complaint means the MODEL is wrong, not
+the constants.** This is the counterpart to habit 1, and it is the one the
+curator missed for a full day. Told the interaction was unusable, it dispatched
+four tasks — which flag is wrong, which two constants are wrong, which threshold
+chatters, which release rule is wrong — and every one of them found something
+real. `angles()` really was showing one view eight times; the object really was
+tethered to its own other half by a 0.4 mm window; the stick really was 2.0×
+oversized. Each success confirmed the digging was in the right place, and the
+digging was in the right place inside the wrong frame. What none of it could
+ever produce was the owner's actual diagnosis, arrived at in an hour with no
+access to the code: **there are no hands in this build, only spheres on
+fingertips** — a statement about the model, unreachable by measuring any
+constant. The same failure ran through the video analysis: eight questions were
+asked of 5827 frames and all eight were framed inside the existing design, so
+the answer could not come back. When a user reports the same class of failure
+after two separate fixes, stop tuning and ask what the thing is modelled as.
+
 ---
 
 ## The state of it
@@ -144,8 +161,15 @@ priorities. What follows is what that measured, not what the plan predicted.**
    plan is `docs/RING-PLAN.md`, kept verbatim, and it was implemented in full
    (ring router, compound release body, arris fix) plus the measuring instrument
    `src/sim3d/releaseProbe.ts`. Confirmed: §1's baseline reproduces to the digit
-   at `bd6965a` and does NOT describe what came after it. Note the change makes
-   item 2 worse, not better: bigger pieces spend the same ten-second budget.
+   at `bd6965a` and does NOT describe what came after it.
+
+   **This entry used to warn that the ring makes item 2 worse — that was my
+   guess and it is refuted.** Measured on `85492bb`, the tree that carries the
+   majority-cling rule and not the ring: 86.5 of 90 plates gone in ten seconds
+   against today's 78.5, and with the pick path switched off 65.5 against 27.5.
+   The ring MORE THAN HALVED what the coat sheds unaided. The rule inversion I
+   worried about is real and worth about 8 plates in ten seconds, and it is
+   swamped by the pick path, which is worth 59.
 
    The diagnosis: the crack opens a MESH, not a curve. 84 open bonds forming
    117 junctions and 40 independent cycles, none of which encloses a region — it
@@ -209,6 +233,29 @@ measurement task and it should end with a number, not a fix.
 ---
 
 ## Traps that have already cost time
+
+- **A replay harness that advances the model before it samples reads the FUTURE,
+  and everything it ever said has to be re-taken.** `replayCapture` stepped to
+  detection `i+1` and then sampled at times between `i` and `i+1`; `sample()`
+  clamps age to zero, so every sample came back freshly updated — all 1775 hand
+  samples at confidence exactly 1.0, on a feed where the live model drops the
+  hand for half of every gap. The harness never exercised the delivery path at
+  all, and it is the instrument behind every caliper number in `NEXT.md` §4,
+  §4b and §4c. The shapes survived the re-take; the numbers did not. **It was
+  caught the right way and the rule generalises: the chat noticed a gate that
+  had just started AGREEING with it** — a latch-stability test suddenly reading
+  88 % against 58 % — and went looking for the instrument instead of banking the
+  win. Corrected, that quantity does not move at all: 214 samples of 421 either
+  way. A number that suddenly flatters the change you are making is a reason to
+  audit the harness, not to celebrate.
+
+- **`npm run vendor` is mandatory in every fresh worktree, and forgetting it
+  looks exactly like broken hand tracking.** `public/` is not in git, so a new
+  worktree has no MediaPipe wasm and no hand model. The app then reports
+  "Hand tracking failed to load: Failed to fetch dynamically imported module …
+  vision_wasm_module_internal.js. Falling back to the mouse", which reads as a
+  tracker fault and sends the reader into `handTracker.ts`. It is missing files.
+  Copying `public/` from another worktree is faster than re-downloading 60 MB.
 
 - **`__butter.angles()` spent an unknown period showing ONE view eight times,
   and habit 2 rests on it.** The eight JPEGs it wrote were byte-identical — one

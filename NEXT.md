@@ -232,7 +232,28 @@ gates. Measured, at the shipped tree:
 What follows is the design record. It is worth reading for the diagnosis and the
 two measurement rules, which still hold; ignore its status claims.
 
-The plan is in `docs/RING-PLAN.md`, kept verbatim.
+The one question this section used to leave open is also answered: **§1's table
+reproduces to the digit at `bd6965a` and does not describe anything later.**
+`b370880` reverted the ring but not `d4f74fc`'s front widening, which roughly
+doubled open bonds at every depth. And §1 understated the runaway it warns
+about — `bd6965a` already reached 22 and 25 plates on two seeds at 12 mm, which
+§1 does not mention because it quotes one seed.
+
+**Two cautions I wrote here have since been refuted, and both are worth keeping
+as examples.** I claimed the ring made the ten-second coat worse, on the
+reasoning that bigger pieces spend the same budget: measured on `85492bb`, the
+tree with the majority-cling rule and without the ring, the coat sheds 65.5
+plates of 90 unaided against 27.5 with the ring — it more than HALVED it. And I
+flagged the cling-rule inversion as the thing to watch; it is real and worth
+about 8 plates in ten seconds, against the pick path's 59. The thing I nearly
+missed dominated the thing I flagged.
+
+`docs/RESEARCH-06-squish-material.md` reframes the whole quantity: in the
+reference footage the wax never leaves the object at all, so "plates still
+attached at sixty seconds" measures something the material does not do.
+
+A sixteen-agent design pass settled the original problem. The plan is in
+`docs/RING-PLAN.md`, kept verbatim.
 
 **What is actually wrong.** The crack does not fail to travel far enough — it
 opens a MESH rather than a curve. Measured: 84 open bonds forming 117 junctions,
@@ -450,6 +471,20 @@ pinned the entire squeeze at maximum and made the tell a switch.
 The butter now lives in the player's own room by default: the webcam image fills
 the frame, the stick is composited over it, and an open palm held for 0.55 s
 calls it into your hand.
+
+> ⚠ **EVERY CALIPER COUNT IN §4, §4b AND §4c WAS TAKEN ON A BROKEN HARNESS AND
+> IS BEING RE-TAKEN.** `replayCapture` advanced the model to detection `i+1` and
+> then sampled at times between `i` and `i+1`; `sample()` clamps age to zero, so
+> every sample came back with the hand freshly updated. Measured on the owner's
+> own fixture at a 400 ms feed: all 1775 hand samples read confidence exactly
+> 1.0, where the live model drops the hand for nearly half of every gap. **The
+> harness never once exercised the delivery path.** The shapes of the
+> conclusions mostly survive; the numbers mostly do not — a jaw headline of
+> `ready` 48 → 301 and `squeeze` 0 → 72 is really 55 → 162 and 2 → 4, and the
+> closure filter that "removed the orange bursts outright" takes them from three
+> to one. Do not quote a caliper figure from these sections until the re-take
+> lands. `deliveredError` in the same file always did it correctly, which is
+> what makes this a bug rather than a convention.
 
 **This section used to open by saying all four verbs were "reachable and measured
 through the shipped path", and quoted numbers for each. That sentence was true
