@@ -7,23 +7,16 @@ import { Shell } from './shell'
 import { SHARD_CRACKED, SHARD_FALLING, SHARD_INTACT, ShellSim } from './shellSim'
 import { DEFAULT_STICK, surfacePoint } from './stickGeometry'
 import { surfaceNormal } from './chart'
+import { lcg } from './rng'
 
 const DT = 1 / 60
-
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
 
 function build(shardCount = 150) {
   const shell = new Shell({
     shape: DEFAULT_STICK,
     coating: HARD_WAX,
     shardCount,
-    random: seeded(4242),
+    random: lcg(4242),
   })
   // No gravity: this is about fracture, not about the object falling over.
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, {
@@ -127,7 +120,7 @@ describe('ShellSim fatigue — working at one spot', { timeout: 20_000 }, () => 
       shape: DEFAULT_STICK,
       coating,
       shardCount: 150,
-      random: seeded(4242),
+      random: lcg(4242),
     })
     const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
     const sim = new ShellSim(shell, DEFAULT_STICK, coating, core)
@@ -442,7 +435,7 @@ function idle(core: CoreLattice, sim: ShellSim, seconds: number): void {
       shape: DEFAULT_STICK,
       coating: HARD_WAX,
       shardCount: 150,
-      random: seeded(4242),
+      random: lcg(4242),
     })
     const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
     sim.settle()
@@ -606,7 +599,7 @@ function idle(core: CoreLattice, sim: ShellSim, seconds: number): void {
       shape: DEFAULT_STICK,
       coating: HARD_WAX,
       shardCount: 150,
-      random: seeded(4242),
+      random: lcg(4242),
     })
     const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
     const sim = new ShellSim(
@@ -684,7 +677,7 @@ function idle(core: CoreLattice, sim: ShellSim, seconds: number): void {
     // Six millimetres per tracker update, the CAMERA-01 figure, resampled every
     // twelve steps and never accumulating — which is exactly what a hand that
     // is not going anywhere looks like to a 10 Hz tracker.
-    const rng = seeded(31337)
+    const rng = lcg(31337)
     const at = new Vector3().copy(a)
     const prev = new Vector3().copy(a)
     const vel = new Vector3()
@@ -772,7 +765,7 @@ function idle(core: CoreLattice, sim: ShellSim, seconds: number): void {
       shape: DEFAULT_STICK,
       coating: HARD_WAX,
       shardCount: 150,
-      random: seeded(4242),
+      random: lcg(4242),
     })
     const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
     const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core, stub as unknown as Debris)
@@ -802,7 +795,7 @@ describe('ShellSim under gravity', () => {
       shape: DEFAULT_STICK,
       coating: HARD_WAX,
       shardCount: 150,
-      random: seeded(4242),
+      random: lcg(4242),
     })
     const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, DEFAULT_CORE)
     const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)

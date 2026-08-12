@@ -21,16 +21,9 @@ import { Debris } from './debris'
 import { Shell } from './shell'
 import { SHARD_CRACKED, SHARD_FALLING, ShellSim, share } from './shellSim'
 import { DEFAULT_STICK } from './stickGeometry'
+import { lcg } from './rng'
 
 const SEEDS = [4242, 7, 99, 31337] as const
-
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
 
 interface Release {
   /** Plates in the biggest group that left on one step, adjacent in the graph. */
@@ -72,7 +65,7 @@ function squeeze(seed: number, depthMm: number, seconds: number): Release {
     shape: DEFAULT_STICK,
     coating: HARD_WAX,
     shardCount: 150,
-    random: seeded(seed),
+    random: lcg(seed),
   })
   const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
   const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
@@ -356,7 +349,7 @@ describe('brushing a severed sheet lifts the sheet', () => {
       shape: DEFAULT_STICK,
       coating: HARD_WAX,
       shardCount: 150,
-      random: seeded(31337),
+      random: lcg(31337),
     })
     const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
     const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core)
@@ -481,7 +474,7 @@ describe('a released sheet reaches physics as one body', () => {
         shape: DEFAULT_STICK,
         coating: HARD_WAX,
         shardCount: 150,
-        random: seeded(4242),
+        random: lcg(4242),
       })
       const core = new CoreLattice(DEFAULT_STICK, BUTTER_PLASTIC, FLOATING_CORE)
       const sim = new ShellSim(shell, DEFAULT_STICK, HARD_WAX, core, debris)

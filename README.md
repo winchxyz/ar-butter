@@ -16,7 +16,7 @@ npm run dev        # http://127.0.0.1:5173
 | command | what it does |
 |---|---|
 | `npm run dev` | dev server |
-| `npm test` | unit tests (108 passing, 1 skipped) |
+| `npm test` | unit tests (307 passing, none skipped) |
 | `npm run check` | typecheck + tests |
 | `npm run smoke` | typecheck + tests + production build |
 | `npm run build` | typecheck + production build |
@@ -84,6 +84,11 @@ minute of it takes the stick from 115 x 37 x 30 mm to 135 x 80 x 64 and its
 roundness from 0.26 to 0.47.
 
 If it drifts out of reach, hold an open palm up again and it comes back.
+
+Every stick has a **seed**, and `?seed=12345` brings the same one back — the
+same plates, the same bonds, breaking in the same order. `R` and the coating
+keys walk to the next seed rather than re-rolling, so a run is repeatable from
+the URL. If something breaks wrong, the seed is the whole bug report.
 
 To squeeze it, open two fingers **around** the stick and close them — a caliper
 has to be opened around a thing before it can close on it, which is also what

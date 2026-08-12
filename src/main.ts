@@ -22,6 +22,7 @@ import {
 import { CoreLattice, FLOATING_CORE, PHYSICS_DT, type SphereContact } from './sim3d/core'
 import { halfFrameAt, roomBoundM } from './core/roomBounds'
 import { Debris } from './sim3d/debris'
+import { lcg, randomSeed } from './sim3d/rng'
 import { Shell } from './sim3d/shell'
 import { ShellSim, type FractureEvent } from './sim3d/shellSim'
 import { Recorder } from './capture/recorder'
@@ -75,7 +76,34 @@ const hudEl = document.getElementById('hud') as HTMLDivElement
 
 const shape = DEFAULT_STICK
 let coating: CoatingMaterial = HARD_WAX
-let shell = new Shell({ shape, coating, shardCount: SHARD_COUNT[coating.id] ?? 150 })
+
+/**
+ * The seed for this stick's crack pattern, and the whole of what makes one
+ * shareable.
+ *
+ * `Shell` has always accepted an injectable generator and this file has always
+ * passed nothing, so every stick was drawn from `Math.random` and no two
+ * sessions could be compared. A player reporting "this one broke wrong" had
+ * nothing to send; a bug could not be re-run.
+ *
+ * `?seed=12345` reproduces a stick exactly — plate layout AND the per-bond
+ * Weibull draw that decides which of them let go first, since `Shell` takes
+ * both from this one generator. `__butter.seed` reads it back, so a report can
+ * be made from a session that did not start with a URL.
+ *
+ * Rebuilding (`R`, or `1`-`5`) advances to `seed + 1` rather than re-drawing at
+ * random: the same key sequence from the same URL walks the same sticks. That
+ * is what makes a report of "the third one" mean anything.
+ */
+const SEED_PARAM = new URLSearchParams(location.search).get('seed')
+const baseSeed = SEED_PARAM !== null && /^\d+$/.test(SEED_PARAM) ? Number(SEED_PARAM) >>> 0 : randomSeed()
+let seed = baseSeed
+let shell = new Shell({
+  shape,
+  coating,
+  shardCount: SHARD_COUNT[coating.id] ?? 150,
+  random: lcg(seed),
+})
 let core = new CoreLattice(shape, BUTTER_PLASTIC, FLOATING_CORE)
 const debris = new Debris()
 void debris.init(trayYFor(shape)).catch((err) => {
@@ -83,7 +111,11 @@ void debris.init(trayYFor(shape)).catch((err) => {
   // detached rather than tumbling. Everything else still works.
   console.warn('[debris] physics unavailable, pieces will not fall:', err)
 })
-let sim = new ShellSim(shell, shape, coating, core, debris)
+// A SECOND generator off the same seed, not a shared one. The shell draws its
+// layout once at construction; the debris draws a velocity every time something
+// falls off. Sharing a stream would make the plate layout depend on how much
+// wax the player had already knocked off, which is the opposite of a seed.
+let sim = new ShellSim(shell, shape, coating, core, debris, lcg(seed ^ 0x5bf03635))
 // Before the first frame, not after: the object must reach its gravity-loaded
 // shape while the shell is still being baselined, or the startup sag shatters it.
 sim.settle()
@@ -105,10 +137,16 @@ function rebuild(next: CoatingMaterial): void {
   // Without this every coating sounds identical, which removes most of the
   // reason to have five of them.
   audio.setCoating(coating.audio)
-  shell = new Shell({ shape, coating, shardCount: SHARD_COUNT[coating.id] ?? 150 })
+  seed = (seed + 1) >>> 0
+  shell = new Shell({
+    shape,
+    coating,
+    shardCount: SHARD_COUNT[coating.id] ?? 150,
+    random: lcg(seed),
+  })
   core = new CoreLattice(shape, BUTTER_PLASTIC, FLOATING_CORE)
   debris.reset()
-  sim = new ShellSim(shell, shape, coating, core, debris)
+  sim = new ShellSim(shell, shape, coating, core, debris, lcg(seed ^ 0x5bf03635))
   sim.settle()
   // How big the player put it is a property of the SESSION, not of the object.
   // A new `ButterScene` starts at the default distance, so changing coating
@@ -1382,6 +1420,17 @@ startCameraBtn.addEventListener('click', () => {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __butter: {
+      /**
+       * This stick's seed, and the previous one is `seed - 1`.
+       *
+       * The whole point of the number: paste `?seed=<this>` on the URL and the
+       * same stick comes back, plate for plate and bond for bond. DEV-only like
+       * the rest of this surface, but the URL parameter is not — a player on a
+       * production build can still be asked to reproduce with one.
+       */
+      get seed() {
+        return seed
+      },
       get shell() {
         return shell
       },

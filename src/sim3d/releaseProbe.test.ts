@@ -26,17 +26,10 @@ import {
 import { Shell } from './shell'
 import { HARD_WAX } from '../materials/presets'
 import { DEFAULT_STICK } from './stickGeometry'
+import { lcg } from './rng'
 
 /** Generous: sixteen cells at ~0.4 s each, on a machine running the suite. */
 const PROBE_TIMEOUT = 120_000
-
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
 
 describe('the release probe measures the right thing', () => {
   it('does not read the same as the metric it replaces', () => {
@@ -71,7 +64,7 @@ describe('the release probe measures the right thing', () => {
       shape: DEFAULT_STICK,
       coating: HARD_WAX,
       shardCount: 150,
-      random: seeded(4242),
+      random: lcg(4242),
     })
     const r = probeCached(4242, 12, 4)
     expect(r.releases.length).toBeGreaterThan(0)

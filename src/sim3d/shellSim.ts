@@ -537,12 +537,23 @@ export class ShellSim {
   private readonly boxPool: Array<{ centre: Vector3; half: Vector3 }> = []
   private readonly obstacleBoxes: Array<{ centre: Vector3; half: Vector3 }> = []
 
+  /**
+   * @param random the debris RNG, and ONLY the debris RNG.
+   *
+   * Everything about WHICH plates break is already deterministic — the bond
+   * strengths are drawn once by `Shell` from its own injectable generator, and
+   * `shellSim.ts:1520` picks its jitter off the shard index on purpose. What was
+   * not was the velocity a released piece leaves with, six `Math.random()`
+   * calls that made a replay diverge the moment anything fell off. Defaults to
+   * `Math.random` so every existing caller is unchanged; `main.ts` passes one.
+   */
   constructor(
     private readonly shell: Shell,
     private readonly shape: StickShape,
     private readonly coating: CoatingMaterial,
     private readonly core: CoreLattice,
     private readonly debris: Debris | null = null,
+    private readonly random: () => number = Math.random,
   ) {
     const n = shell.shards.length
     this.frames = new Float32Array(n * 16)
@@ -1424,7 +1435,7 @@ export class ShellSim {
     let areaMm2 = 0
     for (const i of members) areaMm2 += this.shell.shards[i]!.areaMm2
 
-    const pop = 0.04 + Math.random() * 0.05
+    const pop = 0.04 + this.random() * 0.05
     const spawned =
       debris?.ready &&
       debris.spawnCompound({
@@ -1441,13 +1452,13 @@ export class ShellSim {
         velocity: thrown
           ? _n2.clone().multiplyScalar(pop).addScaledVector(thrown, PICK_IMPULSE)
           : _n2.clone().multiplyScalar(pop),
-        // Gentler than a single plate's (Math.random() - 0.5) * 8. A sheet has
+        // Gentler than a single plate's (random() - 0.5) * 8. A sheet has
         // far more rotational inertia than a chip and a big slab that spins
         // like a chip reads as weightless.
         angular: new Vector3(
-          (Math.random() - 0.5) * 3,
-          (Math.random() - 0.5) * 3,
-          (Math.random() - 0.5) * 3,
+          (this.random() - 0.5) * 3,
+          (this.random() - 0.5) * 3,
+          (this.random() - 0.5) * 3,
         ),
         areaMm2,
       })
@@ -1781,7 +1792,7 @@ export class ShellSim {
     _t2.crossVectors(_n, _t)
     _q.setFromRotationMatrix(_m.makeBasis(_t, _t2, _n))
 
-    const pop = 0.04 + Math.random() * 0.05
+    const pop = 0.04 + this.random() * 0.05
     const spawned =
       this.debris?.ready &&
       this.debris.spawn({
@@ -1796,9 +1807,9 @@ export class ShellSim {
           ? _n.clone().multiplyScalar(pop).addScaledVector(thrown, PICK_IMPULSE)
           : _n.clone().multiplyScalar(pop),
         angular: new Vector3(
-          (Math.random() - 0.5) * 8,
-          (Math.random() - 0.5) * 8,
-          (Math.random() - 0.5) * 8,
+          (this.random() - 0.5) * 8,
+          (this.random() - 0.5) * 8,
+          (this.random() - 0.5) * 8,
         ),
         areaMm2: shard.areaMm2,
       })

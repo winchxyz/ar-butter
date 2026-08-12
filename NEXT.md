@@ -1621,11 +1621,35 @@ silence reads as a broken toy rather than as a reprimand.
   Noncommercial 1.0.0, and a GitHub Actions job running typecheck, tests and a
   production build — but there is no remote, so nothing is backed up off this
   machine and the CI has never actually run. Pushing is a publishing decision.
-- **No determinism and no seed.** `Shell` accepts an injectable RNG and `main.ts`
-  never passes one; `ShellSim.detach()` calls `Math.random()` directly. So there
-  is no shareable crack pattern, no replay, no way for a user to report "this
-  stick broke wrong", and no deterministic test of the detach path. Cheap now,
-  expensive after tearing lands.
+- ~~**No determinism and no seed.**~~ **FIXED**, and measuring it first said
+  which half was really missing. `Shell` did accept an injectable generator and
+  `main.ts` did pass nothing, so the plate layout AND the per-bond Weibull draw
+  came from `Math.random`. But `ShellSim`'s six `Math.random()` calls turned out
+  to be **debris velocity, all six** — which bond crosses its threshold and
+  which plate the crack reaches next was already deterministic, and
+  `shellSim.ts:1531` says so at the one place it would have been easy to reach
+  for a random number.
+
+  `?seed=12345` now reproduces a stick exactly, `__butter.seed` reads back the
+  one a session started with, and `R` / `1`-`5` advance to `seed + 1` rather
+  than re-drawing, so the same key sequence from the same URL walks the same
+  sticks. Two streams off the one number — `seed` for the shell, `seed ^
+  0x5bf03635` for the debris — because sharing one would make the plate layout
+  depend on how much wax had already come off, which is the opposite of a seed.
+
+  Gated in `seed.test.ts`, and two of those gates are there because the obvious
+  ones prove less than they look like they do. "Same seed twice is the same
+  stick" passes trivially against a generator that is threaded and ignored, so
+  there is a different-seed half. And "a different seed gives a different stick"
+  would pass with the DEBRIS generator ignored, since the shell alone carries
+  it — so the detach gate holds the shell seed fixed and moves only the debris
+  stream, under the real Rapier build, because with `debris: null` three of the
+  four draws per detach are short-circuited and never happen at all.
+
+  The generator itself is now one function (`sim3d/rng.ts`) instead of the TEN
+  copy-pasted copies it was. `roomLight.test.ts` keeps its own on purpose and
+  says why: it divides by `0xffffffff` rather than 2^32, so it is a different
+  stream and swapping it would re-roll every number in that file.
 - **The privacy promise has no runtime backing.** `index.html` makes an explicit,
   load-bearing trust claim. The code honours it, but there is no camera-on
   indicator, no stop-camera control, and no way back to mouse except an

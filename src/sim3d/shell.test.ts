@@ -2,21 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { CHOCOLATE, HARD_WAX } from '../materials/presets'
 import { faceIndex, findArrises, Shell } from './shell'
 import { DEFAULT_STICK } from './stickGeometry'
-
-function seeded(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
+import { lcg } from './rng'
 
 function makeShell(shardCount = 150, coating = HARD_WAX) {
   return new Shell({
     shape: DEFAULT_STICK,
     coating,
     shardCount,
-    random: seeded(12345),
+    random: lcg(12345),
   })
 }
 
