@@ -48,6 +48,183 @@ export function landmarkerPaths(numHands = 2): {
   }
 }
 
+/**
+ * Width of the bitmap handed to MediaPipe, in pixels. 0 means the camera's own.
+ *
+ * SHIPS AT 0, AND THE MEASUREMENT IS WHY — but read the second half before
+ * concluding it does not matter, because the first half nearly buried it.
+ *
+ * `NEXT.md` named this as a lever: "`createImageBitmap` currently uploads the
+ * full 1280x720 to the GPU every inference; `resizeWidth` is untested." Swept
+ * with `benchInference` on `/clips/b.mp4` at t=10, 25 frames a row, two hands
+ * found on every one of them, GPU delegate, no render running.
+ *
+ * TWO RUNS, REPORTED SEPARATELY, because their absolute levels differ by ~7 ms
+ * and averaging them would invent a number neither took. Only run B carries an
+ * internal repeat, so only run B's level is trustworthy; run A is kept because
+ * it reaches widths B did not, and because the two agree on the RATIO, which is
+ * the quantity in question.
+ *
+ * Run A — median `detectForVideo`, and the `createImageBitmap` beside it:
+ *
+ * | width | bitmap   | bitmap ms | detect ms | vs native |
+ * |-------|----------|-----------|-----------|-----------|
+ * | 0     | 1280x863 | 0.50      | 41.45     | —         |
+ * | 640   | 640x432  | 0.70      | 39.95     | -3.6 %    |
+ * | 480   | 480x324  | 0.60      | 39.90     | -3.7 %    |
+ * | 320   | 320x216  | 0.70      | 37.85     | -8.7 %    |
+ * | 256   | 256x173  | 0.60      | 36.75     | -11.3 %   |
+ *
+ * Run B — the same rig an hour later, with the native row taken twice:
+ *
+ * | width | hands | bitmap ms | detect ms | p90  |
+ * |-------|-------|-----------|-----------|------|
+ * | 0     | 2     | 0.50      | **34.50** | 38.2 |
+ * | 640   | 2     | 0.70      | 32.55     | 37.3 |
+ * | 0     | 2     | 0.50      | 34.55     | 39.7 |
+ * | 0     | 1     | 0.50      | **23.75** | 26.3 |
+ * | 640   | 1     | 0.60      | 23.15     | 25.4 |
+ *
+ * So a 4x cut in pixels is worth **3.6-5.7 %** of inference, and the upload it
+ * was supposed to save is 0.5 ms — of which downscaling gives 0.2 ms BACK,
+ * because the resize is itself work. On magnitude the lever is empty, and that
+ * is how this was first written up.
+ *
+ * THE SECOND HAND IS WORTH SIX TIMES AS MUCH: 34.50 ms against 23.75, so it is
+ * **31 %** of every inference. Said precisely, because the two moved together
+ * in that run and the control separating them was NOT taken: this is two hands
+ * FOUND at a cap of two, against one hand found at a cap of one. Whether the
+ * cap alone costs anything is unmeasured, and it was left unmeasured on
+ * purpose — `numHands` is fixed when the landmarker is built, lowering it means
+ * reloading the model mid-session, and the app wants both hands for tear, roll
+ * and twist. No answer to that control changes what ships.
+ *
+ * AND THE COST IS NOT STABLE, which matters more than either row above. Six
+ * frames at each of ten points across the same clip, cap of two:
+ *
+ * | t (s)     | 0    | 5    | 15   | 20   | 25   | 30 | 35 | 40   | 45   | 50   |
+ * | hands/fr  | 0    | 1.33 | 0.33 | 0    | 0    | 2  | 1.83 | 2  | 1.33 | 1.83 |
+ * | detect ms | 41.0 | 58.4 | 42.1 | 24.9 | 22.7 | 27 | 39 | 36.6 | 37.9 | 38.2 |
+ *
+ * 22.7 to 58.4 ms, and NOT a function of hand count in any simple way — 0 hands
+ * reads 41.0 at t=0 and 24.9 at t=20. The 33.33 ms frame period sits in the
+ * middle of that spread, so a real session crosses the step in both directions
+ * continually. That is the mechanism behind every "erratic" tracker reading in
+ * this repository, and it is why a 2 ms change can read as 2x.
+ *
+ * WHY 5 % COULD HAVE MATTERED, AND WHY HERE IT DOES NOT. `pump` runs one
+ * inference at a time and drops any frame arriving while one is in flight, so
+ * delivered rate is a STAIRCASE in inference time with its first step at the
+ * camera's period — 33.33 ms at 30 fps. A constant 34.50 ms therefore delivers
+ * 15 Hz and 32.55 delivers 30, which is a factor of two for 5.7 %. That is a
+ * property of the drop rule, and it was very nearly written up as a property of
+ * this app. It is not: fed the cost distribution actually measured across the
+ * clip, the same 1.75 ms of net saving moves NO sample across the step and is
+ * worth 0.0 Hz. It takes about 5 ms to move the rate at all and about 10 to be
+ * worth having. `deliveredRate` below is that arithmetic and
+ * `trackerRate.test.ts` holds both halves, deliberately, so the flattering one
+ * cannot be quoted alone.
+ *
+ * SHIPS AT 0. Not a thin margin — no effect at all on the real distribution.
+ *
+ * AND THE 10 MS IS SITTING RIGHT THERE, IN `numHands`. The one control that
+ * mattered was nearly skipped as unactionable. Same window, ONE hand in frame
+ * on every frame (t=6.0, verified at 1.00 hands/frame), 30 frames a row, three
+ * repeats, median `detectForVideo`:
+ *
+ * | in frame  | cap | medians          | mean |
+ * |-----------|-----|------------------|------|
+ * | one hand  | 2   | 41.1, 44.5, 46.0 | 43.9 |
+ * | one hand  | 1   | 21.2, 17.3, 24.6 | 21.0 |
+ * | two hands | 2   | 34.3, 35.4, 33.1 | 34.3 |
+ *
+ * So a cap of two costs **2.09x** what a cap of one costs on the identical
+ * frames — and 9.6 ms MORE than actually finding two hands. The app is at its
+ * most expensive exactly when the player has one hand up, which is what summon,
+ * squeeze and grab all are. That is the signature of the palm detector: with
+ * fewer tracked hands than its cap, MediaPipe re-runs detection every frame
+ * hunting for the one it is missing, and with its full complement it skips
+ * straight to tracking.
+ *
+ * Against the step: 43.9 is over it and 21.0 is under. **This is the 2x the
+ * renderer was being blamed for**, and it costs 0.6 ms of render to reach.
+ *
+ * NOT BUILT HERE, and both of its risks are now measured — `benchInterleaved`
+ * in `videoScan.ts`, whose docblock carries the table.
+ *
+ * The COST risk is refuted. A cap-1 landmarker called one frame in twenty still
+ * costs 22.9 ms against a 23.0 ms control, so the gaps do not lose it its
+ * track, and the average falls from 43.9 to 23.5-26.1.
+ *
+ * The CORRECTNESS risk is real and it kills the obvious design. Two instances
+ * tracking independently disagree about the same hand on the same frame by
+ * 11-16 px median and 30-40 at p90, which at 0.64 mm a pixel is **7-10 mm
+ * typically and 19-26 mm at p90** — every Nth frame, injected straight into the
+ * aiming signal. `CLOSURE_TAU_MS` exists because the worst single tracker step
+ * was 16 mm. So alternating the PUBLISHED stream buys 40 % of inference by
+ * putting back the noise a previous session removed.
+ *
+ * What survives: never switch the stream. Run cap 1 on EVERY frame, so the hand
+ * being aimed with always comes from one tracker, and run cap 2 additionally
+ * one frame in N purely to answer "is a second hand up?" — 23.7 + 33.2/10 =
+ * **27.0 ms** against 43.9, still under the step, and no jump on the primary
+ * hand at all. The only switch left is the frame a second hand IS found, which
+ * is a frame where the player is raising a hand rather than gesturing with it.
+ *
+ * The other measurement nobody here could take needs a VISIBLE window. Both
+ * panes available to this session report `document.hidden`, rAF never fires,
+ * and `requestVideoFrameCallback` fires once and stops — 45 s of replay with
+ * `detectMs` frozen at its first value and `dropped` still 0. So every number
+ * above is inference in ISOLATION and none of them is a rate. On a screen
+ * somebody can see: `__butter.replay('/clips/b.mp4')`, then
+ * `__butter.trackerStats()`.
+ */
+export const INFERENCE_WIDTH = 0
+
+/**
+ * What `pump`'s one-in-flight rule delivers, given what inference costs.
+ *
+ * A MODEL of the loop above, not the loop itself, and it exists because the
+ * thing it predicts is counter-intuitive enough that a 5.7 % measurement was
+ * nearly filed as "no effect". Frames arrive every `framePeriodMs`; one that
+ * finds an inference in flight is dropped and never retried. So the delivered
+ * rate is the camera's rate divided by an INTEGER, and it steps rather than
+ * slopes: anything under one frame period delivers every frame, and one
+ * millisecond over delivers every second frame.
+ *
+ * What it deliberately does not model: `createImageBitmap` and the postMessage
+ * to the worker, both on the main thread and both ahead of the inference, so
+ * the real cliff is slightly EARLIER than this puts it. Use it for the shape of
+ * the curve and for which side of a step a number sits on, never for a rate to
+ * quote — `HandTracker.stats.fps` is the only thing that measures that.
+ */
+export function deliveredRate(
+  inferenceMs: readonly number[],
+  framePeriodMs: number,
+): { delivered: number; dropped: number; hz: number } {
+  // A frame landing within a nanosecond of the worker finishing is kept, and
+  // the tolerance is arithmetic rather than policy: `i * framePeriodMs` and
+  // `arrival + framePeriodMs` are the same number reached two ways and differ
+  // in their last bits, so an exact `<` drops roughly one frame in seven when
+  // inference equals the frame period — 25.8 Hz for something that is 30 by
+  // construction. Far below any distinction a real feed can carry.
+  const EPS = 1e-6
+  let busyUntil = -Infinity
+  let delivered = 0
+  let dropped = 0
+  for (let i = 0; i < inferenceMs.length; i++) {
+    const arrival = i * framePeriodMs
+    if (arrival + EPS < busyUntil) {
+      dropped++
+      continue
+    }
+    busyUntil = arrival + inferenceMs[i]
+    delivered++
+  }
+  const spanMs = inferenceMs.length * framePeriodMs
+  return { delivered, dropped, hz: spanMs > 0 ? (delivered * 1000) / spanMs : 0 }
+}
+
 interface VideoFrameCallbackHost {
   requestVideoFrameCallback?: (cb: () => void) => number
 }
@@ -68,6 +245,14 @@ export class HandTracker {
     fps: 0,
     dropped: 0,
   }
+
+  /**
+   * Width, in pixels, of the bitmap handed to MediaPipe. 0 keeps the camera's.
+   *
+   * Mutable on purpose: a session sweeps this from the console without a
+   * reload, which is how the number beside `INFERENCE_WIDTH` was taken.
+   */
+  inferenceWidth = INFERENCE_WIDTH
 
   /** Called on every successful detection, on the main thread. */
   onResult: ((hands: HandFrame[]) => void) | null = null
@@ -173,7 +358,15 @@ export class HandTracker {
     this.lastFrameTime = this.video.currentTime
 
     this.pending = true
-    createImageBitmap(this.video)
+    // Only `resizeWidth`. The spec computes the other side from the source's
+    // aspect, and MediaPipe returns landmarks normalised to the bitmap it was
+    // given — so a uniform downscale moves no coordinate, and a non-uniform one
+    // would move every one of them.
+    const resize =
+      this.inferenceWidth > 0 && this.video.videoWidth > this.inferenceWidth
+        ? ({ resizeWidth: this.inferenceWidth, resizeQuality: 'medium' } as ImageBitmapOptions)
+        : undefined
+    createImageBitmap(this.video, resize)
       .then((bitmap) => {
         if (!this.running || !this.worker) {
           bitmap.close()

@@ -184,6 +184,26 @@ priorities. What follows is what that measured, not what the plan predicted.**
    - **The tracker runs at 10 Hz and decays with play**: 15 Hz on a pristine
      shell, 10 during collapse, 9 with 77 pieces on the floor, while the render
      holds 60 fps on every single frame. The low-fps explanation is refuted.
+
+     **MECHANISM FOUND, and it is `numHands`.** With ONE hand in frame, a cap of
+     two costs 43.9 ms an inference against 21.0 for a cap of one — and 9.6 ms
+     more than actually finding two hands, because short of its cap MediaPipe
+     re-runs palm detection every frame hunting for the hand it is missing. So
+     the toy is at its most expensive exactly when the player has one hand up,
+     which is what summon, squeeze and grab all are. `pump` drops any frame
+     arriving mid-inference, so delivered rate is 30 Hz over an integer: 43.9 ms
+     is above the 33.33 ms frame period and 21.0 is below it. That is the 15 Hz.
+
+     The renderer was blamed for this and is not near it — the whole
+     `scene.render()`, `gl.finish()` forced, is **0.6 ms** in the room. Both
+     levers `NEXT.md` named are empty: the bitmap downscale is worth 3.6-5.7 %
+     of inference and 0.0 Hz of rate on the real distribution.
+
+     The fix is specified and measured but NOT built, because `handWorker.ts`
+     cannot be reached by any test and the real pump does not run in a hidden
+     pane. `NEXT.md` §4 carries the design, the variant that measurement killed,
+     and the two instruments — `__butter.benchInference` and
+     `__butter.benchInterleaved`. **It needs a window somebody can see.**
    - **The stick renders about 2.0× oversized.** Stick-length over hand-length
      measures 1.21 against a true 0.605; the real frame at the hand is
      766–867 mm where `AR_DISTANCE`/`AR_HORIZONTAL_FOV` assume 414 mm. The

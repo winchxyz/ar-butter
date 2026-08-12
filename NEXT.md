@@ -1016,6 +1016,126 @@ Still open, and this one is NOT the input layer's to fix:
   `handTracker.ts` (`createImageBitmap` currently uploads the full 1280x720 to
   the GPU every inference; `resizeWidth` is untested).
 
+  > **BOTH LEVERS MEASURED, BOTH EMPTY — THE MECHANISM ABOVE IS NOT SUPPORTED,
+  > AND THE 2x IS `numHands`.** Headline first, because the two levers this
+  > entry named cost an afternoon and the thing that pays is one line of
+  > config. Same window, ONE hand in frame on every frame (t=6.0 of
+  > `/clips/b.mp4`, verified at 1.00 hands/frame), 30 frames a row, three
+  > repeats, median `detectForVideo`:
+  >
+  > | in frame  | numHands | medians          | mean |
+  > |-----------|----------|------------------|------|
+  > | one hand  | 2        | 41.1, 44.5, 46.0 | **43.9** |
+  > | one hand  | 1        | 21.2, 17.3, 24.6 | **21.0** |
+  > | two hands | 2        | 34.3, 35.4, 33.1 | 34.3 |
+  >
+  > **A cap of two costs 2.09x a cap of one on the identical frames, and 9.6 ms
+  > more than actually finding two hands.** The app is at its most expensive
+  > exactly when the player has ONE hand up — which is what summon, squeeze and
+  > grab all are. That is the palm detector: short of its cap, MediaPipe re-runs
+  > detection every frame hunting for the hand it is missing; at its full
+  > complement it skips to tracking. 43.9 ms is above the camera's 33.33 ms
+  > frame period and 21.0 is below it, so the two sit on opposite treads of the
+  > staircase below. **This is the 2x the renderer was being blamed for.**
+  >
+  > The instrument is `benchInference` in `videoScan.ts`, reachable as
+  > `__butter.benchInference([{width,numHands}], from, reps)`, and it reproduces
+  > everything here in about two minutes.
+  >
+  > *The bitmap.* A 4x cut in pixels is worth **3.6-5.7 %** of
+  > `detectForVideo` — 34.50 ms native against 32.55 at 640 wide, on a run whose
+  > native row was taken twice and agreed to 0.05 ms. The upload it was supposed
+  > to save is **0.5 ms**, and downscaling hands 0.2 ms of that back because the
+  > resize is itself work. The full table is beside `INFERENCE_WIDTH`.
+  >
+  > *The renderer.* The whole `scene.render()`, CPU and GPU, `gl.finish()` to
+  > force completion, at 2400x1350 (dpr 1.25): **0.6 ms in the room, 2.1 ms in
+  > the studio.** The room is what ships, and 0.6 ms a frame is 3.6 % duty at
+  > 60 fps. A throughput story needs the render to be stealing 30 ms from a
+  > 34.5 ms inference; it costs 0.6. Turning the lights' shadow casting off in
+  > the room changes nothing at all (0.6 → 0.6), because `setAugmented` already
+  > clears `castShadow` on the core and the shell, so the two 2048² passes have
+  > no casters to draw — a suspected waste that measured as zero.
+  >
+  > **Why any of it matters: inference straddles the camera's frame period, so
+  > the rate is bistable.** `pump` runs one inference at a time and drops
+  > whatever arrives while one is in flight, so delivered rate is 30 Hz over an
+  > integer — a staircase with its first step at 33.33 ms. Ten points across
+  > `/clips/b.mp4` read 22.7, 24.9, 27.0, 36.6, 37.9, 38.2, 39.0, 41.0, 42.1,
+  > 58.4 ms, which straddles that step in both directions. That is the mechanism
+  > behind every "erratic" tracker reading in this file, and **15 Hz is exactly
+  > what `CAMERA-01` Q2 measured on a pristine shell.**
+  >
+  > **A trap this nearly walked into, kept because the gate was the thing that
+  > caught it.** From two CONSTANT costs either side of the step, 34.50 against
+  > 32.55, the downscale reads as "5.7 % of cost is worth 2.0x of rate" — and
+  > that was written up as a finding about this app. It is not; it is a property
+  > of the drop rule. Fed the measured distribution above, the same 1.75 ms moves
+  > NO sample across the step and is worth **0.0 Hz** (18.0 → 18.0). It takes
+  > about 5 ms to move the rate at all and about 10 to be worth having, which is
+  > why the `numHands` figure at the top is the one that pays. `trackerRate.test.ts`
+  > holds both halves on purpose, so the flattering one cannot be quoted alone —
+  > including the flat treads, where 61 ms and 33.4 ms deliver the identical rate.
+  >
+  > **Not built here — but both of its risks were measured, and one of them
+  > killed the obvious design.** The instrument is `benchInterleaved`, as
+  > `__butter.benchInterleaved(period, from, reps)`. Two landmarkers, cap 1 and
+  > cap 2, 60 frames at t=6.0 with one hand in frame throughout:
+  >
+  > | period | cheap | probe | average | jump px med | p90   |
+  > |--------|-------|-------|---------|-------------|-------|
+  > | 0      | 23.0  | —     | 23.54   | —           | —     |
+  > | 20     | 22.9  | 32.65 | 23.46   | 16.10       | 40.02 |
+  > | 10     | 23.7  | 33.20 | 26.06   | 11.17       | 29.91 |
+  > | 5      | 24.4  | 35.10 | 27.71   | —           | —     |
+  >
+  > *The cost risk is refuted.* A cap-1 landmarker called one frame in twenty
+  > still costs 22.9 ms against a 23.0 control — the gaps do not lose it its
+  > track — so the average falls from 43.9 to 23.5-26.1 and crosses the step.
+  >
+  > *The correctness risk is real.* The two instances disagree about the SAME
+  > hand on the SAME frame by 11-16 px median and 30-40 at p90. At 0.64 mm a
+  > pixel that is **7-10 mm typically and 19-26 mm at p90**, injected into the
+  > aiming signal every Nth frame — and `CLOSURE_TAU_MS` exists because the
+  > tracker's worst single step was 16 mm and that was judged worth a filter.
+  > **Alternating the published stream is refuted**: it buys 40 % of inference
+  > by putting back the noise a previous session spent itself removing.
+  >
+  > **What survives, and it is what to build.** Never switch the stream. Run
+  > cap 1 on EVERY frame, so the hand being aimed with always comes from one
+  > tracker, and run cap 2 additionally one frame in ten purely to answer "is a
+  > second hand up?" — 23.7 + 33.2/10 = **27.0 ms** against 43.9, still under
+  > the step, no jump on the primary hand, and 333 ms to notice a hand going up.
+  > The only switch left is the frame a second hand IS found, which is a frame
+  > where the player is raising a hand rather than gesturing with it.
+  >
+  > It was not built because **it cannot be verified from here**: the change is
+  > in `handWorker.ts`, vitest has no DOM so nothing in that file is reachable
+  > by a test, and the real pump does not run in a hidden pane (see below). That
+  > is a change to the most-complained-about subsystem with no way to run it.
+  >
+  > **And none of these numbers is a RATE, because no pane here has a VISIBLE
+  > window.** Both report `document.hidden`; rAF never fires, so the render loop
+  > never runs, and `requestVideoFrameCallback` fires once and then stops, so
+  > the real pump stalls — measured, 45 s of replay with `detectMs` frozen at
+  > its first value and `dropped` still 0. Everything above is inference in
+  > isolation, which is what `benchInference` was built for. On a screen
+  > somebody can see, the confirmation is two calls:
+  > `__butter.replay('/clips/b.mp4')`, then `__butter.trackerStats()`.
+  >
+  > If anyone does revisit the downscale, `scanVideo` now takes its own
+  > `inferenceWidth`, so the accuracy half — the same frames at two widths,
+  > landmark against landmark — is one deterministic call away. It was never
+  > taken, because a change worth 0.0 Hz did not earn it.
+  >
+  > **And the 2x itself is now unexplained rather than refuted.** The effect was
+  > measured; the mechanism offered for it was GPU throughput, and 0.6 ms says
+  > that is not it. The next hypothesis worth its afternoon is the MAIN THREAD —
+  > `computeVertexNormals()` at 0.5-0.8 ms, the skinning at 0.167, the substeps
+  > at 0.49 each — because rVFC callbacks, `createImageBitmap` and the
+  > postMessage to the worker all queue behind it, and a tracker starved of
+  > frames looks identical to a tracker starved of GPU from the outside.
+
 Still true regardless of room:
 
 - **Press smoothing is frame-rate dependent.** `press += (target - press) * 0.2`
