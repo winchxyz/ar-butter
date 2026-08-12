@@ -26,6 +26,64 @@ function srgb(c: readonly number[]): Color {
   return new Color().setRGB(c[0]!, c[1]!, c[2]!, SRGBColorSpace)
 }
 
+/**
+ * The coat's own colour, tinted by the body it was poured over.
+ *
+ * THE MEASUREMENT, because this is the third pass at "цвет масла до сих пор
+ * какой-то серо-жёлтый, а не жёлтый как в оригинале" and the first two both
+ * repainted the CORE. Rendered into the owner's room and sampled off the object's
+ * own pixels (`__butter.colour`), blue over red:
+ *
+ * | what is on screen                | median RGB      | b/r   |
+ * |----------------------------------|-----------------|-------|
+ * | bare core, shell hidden          | (166, 131,  17) | 0.102 |
+ * | the same core UNDER the coat     | (160, 139,  83) | 0.519 |
+ * | `docs/CAMERA-01.md`, real screen | (132, 122,  79) | 0.598 |
+ *
+ * So the butter was already yellow and what the player was looking at was not
+ * the butter. The core's base is exonerated; so is the room's colour cast
+ * (b/r moves 0.476 to 0.565 across four rooms, a modulation and not a cause) and
+ * so is `sheen`, which is worth 0.019 of b/r with the shell off and 0.007 with
+ * it on. The coat is 65 % opaque and its authored colour is a near-neutral
+ * off-white, so two thirds of every pixel of this object was white paint.
+ *
+ * The fix is not a nicer off-white. An alpha blend models the coat as a VEIL —
+ * light that never went anywhere near the butter — and a real dipped coat is
+ * nothing of the kind: it is a thin scattering layer, and most of what comes
+ * back out of it has been through it, off the body, and back out through it
+ * again. That return carries the coat's tint AND the body's. This file's own
+ * header already said so — "an outer surface that is glossy and takes its
+ * colour from the core beneath" — and nothing implemented it.
+ *
+ * The split is Beer-Lambert over a round trip through the coat's own thickness,
+ * so it is the coating's authored absorption and thickness that decide it and
+ * there is no new constant to tune. Hard wax, 0.22/mm through 1.2 mm, returns
+ * 41 % from the surface and 59 % from the body, and comes out #f3d898 — a warm
+ * beeswax cream rather than paint. Chocolate at 12/mm through 2 mm returns
+ * 100 % from the surface and is left exactly as authored, which is right: you
+ * cannot see butter through chocolate.
+ *
+ * Measured after, same room, same sampling: b/r 0.519 -> 0.327, and the coat is
+ * still plainly a coat — a broken plate reveals a core at 0.102 against a
+ * surface at 0.33, which is a wider contrast than the 0.10-vs-0.52 it replaces
+ * in ratio terms and the reason the earlier attempt to fix this by dropping
+ * `opacity` to 0.45 was reverted.
+ */
+export function coatColor(coating: CoatingMaterial, body: Color | null): Color {
+  const a = coating.appearance
+  const coat = srgb(a.color)
+  if (!body) return coat
+  const surface = 1 - Math.exp(-2 * a.absorption * coating.thicknessMm)
+  const out = coat.clone()
+  // Linear, because this is a filter and filters multiply light rather than
+  // pixels. `Color` holds linear-space working values whatever the space it was
+  // set from, so the arithmetic is already in the right place.
+  out.r += (body.r - 1) * coat.r * (1 - surface)
+  out.g += (body.g - 1) * coat.g * (1 - surface)
+  out.b += (body.b - 1) * coat.b * (1 - surface)
+  return out
+}
+
 export class ShellRenderer {
   readonly batch: BatchedMesh
   private readonly instanceOf: Int32Array
@@ -48,10 +106,14 @@ export class ShellRenderer {
    */
   readonly pourSwell = { value: 0.0008 }
 
-  constructor(shell: Shell, coating: CoatingMaterial) {
+  /**
+   * @param body the colour of what the coat was poured over, so the coat can
+   *   carry it. Null renders the coat as authored, which is what it did before.
+   */
+  constructor(shell: Shell, coating: CoatingMaterial, body: Color | null = null) {
     const a = coating.appearance
     this.material = new MeshPhysicalMaterial({
-      color: srgb(a.color),
+      color: coatColor(coating, body),
       // Dipped wax is GLOSSY and slightly wet-looking, not chalky. The
       // reference is repeatedly described as "dipped, shiny"; a matte surface
       // was reading as soap however good the fracture underneath was.
@@ -78,8 +140,13 @@ export class ShellRenderer {
       // Keep depth writes: the plates barely overlap each other, so ordinary
       // sorting is fine, and without it they blend with each other and go milky.
       depthWrite: true,
-      attenuationColor: srgb([a.color[0], a.color[1] * 0.92, a.color[2] * 0.78]),
-      attenuationDistance: 0.03,
+      // `attenuationColor` and `attenuationDistance` used to be set here, and
+      // they were DEAD: three gates both behind `USE_TRANSMISSION`, and the
+      // comment four lines up says why transmission is deliberately off. So a
+      // field authored to make the coat carry the body's colour was read by
+      // nothing, while the complaint it would have answered outlived three
+      // fixes. What it was trying to say now lives in `coatColor`, where it is
+      // actually sampled.
     })
 
     this.material.onBeforeCompile = (shader) => {

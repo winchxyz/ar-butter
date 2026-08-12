@@ -21,7 +21,7 @@ import { validate, type LandmarkCapture } from './capture'
 import { countFlips, isLatched, longestRun } from './gestureTrace'
 import { GRAB_LATCH, GRAB_LATCH_BEFORE } from './grabLatch'
 import { handOpenness } from './handPose'
-import { deliveredError, replayCapture } from './replayHarness'
+import { deliveredError, LENSES, replayCapture } from './replayHarness'
 import { makeHand } from './testing'
 
 interface Fixture {
@@ -215,6 +215,93 @@ describe('the caliper on a real hand', () => {
     // so this bound is only meaningful at `LENS`. Re-take it at 817 mm.
     expect((flips / seconds) * 3, LENS).toBeLessThanOrEqual(1)
     expect(r.reEarned, LENS).toBe(0)
+  })
+})
+
+/*
+ * What SIZE buys the caliper, on the owner's own hands.
+ *
+ * The 817 mm lens is physically right and it made the squeeze four times
+ * harder: `NEXT.md` §4 replays these landmarks at both lenses and reads 440
+ * frames reaching `squeeze` at 414 mm against 0 at 817. That was not a bug to
+ * undo — the object really is 37 mm and the hand really is 190 — so the only
+ * lever left is how big the object is CHOSEN to be, and this file is where the
+ * choice has to pay for itself.
+ *
+ * Distance, not lens: the camera keeps its field of view and the object stands
+ * closer, so the hand — which is projected onto the object's plane — lands
+ * smaller in world units while the stick stays 115 mm. A lens change moves both
+ * and cannot move their ratio; this moves one.
+ *
+ * Ratios below are `sizeRatioAt`'s: 115 mm of stick over a 190 mm hand assumed
+ * at the lens's own 0.6 m, which is `docs/CAMERA-01.md` Q5's quantity and reads
+ * 0.605 at the size that ships.
+ */
+const SIZES = { shipped: 0.6, ratio1: 0.3632, ratio1_5: 0.2421, ratio2: 0.1816 }
+
+const squeezeAt = (distanceM: number, opts: { grip?: boolean } = {}): number => {
+  let n = 0
+  for (const name of ['hold', 'squeeze', 'flicker'] as const) {
+    n += replayCapture(window(name), {
+      feedEvery: FEED_EVERY,
+      summon: true,
+      followGrip: opts.grip === true,
+      lens: LENSES.wide,
+      objectDistanceM: distanceM,
+    }).squeezeFrames
+  }
+  return n
+}
+
+describe('a bigger butter is a squeezable butter', () => {
+  it('goes from never to hundreds, with the object where the summon put it', () => {
+    // The headline, and the same measurement `NEXT.md` §4's "0 of 7953" is: the
+    // object parked where an open palm left it, the player's hand wandering.
+    // 1320 samples here rather than 7953 — this fixture is three windows of that
+    // scan, not the whole of it — so read the counts against their own
+    // denominator. Swept over the whole range, samples reaching `squeeze`:
+    //
+    //   ratio  0.40  0.52  0.61  0.73  0.81  0.91 |  1.04  1.21  1.30  1.40
+    //   parked    0     0     0     0     0     0 |   123   167   205   232
+    //
+    //   ratio  1.50  1.65  1.82 | 2.02  2.27  2.79  3.46
+    //   parked   10   162   261 |   33    11     8     0
+    //
+    // Zero at every size at or below the one that ships, and never zero above
+    // it until the object outgrows the hand. The 10 at 1.50 is why the gate
+    // below is not on this number: with the object parked, whether the hand
+    // ever arrives over it is a lottery that every change of distance re-rolls,
+    // and 10 sits between 232 and 162 with nothing between them but luck.
+    expect(squeezeAt(SIZES.shipped)).toBe(0)
+    expect(squeezeAt(SIZES.ratio2)).toBeGreaterThan(0)
+  })
+
+  it('doubles at 1.5 with the object held, which is the gate', () => {
+    // `followGrip`: the object between thumb and index, where a hand that is
+    // holding something holds it. It is the control that isolates size — the
+    // lottery above is gone and the curve is smooth — and it is the fair test,
+    // because the question is whether a squeeze WORKS, not whether the player
+    // happened to reach the right patch of air.
+    //
+    //   ratio  0.40  0.61  1.04  1.30  1.50  1.65 | 1.82  2.02  2.27  3.46
+    //   held    118   293   295   512   594   565 |  156     0    20     0
+    const shipped = squeezeAt(SIZES.shipped, { grip: true })
+    const big = squeezeAt(SIZES.ratio1_5, { grip: true })
+    expect(shipped).toBeGreaterThan(250)
+    expect(big).toBeGreaterThan(300)
+    expect(big).toBeGreaterThan(shipped * 1.8)
+  })
+
+  it('has a ceiling, and it is the hand rather than a bug', () => {
+    // Past a ratio of about 1.8 the caliper stops, and it is not a regression:
+    // it must get two fingertips OUTSIDE the object, and a hand cannot straddle
+    // something wider than itself. The near clamp is deliberately past this —
+    // the owner asked for "чуть ли не на весь экран" and gets it — so this gate
+    // exists to keep the fact recorded rather than to forbid the size.
+    expect(squeezeAt(0.121, { grip: true })).toBe(0)
+    expect(squeezeAt(SIZES.ratio1_5, { grip: true })).toBeGreaterThan(
+      squeezeAt(SIZES.ratio2, { grip: true }),
+    )
   })
 })
 

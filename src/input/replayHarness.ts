@@ -65,16 +65,27 @@ export const LENSES = {
   wide: { distance: 0.6, hFov: (68.5 * Math.PI) / 180 },
 } as const
 
-/** 115 x 37 x 30 mm, the shipped stick, in front of one of those lenses. */
+/**
+ * 115 x 37 x 30 mm, the shipped stick, in front of one of those lenses.
+ *
+ * `objectDistanceM` is how far the stick stands from the LENS, and it is the
+ * size knob: the lens still frames whatever it frames at `lens.distance`, and
+ * an object standing closer than that simply covers more of it. Defaults to
+ * `lens.distance`, which is the plane every earlier measurement in this repo
+ * was taken on.
+ */
 export function augmentedRig(
   aspect = 16 / 9,
   lens: { distance: number; hFov: number } = LENSES.narrow,
+  objectDistanceM = lens.distance,
 ): {
   camera: Camera
   target: Object3D
   aspect: number
+  /** World z of the object's plane. The camera sits at `lens.distance`. */
+  objectZ: number
 } {
-  const camera = new PerspectiveCamera(30, aspect, 0.05, 5)
+  const camera = new PerspectiveCamera(30, aspect, 0.02, 5)
   camera.position.set(0, 0, lens.distance)
   camera.lookAt(0, 0, 0)
   const halfW = Math.tan(lens.hFov / 2) * lens.distance
@@ -83,9 +94,11 @@ export function augmentedRig(
   camera.updateProjectionMatrix()
   camera.updateMatrixWorld(true)
 
+  const objectZ = lens.distance - objectDistanceM
   const target = new Mesh(new BoxGeometry(0.115, 0.037, 0.03), new MeshBasicMaterial())
+  target.position.set(0, 0, objectZ)
   target.updateMatrixWorld(true)
-  return { camera, target, aspect }
+  return { camera, target, aspect, objectZ }
 }
 
 export interface ReplayOptions {
@@ -107,6 +120,19 @@ export interface ReplayOptions {
   tauMs?: number
   /** Which lens to measure through. Every screen-space number depends on it. */
   lens?: { distance: number; hFov: number }
+  /**
+   * How far the object stands from the lens, metres. Defaults to the lens's own
+   * distance, which is where every measurement taken before the size knob
+   * existed was taken.
+   *
+   * This is the SIZE knob, and it is not the lens: the camera stays where it is
+   * and keeps the field of view it has, and the object standing closer covers
+   * more of the frame. The hand is projected onto the object's plane, so a
+   * nearer object also means a hand that lands SMALLER in world units — which
+   * is the whole of why this moves the caliper's difficulty and a lens change
+   * that carried the hand with it would not.
+   */
+  objectDistanceM?: number
   /** Straddle slack as a world length, metres. */
   straddleTolM?: number
   /**
@@ -123,8 +149,28 @@ export interface ReplayOptions {
    * so any "the fingers are not on the object" result is partly the harness's
    * fault. With this on, the object is wherever the hand is, which removes that
    * excuse entirely: whatever still fails, fails for a reason of its own.
+   *
+   * It is the WEAKER of the two controls, and measuring it is what said so. The
+   * palm centre is not where a hand holds something: thumb and index sit on the
+   * same side of it, so neither ever gets outside the far end of the object and
+   * the straddle latch cannot be earned. Swept over object distance at the
+   * 817 mm lens it reads 0-23 squeeze samples of 1320 at EVERY size, including
+   * sizes where the parked object reads 261 — flat because the control is
+   * broken, not because size does nothing. Prefer `followGrip`.
    */
   followHand?: boolean
+  /**
+   * Keep the object between the thumb and index tips, where a hand that is
+   * holding something actually holds it.
+   *
+   * The control that isolates SIZE. With the object parked, whether the caliper
+   * ever fires is largely a lottery about where the player's hand wandered, and
+   * moving the object re-rolls that lottery — the parked sweep is non-monotone
+   * by 200 samples because of it. Placing the object in the grip leaves one
+   * thing varying: whether the fingers, at the gap they are really at, can get
+   * outside an object of this apparent size and then close on it.
+   */
+  followGrip?: boolean
   /**
    * Put the object where an open palm would have summoned it, as `updateSummon`
    * does — placement only, so the caliper is measured against an object in the
@@ -148,24 +194,61 @@ export interface ReplayResult {
   gapAtDrop: Record<string, number[]>
   /** Every finger gap evaluated, mm. */
   gapsSeen: number[]
+  /**
+   * Stick length over hand length, both as the camera sees them — the quantity
+   * `docs/CAMERA-01.md` Q5 measured at 1.21 against a physical 115/190 = 0.605.
+   *
+   * Taken here on the hand the recording actually shows rather than on the
+   * 190 mm the anthropometry assumes: wrist to middle fingertip, projected onto
+   * the object's own plane, over the frames where the hand is open enough for
+   * that distance to BE the hand's length. A screen ratio is a ratio of two
+   * world lengths on one plane, so measuring both there is exact.
+   *
+   * The P90 rather than the median, and that is not a flattering choice — it is
+   * the only unbiased one. Projection can only ever SHORTEN a hand: tilt it,
+   * curl it, or lose a landmark and wrist-to-fingertip comes out less than the
+   * hand is. Nothing makes it longer. So the upper tail is the estimate of the
+   * hand and the rest of the distribution is pose. Measured at the 817 mm lens
+   * the median reads 131 mm against a p90 of 176 and a true 190.
+   *
+   * 0 when no open hand was ever seen.
+   */
+  sizeRatio: number
+  /** Projected wrist-to-middle-fingertip length behind `sizeRatio`, mm. */
+  handLengthMm: number
+  /** Samples in which any hand reached the `squeeze` state, and the total. */
+  squeezeFrames: number
+  frames: number
 }
 
 const _ndc = new Vector2()
 const _plane = new Plane(new Vector3(0, 0, 1), 0)
 const _hit = new Vector3()
 
-/** Stage-space palm point -> the z = 0 plane, exactly as `updateSummon` does. */
+/** Stage-space point -> the object's plane, exactly as `updateSummon` does. */
+function onPlane(
+  x: number,
+  y: number,
+  camera: Camera,
+  aspect: number,
+  planeZ: number,
+): Vector3 | null {
+  _ndc.set(x / Math.max(aspect, 0.001), y)
+  const ray = new Raycaster()
+  ray.setFromCamera(_ndc, camera)
+  _plane.set(_plane.normal.set(0, 0, 1), -planeZ)
+  return ray.ray.intersectPlane(_plane, _hit.clone() as Vector3)
+}
+
 function palmOnPlane(
   points: Float32Array,
   camera: Camera,
   aspect: number,
+  planeZ: number,
 ): Vector3 | null {
   const px = (points[LM.WRIST * 2]! + points[LM.MIDDLE_MCP * 2]!) / 2
   const py = (points[LM.WRIST * 2 + 1]! + points[LM.MIDDLE_MCP * 2 + 1]!) / 2
-  _ndc.set(px / Math.max(aspect, 0.001), py)
-  const ray = new Raycaster()
-  ray.setFromCamera(_ndc, camera)
-  return ray.ray.intersectPlane(_plane, _hit.clone() as Vector3)
+  return onPlane(px, py, camera, aspect, planeZ)
 }
 
 /**
@@ -245,7 +328,7 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
 
   const lens = opts.lens ?? LENSES.narrow
   const frameWidthM = 2 * Math.tan(lens.hFov / 2) * lens.distance
-  const { camera, target } = augmentedRig(aspect, lens)
+  const { camera, target, objectZ } = augmentedRig(aspect, lens, opts.objectDistanceM)
   const model = new HandInputModel(tuning)
   model.aspect = aspect
   if (opts.tauMs !== undefined) model.extrapolationTauMs = opts.tauMs
@@ -262,6 +345,9 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
   let lastT = nextSample
   let fed = 0
   let fedWithHands = 0
+  /** Projected wrist-to-middle-fingertip, metres, on open hands only. */
+  const handLengths: number[] = []
+  let squeezeFrames = 0
 
   for (let i = 0; i < capture.frames.length; i += feedEvery) {
     const frame = capture.frames[i]!
@@ -282,7 +368,7 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
         )
         openFor = open ? openFor + dt : 0
         if (open && openFor >= 550) {
-          const p = palmOnPlane(open.points, camera, aspect)
+          const p = palmOnPlane(open.points, camera, aspect, objectZ)
           if (p) {
             target.position.copy(p)
             target.updateMatrixWorld(true)
@@ -295,15 +381,52 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
       }
 
       if (opts.followHand && input.hands[0]) {
-        const p = palmOnPlane(input.hands[0].points, camera, aspect)
+        const p = palmOnPlane(input.hands[0].points, camera, aspect, objectZ)
         if (p) {
           target.position.copy(p)
           target.updateMatrixWorld(true)
           placed = true
         }
       }
+      if (opts.followGrip && input.hands[0]) {
+        const thumb = input.hands[0].fingertips[0]
+        const index = input.hands[0].fingertips[1]
+        if (thumb && index) {
+          const p = onPlane(
+            (thumb.x + index.x) / 2,
+            (thumb.y + index.y) / 2,
+            camera,
+            aspect,
+            objectZ,
+          )
+          if (p) {
+            target.position.copy(p)
+            target.updateMatrixWorld(true)
+            placed = true
+          }
+        }
+      }
       const result = mapper.map(input, camera, target, aspect, nextSample)
       void result
+
+      // The size ratio, on the hand the camera actually saw. Open hands only:
+      // wrist-to-fingertip on a fist is a knuckle, not a hand length.
+      for (const h of input.hands) {
+        if (h.confidence <= 0.5 || handOpenness(h.world) < OPENNESS.SUMMON) continue
+        const w = onPlane(h.points[LM.WRIST * 2]!, h.points[LM.WRIST * 2 + 1]!, camera, aspect, objectZ)
+        const t = onPlane(
+          h.points[LM.MIDDLE_TIP * 2]!,
+          h.points[LM.MIDDLE_TIP * 2 + 1]!,
+          camera,
+          aspect,
+          objectZ,
+        )
+        if (w && t) handLengths.push(w.distanceTo(t))
+      }
+      if (input.hands.some((h) => (mapper.caliper.get(h.index) ?? 'off') === 'squeeze')) {
+        squeezeFrames++
+      }
+
       samples.push({
         t: nextSample,
         trackerHz: 0,
@@ -326,6 +449,11 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
     }
   }
 
+  handLengths.sort((a, b) => a - b)
+  const handLenM = handLengths.length
+    ? handLengths[Math.min(handLengths.length - 1, Math.floor(handLengths.length * 0.9))]!
+    : 0
+
   return {
     samples,
     objectAt: { x: target.position.x, y: target.position.y, z: target.position.z },
@@ -335,5 +463,9 @@ export function replayCapture(capture: LandmarkCapture, opts: ReplayOptions = {}
     reEarned: mapper.reEarned,
     gapAtDrop: mapper.gapAtDrop,
     gapsSeen: mapper.gapsSeen,
+    sizeRatio: handLenM > 0 ? +(0.115 / handLenM).toFixed(3) : 0,
+    handLengthMm: +(handLenM * 1000).toFixed(1),
+    squeezeFrames,
+    frames: samples.length,
   }
 }

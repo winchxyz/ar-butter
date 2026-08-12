@@ -11,7 +11,14 @@
 import { Box3, Plane, Raycaster, Vector2, Vector3 } from 'three'
 import { AsmrAudio } from './audio/engine'
 import { BUTTER_PLASTIC, COATINGS, HARD_WAX, type CoatingMaterial } from './materials/presets'
-import { ButterScene } from './render3d/scene'
+import {
+  ButterScene,
+  distanceForPalm,
+  distanceForSizeRatio,
+  palmForDistance,
+  sizeRatioAt,
+  stickShareOfFrame,
+} from './render3d/scene'
 import { CoreLattice, FLOATING_CORE, PHYSICS_DT, type SphereContact } from './sim3d/core'
 import { halfFrameAt, roomBoundM } from './core/roomBounds'
 import { Debris } from './sim3d/debris'
@@ -103,8 +110,16 @@ function rebuild(next: CoatingMaterial): void {
   debris.reset()
   sim = new ShellSim(shell, shape, coating, core, debris)
   sim.settle()
+  // How big the player put it is a property of the SESSION, not of the object.
+  // A new `ButterScene` starts at the default distance, so changing coating
+  // with `1`-`5` would silently undo a size the player had chosen — the same
+  // class of bug as the grips below, and found by looking for it once the grips
+  // had shown that a rebuild forgets things the player cares about.
+  const distance = scene.objectDistanceM
   scene.dispose()
   scene = new ButterScene(canvas, shell, coating, shape)
+  scene.setAugmented(augmented)
+  scene.setObjectDistance(distance)
   scene.turntable.rotation.x = spin
   // The mapper outlives the object it was measuring. A caliper still latched
   // onto the old stick would resume squeezing the new one without ever being
@@ -373,7 +388,11 @@ function updateHandGrab(frame: InputFrame): void {
       raycaster.setFromCamera(_pinchNdc, scene.camera)
       const hit = raycaster.intersectObject(scene.pickProxy, false)[0]
       if (!hit) continue
-      handPlaneZ.set(idA, hit.point.z)
+      // RELATIVE to the object's own plane, not an absolute world z. The size
+      // knob moves the whole turntable along the view axis, and a grip tracking
+      // an absolute plane would be left behind the moment the object was put
+      // nearer — still projecting the hand onto where the butter used to be.
+      handPlaneZ.set(idA, hit.point.z - scene.turntable.position.z)
       // Bigger radius and more authority than a fingertip press: this is a whole
       // hand closing on it, not one finger. A fist takes more still, because it
       // is more of the hand and the player means it.
@@ -400,7 +419,7 @@ function updateHandGrab(frame: InputFrame): void {
       }
       if (!holdPoint(hand, _pinchNdc)) continue
       raycaster.setFromCamera(_pinchNdc, scene.camera)
-      _plane.set(_planeNormal, -(handPlaneZ.get(idA) ?? 0))
+      _plane.set(_planeNormal, -((handPlaneZ.get(idA) ?? 0) + scene.turntable.position.z))
       if (raycaster.ray.intersectPlane(_plane, _hitPoint)) {
         const [a, b] = twistArms(hand, _hitPoint)
         const la = scene.turntable.worldToLocal(a)
@@ -439,7 +458,8 @@ function updateMouseGrab(): void {
     const hit = raycaster.intersectObject(scene.pickProxy, false)[0]
     if (hit) {
       const local = scene.turntable.worldToLocal(hit.point.clone())
-      grabPlaneZ = hit.point.z
+      // Relative to the object's plane, as the hand grab's is. See `handPlaneZ`.
+      grabPlaneZ = hit.point.z - scene.turntable.position.z
       if (core.addGrip(MOUSE_GRIP, local.x, local.y, local.z, 0.022, 12)) {
         mouseGripActive = true
       }
@@ -457,7 +477,7 @@ function updateMouseGrab(): void {
     raycaster.setFromCamera(pointer, scene.camera)
     const dir = raycaster.ray.direction
     const origin = raycaster.ray.origin
-    const t = (grabPlaneZ - origin.z) / (dir.z || 1e-6)
+    const t = (grabPlaneZ + scene.turntable.position.z - origin.z) / (dir.z || 1e-6)
     _hit.copy(origin).addScaledVector(dir, t)
     const local = scene.turntable.worldToLocal(_hit)
     core.moveGrip(MOUSE_GRIP, local.x, local.y, local.z)
@@ -487,15 +507,122 @@ let grabPlaneZ = 0
 const SUMMON_OPENNESS = OPENNESS.SUMMON
 const SUMMON_DWELL_MS = 550
 
-function updateSummon(frame: InputFrame): void {
+/**
+ * The summoning palm's own size, as a fraction of the frame's height.
+ *
+ * Wrist to middle knuckle, the same pair `handOpenness` divides by and the
+ * steadiest two landmarks on a hand — a rigid bone span, so closing the fingers
+ * does not change it. Stage coordinates carry the aspect on x and not on y, so
+ * halving the stage length gives a fraction of frame HEIGHT directly and the
+ * number is free of the window's shape.
+ */
+function palmFractionOf(hand: InputFrame['hands'][number]): number {
+  const dx = hand.points[LM.WRIST * 2]! - hand.points[LM.MIDDLE_MCP * 2]!
+  const dy = hand.points[LM.WRIST * 2 + 1]! - hand.points[LM.MIDDLE_MCP * 2 + 1]!
+  return Math.hypot(dx, dy) / 2
+}
+
+/** Mean palm size over the dwell, so the size is not read off one inference. */
+let summonPalmSum = 0
+let summonPalmN = 0
+
+/**
+ * Is this palm reaching into empty air, rather than working the butter?
+ *
+ * The guard that lets the summon be repeated. Before the size knob the gesture
+ * only ever ran with nothing on screen, so it needed no guard at all; now it is
+ * also how the player says how big they want it, and it has to be available
+ * while the butter is out without firing during play.
+ *
+ * Three conditions, each excluding a named verb rather than being a general
+ * tightening, and the tally that says which one earns its place. Replaying the
+ * owner's own landmarks with the object held in the hand — the only fair
+ * placement for this question, since a parked object cannot be "on" anything —
+ * and counting the stretches that would have fired the gesture:
+ *
+ * | guard                        | hold | squeeze | flicker |
+ * |------------------------------|------|---------|---------|
+ * | the pose and the dwell alone | 1    | 12      | 1       |
+ * | + exactly one hand           | 0    | 8       | 1       |
+ * | + not working the object     | 0    | **0**   | **0**   |
+ *
+ * ONE HAND excludes the roll and the tear outright, both of which need two, and
+ * the roll is the dangerous one: it holds two open palms either side of the
+ * object for as long as it takes, which is exactly the summon pose held for
+ * exactly the summon dwell.
+ *
+ * NOT WORKING THE OBJECT excludes the caliper, and it is the one that does the
+ * work — 8 to 0 on its own. The caliper's whole `ready` state is an open hand
+ * straddling the butter emitting no contacts at all, so a squeeze in progress
+ * looks identical to a summon unless you ask the caliper. Its own state is the
+ * exact answer, and it is read one substep late because `map` has not run yet
+ * this frame; a gesture with a 550 ms dwell does not care about 8 ms.
+ *
+ * NOT UNDER THE PALM catches what the caliper cannot: a hand resting flat on
+ * the butter never opens a caliper, and it is not asking for anything either.
+ * Zero cost on the tally above — it is the belt to the caliper's braces.
+ */
+function palmAsksForIt(frame: InputFrame, hand: InputFrame['hands'][number]): boolean {
+  if (frame.hands.filter((h) => h.confidence > 0.5).length !== 1) return false
+  if (frame.hands.some((h) => (handMapper.caliper.get(h.index) ?? 'off') !== 'off')) return false
+  for (const active of handGrips.values()) if (active) return false
+  const px = (hand.points[LM.WRIST * 2]! + hand.points[LM.MIDDLE_MCP * 2]!) / 2
+  const py = (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
+  _summonNdc.set(px / Math.max(scene.aspect, 0.001), py)
+  raycaster.setFromCamera(_summonNdc, scene.camera)
+  return raycaster.intersectObject(scene.pickProxy, false).length === 0
+}
+
+/**
+ * Call the butter in, AND set how big it is.
+ *
+ * "Регулировать рукой", answered with the gesture that already exists rather
+ * than a new one. The object arrives at the palm that called it — including how
+ * far away that palm is, which it never did before: it used to land on the plane
+ * the lens is quoted at whatever the hand was doing, so a player summoning with
+ * their hand held up close got a butter aligned with their palm on screen and
+ * sitting at 0.6 m behind it. Now the two agree.
+ *
+ * The size follows from that and needs no second mechanic. At the instant of
+ * arrival the ratio is 0.605 by construction — the butter is exactly hand-sized,
+ * because it is IN the hand. What makes it big is withdrawing the hand
+ * afterwards: the object keeps its distance and the hand goes back to a
+ * comfortable one, so summon with your palm close to the lens and the butter
+ * stays close and large. That withdrawal is the latch, and it is why this works
+ * where following the hand continuously cannot — see the refutation recorded
+ * below.
+ *
+ * WHY NOT FOLLOW THE HAND THAT IS HOLDING IT, which is the obvious answer and
+ * was built first. Carrying the object with a fist and letting its distance
+ * track the fist's apparent size is physically the most honest version of
+ * "поставить масло дальше или ближе", it needs no new pose, and it is REFUTED
+ * on the owner's own landmarks. Over the five fist episodes in
+ * `fixtures/hands-real.json` the size does not wander, it RATCHETS: every
+ * episode ends further away than it started (0.6 m -> 0.65, 0.69, 0.69, 0.87,
+ * 0.90 with a 300 ms filter, hitting the far clamp twice), because a fist is
+ * taken while the hand is reaching in and released after it has withdrawn, so
+ * the palm is systematically larger at the start of a hold than at the end. A
+ * deadband cannot fix a systematic bias, only slow it. An instant, chosen by the
+ * player, has no bias to fix.
+ */
+function updateSummon(frame: InputFrame): boolean {
   const hand = frame.hands.find((h) => h.confidence > 0.5 && handOpenness(h.world) > SUMMON_OPENNESS)
-  if (!hand) {
+  if (!hand || (spawned && !palmAsksForIt(frame, hand))) {
     openFor = 0
-    return
+    summonPalmSum = 0
+    summonPalmN = 0
+    return false
   }
-  void hand
   openFor += PHYSICS_DT * 1000
-  if (openFor < SUMMON_DWELL_MS) return
+  summonPalmSum += palmFractionOf(hand)
+  summonPalmN++
+  if (openFor < SUMMON_DWELL_MS) return false
+
+  // HOW FAR, before where: the palm point is raycast onto the object's own
+  // plane, so the plane has to be moved first or the object lands where the old
+  // distance put it and then jumps.
+  scene.setObjectDistance(distanceForPalm(summonPalmSum / Math.max(summonPalmN, 1)))
+  applyRoomBounds()
 
   // In the palm, not at a fingertip: the middle knuckle is the steadiest point
   // on an open hand and it is where you would expect something to be put.
@@ -503,16 +630,19 @@ function updateSummon(frame: InputFrame): void {
   const py = (hand.points[LM.WRIST * 2 + 1]! + hand.points[LM.MIDDLE_MCP * 2 + 1]!) / 2
   _summonNdc.set(px / Math.max(scene.aspect, 0.001), py)
   raycaster.setFromCamera(_summonNdc, scene.camera)
-  _plane.set(_planeNormal, 0)
-  if (!raycaster.ray.intersectPlane(_plane, _hitPoint)) return
+  _plane.set(_planeNormal, -scene.turntable.position.z)
+  if (!raycaster.ray.intersectPlane(_plane, _hitPoint)) return false
 
   const local = scene.turntable.worldToLocal(_hitPoint.clone())
   core.moveTo(local.x, local.y, local.z)
+  core.stop()
   // The shell rides the lattice, so it arrives too — but its zero-strain
   // reference was captured somewhere else and a teleport is not a strain.
   sim.rebaseline()
   spawned = true
   openFor = 0
+  summonPalmSum = 0
+  summonPalmN = 0
   // The gesture leaves the hand in a pose that is already a cocked caliper: an
   // open palm straddles the stick by definition, which is exactly what arms a
   // squeeze. Let it stand and the butter is crushed the instant it arrives, by
@@ -523,6 +653,7 @@ function updateSummon(frame: InputFrame): void {
   handMapper.reset()
   armed = false
   setSceneVisible(true)
+  return true
 }
 
 /**
@@ -546,9 +677,14 @@ let lastBoundAspect = 0
 
 function applyRoomBounds(): void {
   const cam = scene.camera
-  // The object's plane is z = 0 and the augmented camera sits on the z axis
-  // looking at it, so its own z IS the distance to that plane.
-  const frame = halfFrameAt(cam.fov, cam.aspect, cam.position.z)
+  // The camera sits on the z axis looking down it, so the gap between its own z
+  // and the turntable's IS the distance to the object's plane. It used to be
+  // `cam.position.z` alone, which was the same number while the object could
+  // only ever be at z = 0; with a size knob that moves it, a wall derived from
+  // the lens's own distance would stand at the wrong width the moment the player
+  // brought the butter closer — 409 mm of half-frame around an object whose
+  // picture is only 165 mm wide.
+  const frame = halfFrameAt(cam.fov, cam.aspect, cam.position.z - scene.turntable.position.z)
   const bound = roomBoundM(frame, shape.length)
   core.setBounds(-Infinity, bound, bound)
   lastBoundAspect = cam.aspect
@@ -618,6 +754,26 @@ let roomGrain = 0
 const GRAIN_GAIN = 14
 const roomLight = { r: 0.5, g: 0.5, b: 0.5, luma: 0.45, dx: 0, dy: 0 }
 
+/**
+ * Named rooms to measure the object's colour in. DEV, for `__butter.colour`.
+ *
+ * The fields are exactly what `estimateRoomLight` returns off a frame: mean
+ * channels and mean luma, both 0-1, plus the brightness gradient. `luma` is Rec.
+ * 709 of the means, so each row is internally consistent rather than three
+ * numbers and a fourth guess.
+ *
+ * `dark-warm` is the owner's kitchen as the recordings show it — dim and
+ * tungsten — and it is the room every colour figure in this task is quoted in.
+ * The other three exist so "and it does not go somewhere else in a different
+ * room" is a measurement rather than a hope.
+ */
+const ROOMS = {
+  'dark-warm': { r: 0.42, g: 0.33, b: 0.24, luma: 0.343, dx: 0.2, dy: 0.1 },
+  'very-dark': { r: 0.16, g: 0.12, b: 0.09, luma: 0.126, dx: 0, dy: 0.1 },
+  neutral: { r: 0.5, g: 0.5, b: 0.5, luma: 0.5, dx: 0, dy: 0 },
+  'bright-cool': { r: 0.62, g: 0.66, b: 0.74, luma: 0.657, dx: -0.3, dy: 0.2 },
+} as const
+
 function sampleRoomLight(now: number): void {
   if (!augmented || !camera) return
   const video = camera.video
@@ -684,7 +840,8 @@ function sampleRoomLight(now: number): void {
  */
 function recallDistanceM(): number {
   const cam = scene.camera
-  const frame = halfFrameAt(cam.fov, cam.aspect, cam.position.z)
+  // The object's own plane, not the lens's — same reason as `applyRoomBounds`.
+  const frame = halfFrameAt(cam.fov, cam.aspect, cam.position.z - scene.turntable.position.z)
   return Math.max(frame.halfW, frame.halfH)
 }
 
@@ -831,6 +988,14 @@ function currentContacts(): SphereContact[] {
     const frame = handModel.sample(nowMs)
     tracking = frame.tracking
     lastFrame = frame
+    // THE SAME GESTURE, WITH THE BUTTER ALREADY OUT — which is how the size is
+    // adjusted rather than only chosen once. It sits after the recall so the two
+    // do not race for the same open palm: an object that has left the picture is
+    // the recall's, and one still in it is this. `palmAsksForIt` is what keeps
+    // it off the roll and the caliper; see there for what each half excludes.
+    // The frame is spent when it fires, exactly as the first summon spends one:
+    // the object has just teleported and nothing should be touching it yet.
+    if (updateSummon(frame)) return []
     updateHandGrab(frame)
     const result = handMapper.map(frame, scene.camera, scene.pickProxy, scene.aspect, nowMs)
     // Two-handed twist is retired along with the turntable: orientation now
@@ -1083,6 +1248,22 @@ function frame(now: number): void {
           ? `hold it… ${'▮'.repeat(Math.round((openFor / SUMMON_DWELL_MS) * 8))}`
           : `open your palm to the camera  ${open.toFixed(2)} / ${SUMMON_OPENNESS}`
         : 'looking for a hand…'
+    } else if (augmented && openFor > 0) {
+      // The same progress bar with the butter already out, because the summon
+      // is now also the size knob and an invisible dwell is an undiscoverable
+      // gesture. It says what the size will BE rather than only that something
+      // is coming: the whole point of holding your palm nearer the lens is that
+      // the butter arrives bigger, and there is no other way to find that out.
+      const wanted = distanceForPalm(summonPalmSum / Math.max(summonPalmN, 1))
+      cameraHint.textContent = `${sizeRatioAt(wanted).toFixed(1)}x — ${Math.round(
+        stickShareOfFrame(wanted) * 100,
+      )}% of the frame  ${'▮'.repeat(Math.round((openFor / SUMMON_DWELL_MS) * 8))}`
+    } else if (augmented && recallFor === 0) {
+      // And clear it again, or the last size the player half-asked for stays on
+      // screen for the rest of the session. Not while the recall is counting —
+      // that writes its own line from inside the physics loop and this runs
+      // after it.
+      cameraHint.textContent = ''
     }
     // Markers ON the object. The preview proves the fingers are tracked; only
     // these say what that means for the butter, which is the difference between
@@ -1374,6 +1555,26 @@ if (import.meta.env.DEV) {
       },
       /** Switch rooms from the console, the way pressing `A` would. */
       setRoom: (roomed: boolean) => setAugmented(roomed),
+      /**
+       * How big the butter is, and how to change it. DEV, and the handle the
+       * settings menu will hang a slider on.
+       *
+       * `metres` is how far the object stands from the lens; `ratio` asks for a
+       * size ratio instead and converts. Neither moves the camera.
+       */
+      size: (opts?: { metres?: number; ratio?: number }) => {
+        if (opts?.ratio !== undefined) scene.setObjectDistance(distanceForSizeRatio(opts.ratio))
+        else if (opts?.metres !== undefined) scene.setObjectDistance(opts.metres)
+        if (opts) applyRoomBounds()
+        const d = scene.objectDistanceM
+        return {
+          distanceM: +d.toFixed(4),
+          sizeRatio: +sizeRatioAt(d).toFixed(3),
+          stickShareOfFrame: +stickShareOfFrame(d).toFixed(4),
+          // What the summoning palm has to cover, as a fraction of frame height.
+          palmFractionToAskForIt: +palmForDistance(d).toFixed(4),
+        }
+      },
       get core() {
         return core
       },
@@ -1796,6 +1997,119 @@ if (import.meta.env.DEV) {
           medianLevel: vals.length ? +pick(0.5).toFixed(1) : 0,
         }
       },
+      /**
+       * What colour the butter actually comes out, in a named room.
+       *
+       * `look()`'s sibling, and it exists because the complaint it answers has
+       * outlived three fixes: "цвет масла до сих пор какой-то серо-жёлтый, а не
+       * жёлтый как в оригинале", said twice, months apart. Every previous pass
+       * argued about a base colour. `docs/CAMERA-01.md` measured the thing the
+       * owner is actually looking at — (132,122,79) and (139,128,87) off their
+       * own screen — so the fix has to be judged in those units and in a room
+       * like theirs, not by eye on a white desktop.
+       *
+       * `room` drives `matchRoomLight` directly with a frame's worth of
+       * statistics, so a room can be named rather than found: `dark-warm` is a
+       * dim tungsten kitchen, which is what the owner has.
+       *
+       * Reports the MEDIAN of the object's own pixels, sampled from the same
+       * inset bounding box `look()` uses, per channel. `bare` hides the shell
+       * so the core can be measured on its own, which is the split that says
+       * whether the colour on screen is the butter's or the wax's.
+       */
+      colour: (opts: { room?: keyof typeof ROOMS; bare?: boolean; lift?: number } = {}) => {
+        const room = ROOMS[opts.room ?? 'dark-warm']
+        const hadShell = scene.shell.batch.visible
+        if (opts.bare) scene.shell.batch.visible = false
+        // `lift` scales the room's luma on the way in, which is exactly what
+        // scaling `ROOM_LIFT` does — the gain is `luma / REFERENCE * LIFT` and
+        // nothing else reads luma. So a sweep of this IS a sweep of that
+        // constant, without a rebuild between points.
+        scene.matchRoomLight(
+          room.r,
+          room.g,
+          room.b,
+          room.luma * (opts.lift ?? 1),
+          room.dx,
+          room.dy,
+        )
+        scene.syncCore(core)
+        scene.shell.sync(sim.frames)
+        scene.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720)
+        scene.render()
+
+        const w = 640
+        const h = 360
+        const off = document.createElement('canvas')
+        off.width = w
+        off.height = h
+        const ctx = off.getContext('2d')!
+        ctx.drawImage(canvas, 0, 0, w, h)
+        const px = ctx.getImageData(0, 0, w, h).data
+
+        const v = new Vector3()
+        let minX = Infinity
+        let maxX = -Infinity
+        let minY = Infinity
+        let maxY = -Infinity
+        for (let i = 0; i < core.count; i++) {
+          v.set(core.pos[i * 3]!, core.pos[i * 3 + 1]!, core.pos[i * 3 + 2]!)
+          scene.turntable.localToWorld(v)
+          v.project(scene.camera)
+          minX = Math.min(minX, ((v.x + 1) / 2) * w)
+          maxX = Math.max(maxX, ((v.x + 1) / 2) * w)
+          minY = Math.min(minY, ((1 - v.y) / 2) * h)
+          maxY = Math.max(maxY, ((1 - v.y) / 2) * h)
+        }
+        const inset = 0.12
+        const x0 = Math.max(0, Math.round(minX + (maxX - minX) * inset))
+        const x1 = Math.min(w - 1, Math.round(maxX - (maxX - minX) * inset))
+        const y0 = Math.max(0, Math.round(minY + (maxY - minY) * inset))
+        const y1 = Math.min(h - 1, Math.round(maxY - (maxY - minY) * inset))
+        const chans: number[][] = [[], [], []]
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) {
+            const i = (y * w + x) * 4
+            // Fully transparent pixels are the room showing through, not the
+            // object — in augmented mode the clear alpha is 0.
+            if (px[i + 3]! < 250) continue
+            for (let c = 0; c < 3; c++) chans[c]!.push(px[i + c]!)
+          }
+        }
+        scene.shell.batch.visible = hadShell
+        const at = (a: number[], p: number): number => {
+          if (!a.length) return 0
+          a.sort((x, y) => x - y)
+          return a[Math.min(a.length - 1, Math.floor(a.length * p))]!
+        }
+        const r = at(chans[0]!, 0.5)
+        const g = at(chans[1]!, 0.5)
+        const b = at(chans[2]!, 0.5)
+        // The LIT FACE as well as the median. `docs/CAMERA-01.md`'s (132,122,79)
+        // is a patch under a marker on the side facing the light, so a median
+        // over the whole silhouette — which includes the shaded flank — is the
+        // stricter of the two readings and not the same quantity. Both are
+        // reported so a comparison can name which it is using.
+        const lit = [at(chans[0]!, 0.9), at(chans[1]!, 0.9), at(chans[2]!, 0.9)]
+        return {
+          room: opts.room ?? 'dark-warm',
+          // `matchRoomLight` is a no-op outside the room, so a reading taken in
+          // the studio is the studio's and says so rather than looking like a
+          // result.
+          augmented,
+          bare: opts.bare === true,
+          r,
+          g,
+          b,
+          gOverR: +(g / Math.max(r, 1)).toFixed(3),
+          bOverR: +(b / Math.max(r, 1)).toFixed(3),
+          litR: lit[0]!,
+          litG: lit[1]!,
+          litB: lit[2]!,
+          litBOverR: +(lit[2]! / Math.max(lit[0]!, 1)).toFixed(3),
+          samples: chans[0]!.length,
+        }
+      },
       capture: (w = 900, h = 506) => {
         scene.syncCore(core)
         scene.shell.sync(sim.frames)
@@ -1832,8 +2146,11 @@ if (import.meta.env.DEV) {
         const pos = scene.camera.position.clone()
 
         // Radius from the body, not from the origin: the object sits on a tray
-        // well below the world centre.
-        const target = core.centroid(new Vector3())
+        // well below the world centre. In WORLD space, because the size knob
+        // moves the turntable along the view axis and `centroid` answers in the
+        // lattice's frame — orbiting a lattice point would swing the camera
+        // around a spot the object is not at.
+        const target = scene.turntable.localToWorld(core.centroid(new Vector3()))
         const r = pos.distanceTo(target)
         const eye = new Vector3()
         const views: Array<[string, number, number, number]> = [

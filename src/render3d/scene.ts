@@ -107,6 +107,8 @@ export class ButterScene {
   /** The surface the object rests on. Hidden when the room is a real room. */
   private readonly tray: Mesh
   private augmented = false
+  /** How far the object stands from the lens, metres. See `setObjectDistance`. */
+  private objectDistance = AR_DISTANCE
   private key!: DirectionalLight
   private above!: DirectionalLight
   private ambient!: AmbientLight
@@ -286,7 +288,11 @@ export class ButterScene {
     this.tearCap.receiveShadow = true
     this.turntable.add(this.tearCap)
 
-    this.shell = new ShellRenderer(shellData, coating)
+    // The core's colour goes with it: a poured coat takes its colour from what
+    // it was poured over, and `coatColor` is where the measurement for that
+    // lives. Passing the material's own `Color` rather than a copy of the hex
+    // means a second source of truth cannot appear.
+    this.shell = new ShellRenderer(shellData, coating, coreMaterial.color)
     // Both surfaces of the object, so a cracked shell and the butter showing
     // through it carry the same grain.
     this.addGrain(coreMaterial)
@@ -744,6 +750,7 @@ export class ButterScene {
     this.tray.visible = !on
     this.core.castShadow = !on
     this.shell.batch.castShadow = !on
+    this.applyObjectDistance()
     this.applyLens()
   }
 
@@ -794,7 +801,7 @@ export class ButterScene {
     // which is what came back from a real room: "масло какое-то тёмное". Real
     // objects near a camera are lit more strongly than the wall behind them, so
     // this is not a cheat.
-    const gain = Math.max(0.6, Math.min(2.0, (luma / ROOM_REFERENCE_LUMA) * ROOM_LIFT))
+    const gain = roomGain(luma)
     this.key.intensity = this.baseKey * gain
     this.above.intensity = this.baseAbove * gain
     this.scene.environmentIntensity = this.baseEnv * gain
@@ -855,6 +862,48 @@ export class ButterScene {
   }
 
   private lensOverride = false
+
+  /**
+   * How far the object stands from the lens, metres — the size knob.
+   *
+   * THE OBJECT MOVES, THE CAMERA DOES NOT. That distinction is the whole design
+   * and it is not pedantry. `AR_DISTANCE` and `AR_HORIZONTAL_FOV` are a claim
+   * about the player's webcam — they were measured off two recordings and they
+   * are right (`docs/CAMERA-01.md` Q5) — so the lens must not be the size knob a
+   * second time. What was missing is that the object had no distance of its own:
+   * it sat on the plane the lens is quoted at, always, and "поставить масло
+   * дальше или ближе" had no expression in the code at all.
+   *
+   * A pure translation along the view axis, so the lattice's frame stays a rigid
+   * copy of the world's. That matters more than it looks: every world length in
+   * the input layer — bone radii, the caliper's chord, `MAX_DEPTH`, the walls —
+   * is measured on the object's own plane and is carried by this for free. A
+   * SCALE on the turntable would have delivered the same picture and quietly
+   * broken all of them, because `capsuleContact` passes a radius through a
+   * matrix that does not scale it.
+   *
+   * What moving the plane buys, and it is the point: the hand is projected onto
+   * it, so an object at half the distance meets a hand that lands at half the
+   * world size. The ratio of the two — the quantity `CAMERA-01` Q5 measured —
+   * moves inversely with distance, which is exactly what a lens change cannot
+   * do, since a lens carries the hand with it.
+   */
+  get objectDistanceM(): number {
+    return this.objectDistance
+  }
+
+  setObjectDistance(metres: number): void {
+    this.objectDistance = clampObjectDistance(metres)
+    this.applyObjectDistance()
+  }
+
+  private applyObjectDistance(): void {
+    // Only in the room. The studio is a 16-degree macro at 0.33 m with a tray
+    // under the object and a shadow camera 200 mm wide; nothing there survives
+    // the object being moved, and nothing there needs it.
+    this.turntable.position.z = this.augmented ? AR_DISTANCE - this.objectDistance : 0
+    this.turntable.updateMatrixWorld(true)
+  }
 
   /** Frame the object for whichever room it is in. */
   private applyLens(): void {
@@ -1138,8 +1187,57 @@ function installGpuCensus(): void {
 
 /** Mean frame brightness taken as "normally exposed", 0-1. */
 const ROOM_REFERENCE_LUMA = 0.45
-/** How much brighter than its room the object is lit. */
-const ROOM_LIFT = 1.35
+/**
+ * How much brighter than its room the object is lit, and how far that is
+ * allowed to go either way.
+ *
+ * 1.35 was the first answer to "масло какое-то тёмное" and it was not enough:
+ * the owner's second report is "цвет масла до сих пор какой-то серо-жёлтый",
+ * and grey-yellow is a dull yellow as much as it is a washed-out one. Sampled
+ * off the object's own pixels in the room (`__butter.colour`), median red
+ * against the gain the room asks for:
+ *
+ * | gain | 0.60 | 0.76 | 1.03 | 1.13 | 1.54 | 2.00 |
+ * |------|------|------|------|------|------|------|
+ * | red  | 125  | 140  | 161  | 169  | 194  | 218  |
+ *
+ * A dim tungsten room (frame luma 0.343) asked for 1.03 and got 161. At 2.4 it
+ * asks for 1.83 and gets 208, which is butter rather than khaki.
+ *
+ * WHAT THIS COSTS, said plainly rather than left for someone to discover: with
+ * the lift at 2.4 every ordinarily-lit room lands on the cap, so the room's
+ * BRIGHTNESS now moves the object hardly at all — between 1.25 and 2.0, and only
+ * a genuinely gloomy room sees the bottom of that. Exposure matching is most of
+ * the way retired. It is kept as a floor and a cap rather than deleted because
+ * the direction still has to be right (a pitch-dark room must not get a
+ * spotlit object) and because the room's real contribution to the composite is
+ * its COLOUR CAST and the key's bearing, both of which are untouched and both
+ * of which measure as the parts that carry. This is a product decision, taken
+ * against habit 7: the owner has reported the colour wrong twice, and a
+ * physically faithful exposure that reads as khaki is the wrong trade for a toy
+ * whose reference is a ring-lit macro shot.
+ */
+const ROOM_LIFT = 2.4
+/**
+ * 1.25, not 0.6. The floor is what a room dark enough to swallow the subject
+ * gets, and at 0.6 that was red 125 — a brown stick. 1.25 reads 174, which is
+ * dim but still butter-coloured.
+ */
+const ROOM_GAIN_FLOOR = 1.25
+/** Unchanged. Above this the tone curve is doing the work, not the light. */
+const ROOM_GAIN_CAP = 2.0
+
+/**
+ * How hard the rig is driven for a frame of this mean brightness.
+ *
+ * Exported so the bound can be gated without a WebGL context — the pixels it
+ * produces need one, and the numbers they produced are in the table on
+ * `ROOM_LIFT`.
+ */
+export function roomGain(luma: number): number {
+  if (!Number.isFinite(luma)) return ROOM_GAIN_FLOOR
+  return Math.max(ROOM_GAIN_FLOOR, Math.min(ROOM_GAIN_CAP, (luma / ROOM_REFERENCE_LUMA) * ROOM_LIFT))
+}
 /** How far the estimated bearing may swing the key light, metres. */
 const KEY_SWING = 0.55
 
@@ -1182,9 +1280,134 @@ const AR_DISTANCE = 0.6
  */
 const AR_HORIZONTAL_FOV = (68.5 * Math.PI) / 180
 
-/** Half the width of the augmented frame at the object's plane, metres. */
-function arHalfFrameM(): number {
-  return Math.tan(AR_HORIZONTAL_FOV / 2) * AR_DISTANCE
+/**
+ * An adult hand, wrist crease to the tip of the longest finger, metres.
+ *
+ * The denominator of the size ratio, and it is a physical fact rather than a
+ * tuning knob: `docs/CAMERA-01.md` Q5 measures the app against 115/190 = 0.605
+ * and found 1.21. Kept here beside the lens so the ratio and the lens cannot
+ * drift apart.
+ */
+const HAND_LENGTH_M = 0.19
+
+/**
+ * The wrist-to-middle-knuckle length of the owner's hand, as a fraction of the
+ * frame's HEIGHT, at the distance they ordinarily play at.
+ *
+ * Measured, not assumed: 1931 confident detections across the three windows of
+ * `src/input/fixtures/hands-real.json`, run through the shipped model —
+ * min 1.1 %, median 13.4 %, p90 15.4 %, max 18.6 %.
+ *
+ * It exists so that the size gesture is anchored on a MEASUREMENT rather than
+ * on anthropometry. Turning a palm's apparent size into an absolute distance
+ * needs the webcam's true field of view, and this project has never measured
+ * that — only the PRODUCT of distance and field of view, which is all the frame
+ * width depends on and all the render needs. Reading the palm against this
+ * instead makes the gesture purely relative: a player whose hand sits where the
+ * owner's sits gets exactly the 0.6 m the app already shipped, and the absolute
+ * calibration never enters. A fraction of frame HEIGHT because stage
+ * coordinates carry the aspect on x and not on y, so this is one number for
+ * every window shape and every camera resolution.
+ */
+export const PALM_FRACTION_REF = 0.134
+
+/**
+ * How near and how far the object may be put, metres.
+ *
+ * The near end is the owner's ask — "я бы хотел большое масло, чуть ли не на
+ * весь экран" — taken literally: 0.121 m puts the 115 mm stick across 69.8 % of
+ * the frame's width, at a size ratio of 3.00 against the honest 0.605.
+ *
+ * IT IS PAST WHERE THE GESTURE STILL WORKS, DELIBERATELY, and here is the
+ * measurement so nobody has to rediscover it. Replaying the owner's own
+ * landmarks with the object held between thumb and index — the control that
+ * isolates size, `replayHarness.ts` — samples in which the caliper reached
+ * `squeeze`, of 1320:
+ *
+ * | distance | ratio | stick, % of frame | squeeze |
+ * |----------|-------|-------------------|---------|
+ * | 0.900    | 0.404 | 9.4               | 118     |
+ * | 0.600    | 0.605 | 14.1              | 293     |
+ * | 0.350    | 1.038 | 24.1              | 295     |
+ * | 0.280    | 1.297 | 30.2              | 512     |
+ * | 0.242    | 1.501 | 34.9              | **594** |
+ * | 0.220    | 1.651 | 38.4              | 565     |
+ * | 0.200    | 1.816 | 42.2              | 156     |
+ * | 0.180    | 2.018 | 46.9              | 0       |
+ * | 0.121    | 3.001 | 69.8              | 0       |
+ *
+ * So the caliper doubles between the shipped size and 1.5, peaks there, and is
+ * gone by 2.0 — because it must get two fingertips OUTSIDE the object, and a
+ * hand cannot straddle something wider than itself. The playable band is
+ * 1.0-1.8 and the owner's "almost the whole screen" is not inside it. Both are
+ * offered; the band is published rather than enforced, because the owner is the
+ * instrument on how it feels and a toy that refuses to be big is not the fix.
+ * The gesture that reaches past 1.8 is thumb-against-palm rather than
+ * thumb-against-fingertip, and it is `NEXT.md` §4's open item, not this one's.
+ *
+ * The far end is 0.9 m, a size ratio of 0.404 — smaller than physically honest,
+ * so "and back again" has somewhere to land.
+ */
+export const SIZE_NEAR_M = 0.121
+export const SIZE_FAR_M = 0.9
+
+export function clampObjectDistance(metres: number): number {
+  if (!Number.isFinite(metres)) return AR_DISTANCE
+  return Math.max(SIZE_NEAR_M, Math.min(SIZE_FAR_M, metres))
+}
+
+/**
+ * Where to stand the object so a palm of this apparent size is holding it.
+ *
+ * `palmFraction` is the projected wrist-to-middle-knuckle distance as a
+ * fraction of the frame's HEIGHT — the same quantity `PALM_FRACTION_REF`
+ * measures. A palm twice as big on screen is a hand half as far away, so the
+ * object goes half as far away too; the reference pins the whole curve to the
+ * distance the app already shipped.
+ *
+ * Returns the default distance for a palm that cannot be measured, so a
+ * half-tracked hand cannot fling the object anywhere.
+ */
+export function distanceForPalm(palmFraction: number): number {
+  if (!Number.isFinite(palmFraction) || palmFraction <= 1e-4) return AR_DISTANCE
+  return clampObjectDistance(AR_DISTANCE * (PALM_FRACTION_REF / palmFraction))
+}
+
+/** The palm size that asks for a given distance — `distanceForPalm` inverted. */
+export function palmForDistance(metres: number): number {
+  return (AR_DISTANCE * PALM_FRACTION_REF) / metres
+}
+
+/**
+ * Stick length over hand length, both as the camera sees them.
+ *
+ * `docs/CAMERA-01.md` Q5's quantity. The hand is taken to be on the plane the
+ * lens is quoted at, which is where it was when that measurement was made, so
+ * this is 115/190 = 0.605 exactly at `AR_DISTANCE` and moves inversely with how
+ * far the object is put from there. Read it as "how many hand-lengths of butter
+ * the player is looking at".
+ *
+ * A second reading of the same quantity exists and is 1.40x larger at every
+ * distance: taken on the owner's recorded hands rather than on a 190 mm one,
+ * `replayCapture().sizeRatio` reads 0.848 where this reads 0.605, because in
+ * those particular windows their hand sat further back than the frames Q5
+ * measured — projecting to 136 mm rather than 190. The two differ by a constant,
+ * so the trend and the range agree exactly and only the zero point moves. This
+ * one is the gate's, because 115/190 is a fact about a stick and a hand and the
+ * other is a fact about three windows.
+ */
+export function sizeRatioAt(objectDistanceM: number): number {
+  return (DEFAULT_STICK.length / HAND_LENGTH_M) * (AR_DISTANCE / Math.max(objectDistanceM, 1e-6))
+}
+
+/** `sizeRatioAt` inverted: how far away a given ratio wants the object. */
+export function distanceForSizeRatio(ratio: number): number {
+  return (DEFAULT_STICK.length / HAND_LENGTH_M) * (AR_DISTANCE / Math.max(ratio, 1e-6))
+}
+
+/** Half the width of the augmented frame at a given distance, metres. */
+function arHalfFrameM(distanceM = AR_DISTANCE): number {
+  return Math.tan(AR_HORIZONTAL_FOV / 2) * distanceM
 }
 
 /**
@@ -1195,17 +1418,20 @@ function arHalfFrameM(): number {
  * uses rather than restating it, because a gate against a second copy of the
  * formula would have passed happily while the renderer framed 414 mm.
  */
-export function arFrameWidthMm(): number {
-  return arHalfFrameM() * 2000
+export function arFrameWidthMm(distanceM = AR_DISTANCE): number {
+  return arHalfFrameM(distanceM) * 2000
 }
 
 /**
  * The stick's length as a fraction of that frame's width — the same quantity
  * a player sees, and the one measured off the recordings at 28.2 % when it
  * should be 115/816 = 14.1 %.
+ *
+ * Takes the object's distance, because the frame the object covers is the one
+ * at the plane the object is on. At the default distance it is unchanged.
  */
-export function stickShareOfFrame(): number {
-  return (DEFAULT_STICK.length * 1000) / arFrameWidthMm()
+export function stickShareOfFrame(distanceM = AR_DISTANCE): number {
+  return (DEFAULT_STICK.length * 1000) / arFrameWidthMm(distanceM)
 }
 
 const _v = new Vector3()
