@@ -50,46 +50,84 @@ type VisionFileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>
  */
 let moduleModeCreates = 0
 
+/**
+ * The three scopes this project's landmarkers are built in, as a value.
+ *
+ * Lifted out of `createLandmarker` because the decision below was wrong twice
+ * running and neither wrong version could be executed by a test while it sat
+ * inside a function that also builds a MediaPipe graph. Habit 9: a predicate
+ * over two globals is arithmetic, and it belongs somewhere it can be run.
+ */
+export interface LoaderScope {
+  document?: unknown
+  importScripts?: unknown
+}
+
+/**
+ * Whether tasks-vision must be given its ES-MODULE runtime in this scope.
+ *
+ * IT IS NOT A PROPERTY OF `importScripts` BEING DEFINED, and that is the whole
+ * history of this function. Measured in Chrome, all three scopes, by posting
+ * `typeof` out of a blob worker rather than by reading the spec:
+ *
+ *   scope           document   importScripts   calling it        useModule
+ *   main thread     object     undefined       n/a               false
+ *   module worker   undefined  FUNCTION        TypeError         TRUE
+ *   classic worker  undefined  FUNCTION        ok                false
+ *
+ * `importScripts` is defined in BOTH workers — it is on `WorkerGlobalScope`
+ * either way, and in a module worker it exists and throws. So the predicate
+ * that shipped on 2026-08-13, `typeof document === 'undefined' && typeof
+ * importScripts === 'undefined'`, is `false` in every scope there is. It fixed
+ * the production build and broke dev in the same edit, and each half was
+ * verified by loading something: the built artefact detects a hand on 12 of 12
+ * frames, and `__butter.replay` on the dev server threw
+ * "Error: ModuleFactory not set." — the classic loader imported as a module,
+ * where its top-level `var` never becomes a global.
+ *
+ * The only thing that separates the two workers is what CALLING it does, so
+ * this calls it. A data-URL import of nothing costs one parse of `void 0` and
+ * is memoised. If a CSP forbids `data:` script the call throws something that
+ * is not a TypeError and we report module mode wrongly — but a classic worker
+ * that cannot `importScripts` cannot load tasks-vision's classic runtime
+ * either, so that deployment is broken on the line below regardless.
+ */
+export function usesModuleRuntime(scope: LoaderScope): boolean {
+  // Main thread: tasks-vision injects a <script> tag, which is the classic
+  // build. Asking for the module build here gives a bare "ModuleFactory not
+  // set." — measured when the offline video scan inherited the worker's flag.
+  if (typeof scope.document !== 'undefined') return false
+  const importScripts = scope.importScripts as ((url: string) => void) | undefined
+  // No importScripts at all is not a scope this project has met. Treat it as
+  // module: it is what a worker with the classic loader removed would be.
+  if (typeof importScripts !== 'function') return true
+  try {
+    importScripts('data:text/javascript,void 0')
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** Memoised because it is asked once per landmarker and the answer cannot change. */
+let moduleRuntime: boolean | null = null
+
 export async function createLandmarker(
   { wasmBase, modelPath, numHands }: LandmarkerPaths,
   delegate: 'GPU' | 'CPU',
 ): Promise<HandLandmarker> {
   // `useModule` is not a preference, it is which of three loaders tasks-vision
-  // reaches for, and the right answer differs by thread.
+  // reaches for, and the right answer differs by scope. Both wrong answers have
+  // now been shipped and both were fatal at the first create — "Cannot use
+  // 'import.meta' outside a module" in the production classic worker, and
+  // "ModuleFactory not set." in the dev module worker. `usesModuleRuntime`
+  // above holds the measured table and the reason it is a call, not a sniff.
   //
-  // In the ES module WORKER it must be true: the runtime arrives through
-  // `await import()`, and only the `_module_internal` build assigns
-  // globalThis.ModuleFactory — the default one relies on a top-level `var`
-  // becoming a global, which module scope prevents.
-  //
-  // On the MAIN thread it must be false: there tasks-vision injects a <script>
-  // tag, which is the classic build, and asking for the module build gives a
-  // bare "ModuleFactory not set." Measured: the offline video scan died on
-  // exactly that when it inherited the worker's flag.
-  //
-  // AND IN THE CLASSIC WORKER IT MUST ALSO BE FALSE, which is what this test
-  // got wrong until 2026-08-13 and why NO PRODUCTION BUILD OF THIS PROJECT HAS
-  // EVER HAD HAND TRACKING IN IT. `typeof document === 'undefined'` reads as
-  // "am I in a worker", and it is true in BOTH workers this project runs: the
-  // ES module one Vite serves in dev, and the CLASSIC one it bundles. Only the
-  // first can execute a module, so the shipped artefact asked for the module
-  // build and died on "Cannot use 'import.meta' outside a module" before the
-  // first landmarker existed. Verified on the built artefact rather than
-  // reasoned about: `assets/handWorker-*.js` carries 0 `import.meta` and 2
-  // `importScripts`, and `assets/index-*.js` constructs its one `new Worker`
-  // with no `type: "module"`.
-  //
-  // Nobody saw it because typecheck, tests and `vite build` between them never
-  // LOAD the artefact. Two chats found it independently on the same day.
-  //
-  //   scope              document  importScripts  useModule
-  //   main thread        yes       no             false
-  //   module worker      no        no             TRUE
-  //   classic worker     no        YES            false
-  //
-  // `importScripts` is the thing that actually differs between the two workers.
-  const useModule =
-    typeof document === 'undefined' && typeof (globalThis as { importScripts?: unknown }).importScripts === 'undefined'
+  // Nobody saw either because typecheck, tests and `vite build` between them
+  // never LOAD the artefact. `artefactLoad.test.ts` is what closes that: it
+  // builds the bundle and runs the shipped worker chunk in all three scopes.
+  moduleRuntime ??= usesModuleRuntime(globalThis as LoaderScope)
+  const useModule = moduleRuntime
   let fileset: VisionFileset = await FilesetResolver.forVisionTasks(wasmBase, useModule)
   if (useModule) {
     const n = moduleModeCreates++
