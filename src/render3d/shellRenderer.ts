@@ -100,11 +100,28 @@ export class ShellRenderer {
   /**
    * Peak-to-peak swell the pour adds to the coat, metres.
    *
-   * 0.8 mm on a 4 mm shell, which is the research's +/-0.35-0.5 mm. Big enough
-   * to break the outline, small enough that a plate cannot swell through its
-   * neighbour: measured, plate-to-plate gaps at rest run well above this.
+   * **ZERO, and it is the fish scales.** It was 0.8 mm, chosen to break the
+   * silhouette — measured, the top edge spread from 8 px to 19 px at 12 mm of
+   * swell — and it is a VERTEX displacement, so each plate moves its own copy
+   * of the shared boundary. Adjacent plates disagree by a fraction of that
+   * 0.8 mm at every seam, which is a real geometric step, and the owner has
+   * reported the coat looking like scales repeatedly.
+   *
+   * Isolated by capture with one thing changed at a time, after four other
+   * explanations were ruled out the same way (walls shaded as fracture, plate
+   * normals — rendered as a normal map and smooth across every closed bond —
+   * alpha double-blending, and the derivative bump). Swept: 0.0008 and 0.0004
+   * show the cells plainly, 0.0002 leaves them faint, 0 removes them entirely.
+   * Shadow bias does NOT reach this: normalBias was swept to 0.03, which is
+   * 30 mm on a 115 mm object, and the seams survived all of it.
+   *
+   * The silhouette break is the price and it is a real loss. `pourRelief` still
+   * runs — the pour keeps its bands and its bent highlight, `look()` reads 97.0
+   * range against a gate of 90 and 62.1 contact against 40 — but the outline is
+   * now smooth. Buy it back with geometry that shares its boundary vertices
+   * rather than by displacing each plate's own copy.
    */
-  readonly pourSwell = { value: 0.0008 }
+  readonly pourSwell = { value: 0 }
 
   /**
    * @param body the colour of what the coat was poured over, so the coat can
@@ -114,13 +131,37 @@ export class ShellRenderer {
     const a = coating.appearance
     this.material = new MeshPhysicalMaterial({
       color: coatColor(coating, body),
-      // Dipped wax is GLOSSY and slightly wet-looking, not chalky. The
-      // reference is repeatedly described as "dipped, shiny"; a matte surface
-      // was reading as soap however good the fracture underneath was.
-      roughness: Math.min(a.roughness, 0.22),
+      // TRANSLUCENT-MATTE, not glossy, and the owner's words are the reason:
+      // "воск прозрачной глянцевой чешуёй, когда он должен быть
+      // прозрачно-матовым".
+      //
+      // It used to be roughness 0.22 under a full mirror clearcoat at 0.06, on
+      // the reading that the reference is "dipped, shiny". That coat is ~90
+      // rigid plates, so a sharp specular layer gives each facet its own
+      // highlight off the environment and the plating comes back AS GLOSS even
+      // after the geometry that caused it was removed — this is the second
+      // mechanism behind the same "scales" complaint, and it survived the first
+      // fix (`pourSwell` to 0) because it does not need a geometric step, only
+      // a mirror.
+      //
+      // Swept against `look()`, whose range gate is 90 and whose contact gate
+      // is 40:
+      //
+      // | roughness | clearcoat | range | contact |
+      // |---|---|---|---|
+      // | 0.45 | 0.30 | 96.8 | 62.5 |
+      // | 0.55 | 0.25 | 95.7 | 62.5 |
+      // | 0.70 | 0.15 | 93.8 | 62.5 |
+      // | 0.70 | 0.00 | **73.3** | 62.5 |
+      //
+      // The last row is why the clearcoat is dimmed rather than deleted: with
+      // no specular layer at all the tonal range collapses through the gate and
+      // the object reads as flat plastic. 0.55/0.25 keeps the dipped sheen as a
+      // broad soft one and passes with 5.7 to spare.
+      roughness: Math.max(a.roughness, 0.55),
       metalness: 0,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
+      clearcoat: 0.25,
+      clearcoatRoughness: 0.5,
       // Dipped wax is genuinely see-through — in reference photos the printed
       // wrapper reads clearly through it, only slightly diffused.
       //
