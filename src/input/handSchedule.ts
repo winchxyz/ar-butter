@@ -141,11 +141,33 @@ export const FRAME_PERIOD_MS = 1000 / 30
 export interface ScheduleTuning {
   probePeriod: number
   secondHandHoldMs: number
+  /**
+   * Start at cap 2 and never probe, which is what shipped before this module.
+   *
+   * **TRUE, and the reason is the owner's hands rather than a bench.** The
+   * schedule above optimises the MEAN frame and this file's own arithmetic shows
+   * what it does to the WORST one: the probe frame costs `cap1 + probe` =
+   * 23.7 + 33.2 = **56.9 ms**, and `HandTracker.pump` drops every camera frame
+   * that arrives mid-inference. So one-handed play ran nine frames at 30 Hz and
+   * then stalled for two frame periods, three times a second, where the old
+   * single instance ran a flat 43.9 ms — steady 15 Hz with no gaps at all.
+   *
+   * The mean improved, 43.9 → 27.0. The owner played both and reported the new
+   * one as "лагает, пропадает" and the old one as smooth, and he is right:
+   * a periodic hole is far more visible than a uniformly lower rate. `NEXT.md`
+   * §4h has the arithmetic. Nobody measured jitter, only the mean — this is
+   * habit 4 with the metric itself as the thing that was wrong.
+   *
+   * Set false to get the probe schedule back, and if you do, gate the WORST
+   * inter-delivery gap and not the average, or this returns.
+   */
+  pinnedToCap2: boolean
 }
 
 export const SCHEDULE_TUNING: ScheduleTuning = {
   probePeriod: PROBE_PERIOD,
   secondHandHoldMs: SECOND_HAND_HOLD_MS,
+  pinnedToCap2: true,
 }
 
 /**
@@ -178,11 +200,14 @@ export class HandSchedule {
 
   /** The instance currently carrying the aiming stream. */
   get mode(): Cap {
-    return this.cap
+    return this.tuning.pinnedToCap2 ? 2 : this.cap
   }
 
   plan(): FramePlan {
     if (this.maxHands === 1) return { primary: 1, probe: false }
+    // See `pinnedToCap2`: a flat 43.9 ms beats 27.0 ms mean with a 56.9 ms hole
+    // three times a second, because the hole is what a player feels.
+    if (this.tuning.pinnedToCap2) return { primary: 2, probe: false }
     if (this.cap === 2) return { primary: 2, probe: false }
     return { primary: 1, probe: this.untilProbe <= 0 }
   }

@@ -22,6 +22,7 @@ import {
   HandSchedule,
   INFERENCE_MS,
   PROBE_PERIOD,
+  SCHEDULE_TUNING,
   SECOND_HAND_HOLD_MS,
   type Cap,
 } from './handSchedule'
@@ -45,12 +46,22 @@ interface Frame {
  * is exactly the property `numHands` names, and it is the only property of the
  * detector this policy reads.
  */
+/**
+ * The probe schedule is no longer what ships — see `pinnedToCap2`. Every test
+ * below that describes the probe passes this, so the policy stays gated and
+ * re-enabling it is a one-line change with its gates already written. The
+ * SHIPPED policy is gated separately at the bottom of the file, on the worst
+ * gap rather than the mean, which is the quantity that chose it.
+ */
+const PROBING = { ...SCHEDULE_TUNING, pinnedToCap2: false }
+
 function run(
   handsInFrame: readonly number[],
   maxHands: Cap = 2,
   periodMs = FRAME_PERIOD_MS,
+  tuning = PROBING,
 ): Frame[] {
-  const schedule = new HandSchedule(maxHands)
+  const schedule = new HandSchedule(maxHands, tuning)
   const out: Frame[] = []
   for (let i = 0; i < handsInFrame.length; i++) {
     const real = handsInFrame[i]!
@@ -255,5 +266,35 @@ describe('what it is worth, on the drop rule that produces the 15 Hz', () => {
       i % PROBE_PERIOD === 0 ? INFERENCE_MS.probe : INFERENCE_MS.cap1,
     )
     expect(rate(alternating)).toBeGreaterThan(rate(run(oneHand(600)).map((f) => f.costMs)))
+  })
+})
+
+describe('what SHIPS, gated on the worst gap and not the mean', () => {
+  const shipped = (hands: readonly number[]): Frame[] =>
+    run(hands, 2, FRAME_PERIOD_MS, SCHEDULE_TUNING)
+
+  it('never probes, so no frame costs more than a steady cap-2 inference', () => {
+    const costs = shipped(oneHand(600)).map((f) => f.costMs)
+    expect(Math.max(...costs)).toBeCloseTo(INFERENCE_MS.cap2Hunting, 1)
+    expect(new Set(costs).size).toBe(1)
+  })
+
+  it('is flat: the worst frame equals the mean, which the probe schedule is not', () => {
+    const flatCosts = shipped(oneHand(600)).map((f) => f.costMs)
+    const mean = flatCosts.reduce((a, b) => a + b, 0) / flatCosts.length
+    expect(Math.max(...flatCosts) - mean).toBeCloseTo(0, 6)
+
+    // The refuted alternative, for contrast: a better mean bought with a hole.
+    const probed = run(oneHand(600)).map((f) => f.costMs)
+    const probedMean = probed.reduce((a, b) => a + b, 0) / probed.length
+    expect(probedMean).toBeLessThan(mean)
+    expect(Math.max(...probed)).toBeGreaterThan(mean)
+  })
+
+  it('publishes cap 2 from the first frame, so a second hand needs no discovery', () => {
+    const f = shipped([1, 1, 2, 2, 1, 1])
+    expect(f.every((x) => x.published === 2)).toBe(true)
+    expect(switches(f)).toEqual([])
+    expect(f[2]!.hands).toBe(2)
   })
 })
