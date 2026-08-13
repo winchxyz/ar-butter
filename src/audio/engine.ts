@@ -63,6 +63,23 @@ const TUNING = {
 
   /** How much simulated motion counts as "full" squelch. */
   motionFullScale: 0.85,
+  /**
+   * Motion below this makes NO squelch at all, m/s of `core.motion`.
+   *
+   * A gate, not a taper, and it exists because the owner reported a constant
+   * "wind" under the whole scene. The squelch bed is filtered noise driven by
+   * how fast the body is deforming, and with hand tracking it is never driven
+   * by zero: the tracker's own jitter moves the contacts every frame. Measured
+   * on an untouched object, `core.motion` reads 1.6e-13 and the bed is silent;
+   * with a hand present it is jitter that sets the floor, and the bed hums
+   * forever at that floor because `setTargetAtTime` only ever approaches zero.
+   *
+   * Same root cause as the wax being harvested by the tracker rather than the
+   * player — see `ShellSim.disturb`, which answers it by judging velocity over
+   * a 0.35 s window rather than between two samples. This is the cheap half of
+   * that answer for a quantity nobody grips with.
+   */
+  motionGate: 0.02,
   /** Bottom of the pleasant-touch band, m/s. Below this a hand is barely moving. */
   pleasantLow: 0.01,
   /** Top of it. Above this the response dulls off. */
@@ -664,7 +681,12 @@ export class AsmrAudio {
     this.bedLevel = bedTarget
     this.crackleBedGain?.gain.setTargetAtTime(bedTarget, now, bedTau)
 
-    const m = clamp01(motion / TUNING.motionFullScale)
+    // Gated, then rescaled, so the bed is EXACTLY zero under the gate rather
+    // than merely small. See `motionGate`: a hand in frame never delivers zero
+    // motion, and an exponential approach to zero never arrives.
+    const m = clamp01(
+      (motion - TUNING.motionGate) / (TUNING.motionFullScale - TUNING.motionGate),
+    )
     // Weighted by how PLEASANT the speed is, not just how fast it is. The bed
     // used to grow with m^2 all the way up, so the loudest the toy ever got was
     // somebody shaking it.
