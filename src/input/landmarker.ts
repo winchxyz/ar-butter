@@ -66,7 +66,30 @@ export async function createLandmarker(
   // tag, which is the classic build, and asking for the module build gives a
   // bare "ModuleFactory not set." Measured: the offline video scan died on
   // exactly that when it inherited the worker's flag.
-  const useModule = typeof document === 'undefined'
+  //
+  // AND IN THE CLASSIC WORKER IT MUST ALSO BE FALSE, which is what this test
+  // got wrong until 2026-08-13 and why NO PRODUCTION BUILD OF THIS PROJECT HAS
+  // EVER HAD HAND TRACKING IN IT. `typeof document === 'undefined'` reads as
+  // "am I in a worker", and it is true in BOTH workers this project runs: the
+  // ES module one Vite serves in dev, and the CLASSIC one it bundles. Only the
+  // first can execute a module, so the shipped artefact asked for the module
+  // build and died on "Cannot use 'import.meta' outside a module" before the
+  // first landmarker existed. Verified on the built artefact rather than
+  // reasoned about: `assets/handWorker-*.js` carries 0 `import.meta` and 2
+  // `importScripts`, and `assets/index-*.js` constructs its one `new Worker`
+  // with no `type: "module"`.
+  //
+  // Nobody saw it because typecheck, tests and `vite build` between them never
+  // LOAD the artefact. Two chats found it independently on the same day.
+  //
+  //   scope              document  importScripts  useModule
+  //   main thread        yes       no             false
+  //   module worker      no        no             TRUE
+  //   classic worker     no        YES            false
+  //
+  // `importScripts` is the thing that actually differs between the two workers.
+  const useModule =
+    typeof document === 'undefined' && typeof (globalThis as { importScripts?: unknown }).importScripts === 'undefined'
   let fileset: VisionFileset = await FilesetResolver.forVisionTasks(wasmBase, useModule)
   if (useModule) {
     const n = moduleModeCreates++
