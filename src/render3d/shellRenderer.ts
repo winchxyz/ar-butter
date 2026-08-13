@@ -87,6 +87,8 @@ export function coatColor(coating: CoatingMaterial, body: Color | null): Color {
 export class ShellRenderer {
   readonly batch: BatchedMesh
   private readonly instanceOf: Int32Array
+  /** Last `vBroken` written per shard, so `setColorAt` only runs on a change. */
+  private readonly broken: Uint8Array
   /** Public so the scene can patch a grain term into it for the room. */
   readonly material: MeshPhysicalMaterial
   /**
@@ -164,6 +166,7 @@ export class ShellRenderer {
            attribute float aFace;
            attribute vec2 aStickUv;
            varying float vFace;
+           varying float vBroken;
            varying vec2 vStickUv;
            uniform float uPourSwell;
 
@@ -190,6 +193,11 @@ export class ShellRenderer {
           `#include <begin_vertex>
            vFace = aFace;
            vStickUv = aStickUv;
+           // Per-instance, written by sync() as the batch colour's red channel:
+           // 1 once this plate has a bond open, 0 while it is still whole. The
+           // side walls are shaded as a fresh fracture face, and an INTACT coat
+           // has no fracture — see vBroken's use in the fragment stage.
+           vBroken = vBatchColor.r;
 
            // The pour has to move the SILHOUETTE, not only the shading. Shading
            // alone leaves the outline of every plate mathematically smooth, and
@@ -223,6 +231,7 @@ export class ShellRenderer {
            uniform float uPourRelief;
            uniform float uWallRough;
            varying float vFace;
+           varying float vBroken;
            varying vec2 vStickUv;
 
            float hashPour( vec2 p ) {
@@ -251,7 +260,15 @@ export class ShellRenderer {
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           float isWall = step( 1.5, vFace );
+           // A wall is only a FRACTURE face once this plate has actually
+           // fractured. Shading every wall as a fresh break made an untouched
+           // coat read as ninety scales, each ringed in bright matte white,
+           // against a promise in README.md and shell.ts that the plates are
+           // seamless at rest. vBroken is 0 for an intact plate, so its walls
+           // take the dipped surface's colour, gloss and clearcoat like the
+           // outer cap they adjoin, and become the white matte break the frame
+           // a bond opens.
+           float isWall = step( 1.5, vFace ) * vBroken;
 
            // Pour texture, evaluated in STICK space so it stays continuous
            // across plate boundaries. Hand-dipped wax is never uniform: it runs
@@ -365,17 +382,38 @@ export class ShellRenderer {
     this.batch.sortObjects = false
 
     this.instanceOf = new Int32Array(shell.shards.length)
+    this.broken = new Uint8Array(shell.shards.length)
     for (const shard of shell.shards) {
       const geometryId = this.batch.addGeometry(shard.geometry)
-      this.instanceOf[shard.index] = this.batch.addInstance(geometryId)
+      const i = this.batch.addInstance(geometryId)
+      this.instanceOf[shard.index] = i
+      // Every plate starts whole, so every wall starts shaded as coat rather
+      // than as a break. Written once here because `setColorAt` allocates the
+      // batch's colour buffer on first use, and `sync` only writes on a change.
+      this.batch.setColorAt(i, _c.setRGB(0, 0, 0))
     }
   }
 
-  /** Push this frame's shard transforms. */
-  sync(frames: Float32Array): void {
+  /**
+   * Push this frame's shard transforms, and which plates have broken.
+   *
+   * `state` is `ShellSim.shardState`: 0 intact, 1 cracked, 2 falling. It rides
+   * the batch's per-instance colour because that is the only per-instance
+   * channel a `BatchedMesh` has, and the shader reads its red as `vBroken`.
+   * Optional so the offline probes that drive this without a sim still compile;
+   * absent means nothing has broken, which is what a probe with no shell sim is.
+   */
+  sync(frames: Float32Array, state?: Uint8Array): void {
     for (let s = 0; s < this.instanceOf.length; s++) {
       _m.fromArray(frames, s * 16)
-      this.batch.setMatrixAt(this.instanceOf[s]!, _m)
+      const i = this.instanceOf[s]!
+      this.batch.setMatrixAt(i, _m)
+      const broken = state ? (state[s]! > 0 ? 1 : 0) : 0
+      if (broken !== this.broken[s]) {
+        this.broken[s] = broken
+        _c.setRGB(broken, broken, broken)
+        this.batch.setColorAt(i, _c)
+      }
     }
   }
 
@@ -400,3 +438,4 @@ function wallColorFor(coating: CoatingMaterial): [number, number, number] {
 }
 
 const _m = new Matrix4()
+const _c = new Color()

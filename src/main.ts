@@ -1296,7 +1296,7 @@ function frame(now: number): void {
   void handRotating
 
   scene.syncCore(core)
-  scene.shell.sync(sim.frames)
+  scene.shell.sync(sim.frames, sim.shardState)
   sampleRoomLight(now)
   scene.resize(canvas.clientWidth, canvas.clientHeight)
   // A window that changes shape changes the frame's half-height, and with it
@@ -2218,7 +2218,7 @@ if (import.meta.env.DEV) {
        */
       look: () => {
         scene.syncCore(core)
-        scene.shell.sync(sim.frames)
+        scene.shell.sync(sim.frames, sim.shardState)
         scene.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720)
         scene.render()
         const w = 640
@@ -2329,7 +2329,7 @@ if (import.meta.env.DEV) {
           room.dy,
         )
         scene.syncCore(core)
-        scene.shell.sync(sim.frames)
+        scene.shell.sync(sim.frames, sim.shardState)
         scene.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720)
         scene.render()
 
@@ -2407,7 +2407,7 @@ if (import.meta.env.DEV) {
       },
       capture: (w = 900, h = 506) => {
         scene.syncCore(core)
-        scene.shell.sync(sim.frames)
+        scene.shell.sync(sim.frames, sim.shardState)
         scene.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720)
         scene.render()
         const small = document.createElement('canvas')
