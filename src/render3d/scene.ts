@@ -603,7 +603,7 @@ export class ButterScene {
       arr[i * 3 + 2] = _v.z
     }
     attr.needsUpdate = true
-    this.core.geometry.computeVertexNormals()
+    recomputeNormals(this.core.geometry)
 
     // The pick proxy must be skinned too. It used to be built once at the
     // analytic rest pose and left there, while the body settled onto the tray
@@ -1566,3 +1566,68 @@ export function stickShareOfFrame(distanceM = AR_DISTANCE): number {
 }
 
 const _v = new Vector3()
+
+/**
+ * Vertex normals for an indexed geometry, allocation-free.
+ *
+ * **Measured, in the live scene, on the shipped core mesh** — 11,336 triangles
+ * over 5,883 vertices, recomputed every frame because the mesh is CPU-skinned
+ * to the lattice:
+ *
+ * | | ms |
+ * |---|---|
+ * | `syncCore` total, before | 4.073 |
+ * | of which `computeVertexNormals` | **2.897** |
+ *
+ * Three quarters of the cost of skinning, and `NEXT.md` had the whole of
+ * skinning recorded at 0.167 ms from a machine and a mesh ago. At 60 fps the
+ * frame was spending 2 x 3.305 ms of solver plus 4.073 of this against a
+ * 16.67 ms budget, which is why the owner reported the SCENE lagging rather
+ * than only the tracker.
+ *
+ * Identical arithmetic to three's own: accumulate the un-normalised cross
+ * product of each face into its three vertices, so faces are area-weighted,
+ * then normalise once per vertex. The difference is that this touches no
+ * `Vector3` — three allocates and re-reads through `fromBufferAttribute` per
+ * face — and reads the index and position buffers directly.
+ */
+export function recomputeNormals(geometry: BufferGeometry): void {
+  const index = geometry.getIndex()
+  const posAttr = geometry.getAttribute('position')
+  const nrmAttr = geometry.getAttribute('normal')
+  if (!index || !posAttr || !nrmAttr) {
+    geometry.computeVertexNormals()
+    return
+  }
+  const idx = index.array as ArrayLike<number>
+  const pos = posAttr.array as Float32Array
+  const nrm = nrmAttr.array as Float32Array
+  nrm.fill(0)
+
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t]! * 3
+    const b = idx[t + 1]! * 3
+    const c = idx[t + 2]! * 3
+    const ax = pos[a]!, ay = pos[a + 1]!, az = pos[a + 2]!
+    const e1x = pos[b]! - ax, e1y = pos[b + 1]! - ay, e1z = pos[b + 2]! - az
+    const e2x = pos[c]! - ax, e2y = pos[c + 1]! - ay, e2z = pos[c + 2]! - az
+    // Un-normalised, so a big triangle counts for more — the same weighting
+    // three uses, and the reason a fan's centre vertex does not dominate.
+    const nx = e1y * e2z - e1z * e2y
+    const ny = e1z * e2x - e1x * e2z
+    const nz = e1x * e2y - e1y * e2x
+    nrm[a] += nx; nrm[a + 1] += ny; nrm[a + 2] += nz
+    nrm[b] += nx; nrm[b + 1] += ny; nrm[b + 2] += nz
+    nrm[c] += nx; nrm[c + 1] += ny; nrm[c + 2] += nz
+  }
+
+  for (let v = 0; v < nrm.length; v += 3) {
+    const x = nrm[v]!, y = nrm[v + 1]!, z = nrm[v + 2]!
+    const len = Math.sqrt(x * x + y * y + z * z)
+    if (len > 0) {
+      const s = 1 / len
+      nrm[v] = x * s; nrm[v + 1] = y * s; nrm[v + 2] = z * s
+    }
+  }
+  nrmAttr.needsUpdate = true
+}
