@@ -1145,9 +1145,18 @@ Still open, and this one is NOT the input layer's to fix:
 
 Still true regardless of room:
 
-- **Press smoothing is frame-rate dependent.** `press += (target - press) * 0.2`
-  lives in `currentContacts()`, which runs once per SUBSTEP, so a tap ramps
-  2-4x faster on a slow machine.
+- ~~**Press smoothing is frame-rate dependent.** `press += (target - press) *
+  0.2` lives in `currentContacts()`, which runs once per SUBSTEP, so a tap ramps
+  2-4x faster on a slow machine.~~ **Stale — that line is not in the tree and
+  the entry survived the fix that removed it.** `main.ts:1086` reads
+  `press += (target - press) * (1 - Math.exp(-PHYSICS_DT / PRESS_TAU))` with the
+  comment "exists so behaviour stops being a function of frame rate" directly
+  above it, and `mouseInput.ts` does the same against its own `dt`. Checked by
+  grep rather than by reading: no fixed-fraction accumulator survives anywhere
+  in `src/input/`, `main.ts` or `core.ts`, and all three smoothers that remain
+  are `1 - exp(-dt/tau)`. `CLOSURE_TAU_MS` was later built to the same rule and
+  its docblock cites `PRESS_TAU` as the precedent, so this is a habit the
+  codebase has rather than a fix it happened to make.
 - ~~**The caliper's `squeeze` state has no hysteresis.**~~ REPRODUCED, and the
   cure was already in the tree. The symptom is real: with `followGrip` — the
   object between the fingers, which is the control this entry said was missing
@@ -2124,8 +2133,47 @@ silence reads as a broken toy rather than as a reprimand.
   24 % margin (5 mm press → 4.975 mm of pressed-node travel against 4 mm) and it
   is the test that distinguishes this lattice from the displacement-map build it
   replaced. `it.skip` in `src/**/*.test.ts` is now zero — keep it that way.
-- **The momentum-conservation property has no regression test.** The comments
-  assert per-stage centroid drift of 0.0000 mm; nothing asserts it. Still open.
+- ~~**The momentum-conservation property has no regression test.**~~ **GATED —
+  `sim3d/momentum.test.ts` — and taking the measurement found that the property
+  does not hold.** Two grips at ±0.75 of the half-length closing by equal and
+  opposite amounts, `FLOATING_CORE` so gravity is 0, nothing else touching it.
+  Centroid displacement, ten seconds after the grips are released:
+
+  | squeeze | while held | settled |
+  |---|---|---|
+  | 0 mm | 1.2e-14 mm | 1.2e-14 mm |
+  | 2 mm | 0.050 | 0.077 |
+  | 6 mm | 0.182 | 0.385 |
+  | **12 mm** | **0.252** | **12.498** |
+
+  12 mm is not an extreme: `handContacts.ts:283` caps imposed depth there and
+  `playProbe`'s `LIVE_HAND` squeezes exactly that, so it is what an ordinary
+  caliper close does.
+
+  **The shape of it is the useful part.** While the hands are ON the object it is
+  steady to a quarter of a millimetre; the walk happens AFTER release, slowly and
+  then in bursts, and it is +9.7 mm in y and +7.9 mm in z with x — the squeeze
+  axis — inside half a millimetre. The body accelerates along the axes it BULGED
+  in, not the one it was pressed along, and it never tears: one component
+  throughout. `beginFrame()` only resets the break budget, so it is inside
+  `step`.
+
+  **This is a THIRD contributor, not a rediscovery of the two in "no z
+  containment" below.** That entry measured +79.98 mm along the view axis and
+  laid it at contact's door — the friction and lift blocks writing `pos` and
+  `prev` separately, and bones flattened onto the object's mid-depth plane.
+  There are no contacts here at all, only grips. So contact flattening is not
+  the whole story, and anyone re-taking that entry's baseline should subtract
+  this first.
+
+  **Two traps this cost, both worth more than the result.** The first version
+  deformed the lattice by writing `core.pos` directly and reported 16.2 mm.
+  `prev` is private, so writing `pos` alone hands every node a velocity of
+  `dp/dt` — the probe was injecting the motion it then measured. Only the public
+  API can be trusted here, because only it can be trusted to do what the app
+  does. And the zero row above is not zero: the probe printed `0.0000` because
+  it used `toFixed(4)`, and a gate written from that printout would fail on the
+  last bits of a double. It is bounded at a picometre.
 - **`computeVertexNormals()` on the 11k-triangle core mesh every frame** is the
   single most expensive CPU item in the chain, measured around 0.5–0.8 ms.
 - **No self-collision.** Nothing stops the lattice folding through itself;

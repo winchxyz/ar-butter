@@ -280,10 +280,19 @@ rewrite, not by reading a status line.**
    calibrated against reasoning, not against a sensor. So is the camera-privacy
    chip's layout, which was written in a shape that cannot wrap rather than one
    measured to fit, because the pane it was built in cannot screenshot.
-4. **Depth is unowned, two flags are wired, both are OFF, and the decision is
-   the owner's.** Six ordinary squeezes of the owner's own landmarks walk the
-   centroid **+79.98 mm** along the view axis — which since `NEXT.md` §4c is the
-   SIZE knob, so the butter grows 15 % while the player squeezes it.
+4. **The object walks away from a squeeze, three mechanisms deep, and the last
+   call is the owner's.** Six ordinary squeezes of the owner's own landmarks
+   walk the centroid **+79.98 mm** along the view axis — which since `NEXT.md`
+   §4c is the SIZE knob, so the butter grows 15 % while the player squeezes it.
+
+   A third contributor was found while gating the momentum property and it is
+   the one nobody had: with **no contacts at all**, two grips squeezing 12 mm
+   symmetrically and then releasing, the body walks **12.5 mm** on its own in
+   the ten seconds after the hands let go — along the axes it bulged in, never
+   along the squeeze axis, without tearing. 0 mm squeeze drifts a picometre and
+   6 mm drifts 0.39, so it is depth-dependent and 12 mm is exactly what the
+   caliper's own cap imposes. Gated as a defect in `sim3d/momentum.test.ts`.
+   Subtract it before re-taking the +79.98.
    `CoreConfig.balanceMomentum` fixes a real momentum bug and costs the coat
    economy; `CoreConfig.pinDepth` fixes the geometric remainder and costs three
    gates that all push along depth. `NEXT.md`'s "no z containment" entry has the
