@@ -340,6 +340,12 @@ interface Grip {
   reachXMin: number
   reachXMax: number
   reachYMax: number
+  /**
+   * The tray. Was missing entirely while the ceiling and both walls were
+   * clamped, and `solveGrips` runs after `solveGround`, so a fist asking for a
+   * position below the table got one and kept it.
+   */
+  reachYMin: number
 }
 
 /**
@@ -2332,6 +2338,7 @@ export class CoreLattice {
     // not be stretched. That is the "in frame it is permanently attached to
     // something" report, and the something was the other half.
     let offMaxY = -Infinity
+    let offMinY = Infinity
     let offMaxX = -Infinity
     let offMinX = Infinity
     for (let i = 0; i < this.count; i++) {
@@ -2339,6 +2346,7 @@ export class CoreLattice {
       const ox = this.pos[i * 3]! - x
       const oy = this.pos[i * 3 + 1]! - y
       if (oy > offMaxY) offMaxY = oy
+      if (oy < offMinY) offMinY = oy
       if (ox > offMaxX) offMaxX = ox
       if (ox < offMinX) offMinX = ox
     }
@@ -2353,6 +2361,10 @@ export class CoreLattice {
       tz: z,
       forceScale,
       reachYMax: this.config.boundYTop - offMaxY,
+      // The tray, mirrored from the ceiling. -Infinity switches the floor off
+      // (see `trayY`), and -Infinity - offMinY is still -Infinity, so the room
+      // keeps having no floor without a special case.
+      reachYMin: this.config.trayY - offMinY,
       reachXMax: this.config.boundX - offMaxX,
       reachXMin: -this.config.boundX - offMinX,
     })
@@ -2394,6 +2406,15 @@ export class CoreLattice {
       // pulling at the wall instead of grinding the material into it, and it
       // resumes the moment the hand comes back inside.
       if (g.ry > g.reachYMax) g.ry = g.reachYMax
+      // AND THE FLOOR. There was no `reachYMin` at all: the ceiling and both
+      // walls were clamped and the tray was not, so a fist could ask for a
+      // position below it and get one. `solveGrips` runs AFTER `solveGround` in
+      // the substep, so the ground correction is overwritten by the grip on the
+      // very frame it is made and the object goes through the table — reported
+      // as "масло падает сквозь стол", at the grab and only at the grab.
+      // Symmetric with the ceiling in every respect, including being measured
+      // over the PIECE rather than the whole lattice.
+      else if (g.ry < g.reachYMin) g.ry = g.reachYMin
       if (g.rx > g.reachXMax) g.rx = g.reachXMax
       else if (g.rx < g.reachXMin) g.rx = g.reachXMin
 

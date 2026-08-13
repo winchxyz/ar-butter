@@ -378,3 +378,38 @@ describe('a piece can be torn again', () => {
     expect(afterSecond).toBeGreaterThanOrEqual(3)
   })
 })
+
+describe('a grip cannot drag the object through the tray', () => {
+  /**
+   * The report was "масло падает сквозь стол", at the grab and only at the
+   * grab, and the mechanism is an asymmetry rather than a threshold:
+   * `addGrip` clamped the ceiling (`reachYMax`) and both walls
+   * (`reachXMax/Min`) and had no floor limit at all, while `solveGrips` runs
+   * AFTER `solveGround` in the substep. So the ground correction was made and
+   * then overwritten by the grip on the same frame, every frame, for as long
+   * as the hand asked for somewhere below the table.
+   */
+  it('stops at the tray however far below it the hand asks', () => {
+    const core = new CoreLattice(DEFAULT_STICK, BUTTER_SQUISHY, {
+      ...DEFAULT_CORE,
+      gravity: 0,
+    })
+    for (let i = 0; i < 120; i++) core.step(PHYSICS_DT, [])
+
+    const c = core.centroid(new Vector3())
+    core.addGrip(1, c.x, c.y, c.z, 0.02, 12)
+
+    // A metre below the table, which no hand can reach and every jumped
+    // landmark can ask for.
+    core.moveGrip(1, c.x, c.y - 1.0, c.z)
+    for (let i = 0; i < 600; i++) core.step(PHYSICS_DT, [])
+
+    let lowest = Infinity
+    for (let i = 0; i < core.count; i++) {
+      lowest = Math.min(lowest, core.pos[i * 3 + 1]!)
+    }
+    // Slack for the solver's own residual, not for sinking: half a millimetre
+    // against the metre that was asked for.
+    expect(lowest).toBeGreaterThan(DEFAULT_CORE.trayY - 0.0005)
+  })
+})
