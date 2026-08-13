@@ -1860,6 +1860,128 @@ paragraph names the next hypothesis — the MAIN THREAD, where
 `computeVertexNormals()` at 0.5-0.8 ms and the substeps at 0.49 each queue ahead
 of the rVFC callback and the postMessage — and it is untested.
 
+## 4g. The suite never loaded the artefact, and that is worth more than either bug it hid
+
+Two opposite defects shipped a day apart, both in one predicate, and between them
+they had hand tracking broken in **every production build this project has ever
+made** and then in the **dev server** as well. Typecheck was clean for both. The
+build was clean for both. 346 tests were green for both. None of the three loads
+what `vite build` writes.
+
+### The predicate, and the row that was wrong
+
+`landmarker.ts` must tell tasks-vision which of three wasm loaders to fetch, and
+the answer differs by scope. The table 3165761 wrote it against was read, not
+measured, and its middle row is false. Measured in Chrome by posting `typeof`
+out of a blob worker of each kind:
+
+| scope | `document` | `importScripts` | calling it | `useModule` |
+|---|---|---|---|---|
+| main thread | `object` | **`undefined`** | n/a | false |
+| module worker | `undefined` | **`function`** | **TypeError** | **true** |
+| classic worker | `undefined` | **`function`** | ok | false |
+
+`importScripts` is on `WorkerGlobalScope` in BOTH workers — in a module worker it
+exists and throws. So `typeof document === 'undefined' && typeof importScripts
+=== 'undefined'` is **false in every scope there is**: right for the classic
+worker Vite bundles, wrong for the ES module worker it serves in dev. And the
+predicate before it, `typeof document === 'undefined'`, was true in both: right
+for dev, wrong for the artefact. Each was a constant that happened to name one
+of the two workers.
+
+tasks-vision fails differently in each direction, and both were taken by loading
+something rather than by reading it:
+
+| build | predicate | what it throws |
+|---|---|---|
+| `vite preview` | 3165761's predecessor | `SyntaxError: Failed to execute 'importScripts' on 'WorkerGlobalScope': Cannot use 'import.meta' outside a module` |
+| `vite dev` | 3165761 | `Error: ModuleFactory not set.` |
+
+The second is what `__butter.replay('/clips/b.mp4', 6)` threw on 5173 for the
+length of one commit. The first was reproduced from the SHIPPING bundle by
+patching that one expression back and running it as a blob worker — same chunk,
+same page, one string changed.
+
+The fix is `usesModuleRuntime(scope)`, which **calls** `importScripts` on a data
+URL rather than sniffing for it, because what calling it does is the only thing
+that separates the two workers. It is a free function over a scope object, so
+the decision that has now been wrong twice is somewhere a test can execute it.
+
+### The gate
+
+`src/input/artefactLoad.test.ts` runs `vite build` into a temp dir, finds the
+worker chunk the built entry actually constructs, and executes that chunk in a
+Node `vm` context shaped like each of the three scopes — then asks the one
+question that separates them: which loader did the artefact ask for?
+
+| scope | `importScripts` | loader requested |
+|---|---|---|
+| classic worker | works | `vision_wasm_internal.js` |
+| module worker | throws TypeError | `vision_wasm_module_internal.js` |
+| main thread | absent, `document` present | `vision_wasm_internal.js`, via `<script>` |
+
+The two worker rows differ in nothing but whether the call throws, and they
+demand different files, so a predicate that reads a global instead of calling one
+fails one row or the other whichever way it is written. **Verified by putting
+both bugs back**, which is the only way to know a gate gates: 3165761's predicate
+fails 3 assertions, its predecessor fails 1. Three more assertions came free —
+the entry constructs the worker with no `type: "module"`, the chunk compiles
+under classic-script semantics, and every loader name it asks for exists in the
+tasks-vision package `npm run vendor` copies from.
+
+Cost 1.2 s, of which 0.9 s is the build. 346 → 358 tests.
+
+Two harness traps are in that file, both of which invented a bug before they were
+found. **`instanceof` does not cross a vm realm**, and tasks-vision's fallback to
+dynamic import is guarded by `e instanceof TypeError` — a TypeError minted
+outside the context reads as an ordinary error inside it, so the module row
+rethrew where a browser falls back. And **a classic worker really does run
+`data:` URLs**: an `importScripts` stub that refuses them was refusing the
+capability probe inside `usesModuleRuntime` itself, which made every scope look
+like a module worker. An instrument that models a scope has to model all of it.
+
+### What the gate does not do, and what did it instead
+
+It instantiates no wasm, opens no GPU and loads no model, so it cannot see a
+hand. That reading was taken in a browser, against the same bundle:
+
+**`vite preview` on the production build**, worker chunk driven directly — there
+is no `__butter` in a production build, so the probe constructs
+`new Worker('/assets/handWorker-*.js')` exactly as the built entry does, posts
+`init`, and feeds it decoded frames of `clips/b.mp4`:
+
+| | |
+|---|---|
+| worker init | `ready`, GPU delegate, `interleaved: true` |
+| frames at t = 6.0 + 0.05 n | **12 of 12 returned exactly 1 hand** |
+| handedness score | 0.63 – 0.95 |
+| wrist landmark | 0.613, 0.616 → 0.628, 0.595 across the 12 |
+| published from cap 1 | 12 of 12; probe on frames 0 and 10 |
+
+**This is the first hand ever detected in a production build of this project.**
+First inference 995 ms, the rest 20–141 ms, which is the new-graph cost §4f
+already warns not to read as a rate.
+
+**`vite dev`**, `__butter.replay('/clips/b.mp4', 6)` + `trackerStep(12)`: 12
+frames ran, `interleaved: true`, GPU, mean 41.2 ms, caps {1: 9, 2: 3}.
+
+Still not a rate, for the reason §4f gives: `step` waits where `pump` drops. The
+Browser pane does not composite, so rVFC fires once and stops there too.
+
+### Two things this leaves behind for whoever is next
+
+- **`vite.config.ts` asks for `worker.format: 'es'` and the build does not give
+  it.** The emitted chunk is a classic script and the entry constructs it with no
+  `type: "module"` — measured on the artefact, and now asserted. `handWorker.ts`'s
+  own docblock says the config reads `'iife'`, which it does not. Nobody has
+  established which of the two the project wants; the predicate is now correct
+  either way, which is the point of measuring the scope instead of assuming it.
+- **The preview tooling is no longer stuck on the dev server.** 3165761 said it
+  "starts the dev server whatever configuration it is given" and committed an
+  `ar-butter-dist` launch config anyway. That config works: it serves `dist/` on
+  4173, and the page there has no `@vite/client` and no `__butter`, which is how
+  a session can tell which build it is looking at.
+
 ## 5. Debris hardening — the live bug was not live
 
 `RESEARCH-05 §6` predicts that Rapier's default tolerances, being sized for

@@ -15,8 +15,14 @@
  * `ImageBitmap` and no MediaPipe. Keep it that way. Anything here that decides
  * something belongs next door.
  *
- * This is bundled as a CLASSIC worker (vite.config.ts -> worker.format: 'iife').
- * See the comment there before changing it.
+ * This is bundled as a CLASSIC worker and served in dev as an ES MODULE worker,
+ * and it does not choose either: `vite.config.ts` asks for `worker.format: 'es'`
+ * and the build does not give it. Measured on the artefact — the emitted chunk
+ * carries 0 `import.meta`, and the built entry constructs it with no
+ * `type: "module"` — and asserted in `artefactLoad.test.ts`, which is also where
+ * the consequence lives: tasks-vision needs a different wasm loader per scope,
+ * and the predicate that picks one has now been wrong in both directions.
+ * Nothing here needs to know which it is running in. `landmarker.ts` finds out.
  */
 import type { HandLandmarker } from '@mediapipe/tasks-vision'
 import { createLandmarker, flattenResult } from './landmarker'

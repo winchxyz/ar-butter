@@ -118,14 +118,24 @@ export default defineConfig({
   },
 
   worker: {
-    // ES module workers, paired with `useModule: true` on FilesetResolver.
+    // ASKED FOR, AND NOT GRANTED BY THE BUILD — which is measured rather than
+    // deduced, and is the single most expensive fact in this file's history.
+    // `vite dev` serves an ES module worker, `vite build` emits a CLASSIC one:
+    // the built chunk carries 0 `import.meta` and the built entry constructs it
+    // with no `type: "module"`. `artefactLoad.test.ts` asserts the artefact half
+    // so this cannot drift silently again.
     //
-    // tasks-vision picks its wasm loader three ways: importScripts in a classic
-    // worker, a <script> tag on the main thread, or `await import()` otherwise.
-    // Under dynamic import it must be given the `_module_internal` variant,
-    // which ends with `globalThis.ModuleFactory = ModuleFactory` — the plain
-    // variant only declares a top-level `var`, which never escapes module scope,
-    // and the task then dies with a bare "ModuleFactory not set."
+    // It matters because tasks-vision picks its wasm loader three ways —
+    // importScripts in a classic worker, a <script> tag on the main thread, or
+    // `await import()` otherwise — and the module path must be given the
+    // `_module_internal` variant, which ends with `globalThis.ModuleFactory =
+    // ModuleFactory`. The plain variant only declares a top-level `var`, which
+    // never escapes module scope, and the task then dies on a bare
+    // "ModuleFactory not set."
+    //
+    // Two sessions in a row wrote a predicate that assumed one scope and shipped
+    // it to the other. `usesModuleRuntime` in `landmarker.ts` asks the scope
+    // instead, so this line no longer has to be right for the app to work.
     format: 'es',
   },
 

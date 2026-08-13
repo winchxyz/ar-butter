@@ -55,7 +55,9 @@ regardless of where the camera stands.
 
 Vanilla TypeScript, Vite, three.js r185, Rapier for debris, MediaPipe
 HandLandmarker in a worker. No framework. `npm run smoke` is typecheck + tests +
-build; 339 tests today.
+build; 358 tests today. **One of them now BUILDS the artefact and runs it**, which
+no stage of that command did until 2026-08-13 — see the trap below, and
+`NEXT.md` §4g.
 
 Licence is PolyForm Noncommercial 1.0.0 — deliberately not MIT, commercial use
 forbidden.
@@ -318,7 +320,14 @@ rewrite, not by reading a status line.**
    less than the orientation was — a corner is millimetres where the roll was
    centimetres — and it wants a convex hull refreshed from the lattice rather
    than another box.
-7. **No post-processing chain, deliberately.** Every stock pass composites onto
+7. **`worker.format` says one thing and the artefact does another, and nobody
+   has decided which is wanted.** `vite.config.ts` asks for `'es'`; `vite build`
+   emits a classic worker anyway, and `vite dev` serves a module one. The app no
+   longer depends on the answer — `usesModuleRuntime` asks the scope at runtime
+   and `artefactLoad.test.ts` pins all three scopes against the built bundle —
+   so this is a question about intent, not a defect. Worth an hour only if
+   somebody wants the two builds to agree.
+8. **No post-processing chain, deliberately.** Every stock pass composites onto
    an opaque buffer and the shipping mode needs the framebuffer transparent. That
    rules out GTAO, bloom and depth of field until someone writes an alpha-correct
    chain. Weigh it against the fact that AO on a 1 mm crack gap is invisible
@@ -380,6 +389,48 @@ measurement task and it should end with a number, not a fix.
   where `pump` drops it, and cost figures taken on a painted canvas are not
   cost figures — MediaPipe finding no hand is not MediaPipe tracking one. Say
   which of the two you have.
+
+  **The PRODUCTION build is reachable too, and the claim that it was not cost a
+  day.** 3165761 said "the preview tooling starts the dev server whatever
+  configuration it is given" and committed an `ar-butter-dist` launch config it
+  believed it could not drive. That config works: `vite preview` on 4173, and the
+  page there has no `@vite/client` and no `__butter`, which is how you tell which
+  build you are looking at. A production build has no console surface, so drive
+  the shipped worker chunk directly — `fetch` the built entry, regex out
+  `handWorker-*.js`, `new Worker(url)` exactly as the entry does, post `init`,
+  and feed it `createImageBitmap` of a seeked `<video>`. That is the whole
+  instrument, and it is what took the reading below.
+
+- **The suite was blind to whether the thing it built could load, and both
+  possible wrong answers had shipped by the time anyone checked.** `npm run
+  smoke` is typecheck + vitest + build, and no stage of it executes what the
+  last stage writes. So the toy shipped its entire history with hand tracking
+  dead in every production build, the fix for that broke the dev server the same
+  way, and typecheck, build and 346 tests were green for both.
+
+  The mechanism was one predicate, and the truth table it was written against is
+  wrong. **`importScripts` is defined in BOTH workers** — it is on
+  `WorkerGlobalScope` either way, and in a module worker it exists and throws
+  TypeError. Measured, by posting `typeof` out of a blob worker of each kind:
+
+  | scope | `document` | `importScripts` | calling it | `useModule` |
+  |---|---|---|---|---|
+  | main thread | `object` | `undefined` | n/a | false |
+  | module worker | `undefined` | **`function`** | **TypeError** | **true** |
+  | classic worker | `undefined` | **`function`** | ok | false |
+
+  Every predicate that reads that middle column without calling it is a
+  constant. `usesModuleRuntime` in `landmarker.ts` calls it, and
+  `artefactLoad.test.ts` builds the bundle and runs the emitted worker chunk in
+  a Node `vm` shaped like each of the three scopes, asserting which wasm loader
+  it asks for. Put either old predicate back and it goes red — checked, because
+  a gate nobody has seen fail is not a gate.
+
+  **Confirmed behaviourally, `vite preview`, shipped chunk, GPU delegate**:
+  `ready` with `interleaved: true`, and 12 of 12 frames of `clips/b.mp4` at
+  t=6.0 returned exactly one hand at handedness 0.63–0.95. That is the first
+  hand this project has detected in a production build. `NEXT.md` §4g is the
+  account.
 
 - **A SECOND MediaPipe landmarker in the worker will not build, and the error
   names nothing.** `createFromOptions` throws a bare "ModuleFactory not set."
