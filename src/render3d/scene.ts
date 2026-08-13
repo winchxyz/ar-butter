@@ -419,7 +419,23 @@ export class ButterScene {
     // Bias in world units at a 0.115 m object scale. The stock defaults are
     // tuned for metre-scale scenes and shadow-acne this object into stripes.
     key.shadow.bias = -0.00005
-    key.shadow.normalBias = 0.0006
+    // 0.002, not 0.0006. THE SCALES WERE SHADOW ACNE, and nothing else.
+    //
+    // The owner reported the coat looking like fish scales. It was not the
+    // walls, not the normals, not the alpha and not the pour: each was ruled
+    // out by capture with only that one thing changed, and the seams survived
+    // all four. Turning the shadow map off removed them completely.
+    //
+    // The mechanism is that the coat is ~90 rigid plates whose outer caps are
+    // flat fans, so the surface is faceted at an 11 mm pitch while its NORMALS
+    // are smooth — the shadow lookup therefore lands on the far side of the
+    // facet it belongs to and shadows it. Normal bias offsets the lookup along
+    // the normal, which is exactly the error here, and 0.0006 was fitted before
+    // the coat was plated. Swept live at 0.0006 / 0.002 / 0.004 / 0.008 /
+    // 0.015: acne is gone by 0.002 and stays gone, so this takes the smallest
+    // value that clears it — a larger one starts detaching the contact shadow,
+    // which measures 62.1 against a gate of 40 and is load-bearing.
+    key.shadow.normalBias = 0.002
     this.scene.add(key)
     this.key = key
 
@@ -457,7 +473,9 @@ export class ButterScene {
     acam.far = 1.5
     acam.updateProjectionMatrix()
     above.shadow.bias = -0.00005
-    above.shadow.normalBias = 0.0006
+    // Same 0.002 and the same reason as the key: this light casts onto the same
+    // faceted coat, so it acnes the same way. See the key's note above.
+    above.shadow.normalBias = 0.002
     this.scene.add(above)
     this.above = above
 
