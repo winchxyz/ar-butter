@@ -50,6 +50,24 @@
        * story — and the cheapest way not to lose it again is to leave CSS with
        * no say in whether it appears.
        */
+      /*
+       * NO `scaleX(-1)`, and that is the fix rather than an omission.
+       *
+       * It used to be here, and `solidHandGeometry` mapped x to
+       * `((1 - x/aspect) / 2) * w` to compose with it. The composition put the
+       * hand in the right PLACE and drew it as its own MIRROR IMAGE: bend the
+       * index finger and the picture bends the other way. Reported as "правая
+       * рука зеркальная, я сгибаю палец, а он сгибает её в другую сторону".
+       *
+       * The mapping is now `((x/aspect + 1) / 2) * w` — the same screen
+       * position the composition used to land on, arrived at without flipping
+       * the drawing. Alignment with the contacts is unchanged and still by
+       * construction; only the chirality of the picture is.
+       *
+       * The camera preview below KEEPS its mirror. That one is right: an
+       * un-mirrored view of your own hand is disorienting, and it is a picture
+       * of you rather than a drawing of what the physics holds.
+       */
       #hand-layer {
         position: absolute;
         inset: 0;
@@ -57,7 +75,6 @@
         height: 100%;
         z-index: 3;
         pointer-events: none;
-        transform: scaleX(-1);
       }
 
       /*

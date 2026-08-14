@@ -440,11 +440,18 @@ describe('the hand is drawn in the mode that ships', () => {
       expect(body).not.toMatch(/display:\s*none|visibility:\s*hidden/)
     }
 
-    // The mirror is load-bearing, not cosmetic. `solidHandGeometry` paints at
-    // ((1 - ndc.x) / 2) * w and this flips it to ((ndc.x + 1) / 2) * w, which
-    // is where `onPlane` puts the contact for the same landmark. Without it the
-    // drawn hand is on the wrong side of the screen and the physics is not.
-    expect(layer).toMatch(/transform:\s*scaleX\(-1\)/)
+    // THERE MUST BE NO MIRROR HERE, and the reason is a defect the old
+    // convention shipped. The layer used to carry `scaleX(-1)` and
+    // `solidHandGeometry` painted at ((1 - ndc.x) / 2) * w to compose with it.
+    // The composition put the hand in the right PLACE and drew it as its own
+    // MIRROR IMAGE — bend the index finger and the picture bends the other way.
+    // Reported as "правая рука зеркальная, я сгибаю палец, а он сгибает её в
+    // другую сторону".
+    //
+    // The mapping is now ((ndc.x + 1) / 2) * w directly: the same screen
+    // position, arrived at without flipping the drawing. A `scaleX(-1)` on top
+    // of that would mirror it straight back.
+    expect(layer).not.toMatch(/transform:\s*scaleX\(-1\)/)
 
     // And the layering, which is the other way to lose it: the hand belongs
     // over the object's canvas, or the butter hides it at the moment of
@@ -469,12 +476,11 @@ describe('the hand is drawn in the mode that ships', () => {
     // the screen position of that NDC, which is why this needs no calibration
     // in either mode and at any window shape.
     //
-    // This gates the CONVENTION, not just the result, and that is deliberate.
-    // Painting unmirrored and dropping `scaleX(-1)` from the CSS would put the
-    // hand in the same place and fail here anyway — which is the behaviour
-    // wanted, because the composition of the two is written down in exactly
-    // three places (this test, the class header, the stylesheet) and somebody
-    // changing it has to come and say so in all of them.
+    // This gates the CONVENTION, not just the result, and it did its job: the
+    // convention CHANGED on 2026-08-14, because composing a mirrored paint with
+    // a mirrored canvas drew the hand backwards, and this test is one of the
+    // three places the change had to be declared. The other two are the
+    // `SceneHands` class header and the stylesheet.
     const hand = stageHand(OPEN.h)
     const capsules = solidHandGeometry(hand, VIEW.w, VIEW.h, ASPECT)
     expect(capsules.length).toBe(HAND_BONES.length)
@@ -487,11 +493,10 @@ describe('the hand is drawn in the mode that ships', () => {
       ] as const) {
         const ndcX = hand.points[lm * 2]! / ASPECT
         const ndcY = hand.points[lm * 2 + 1]!
-        // The mirror is applied by the browser, so what lands on screen is
-        // `w - painted`. It must equal the screen position of the NDC the
-        // raycast uses; screen y runs the other way from NDC y and carries no
-        // mirror at all.
-        expect(VIEW.w - paintedX).toBeCloseTo(((ndcX + 1) / 2) * VIEW.w, 6)
+        // No mirror anywhere now, so what is painted IS what lands on screen.
+        // It must equal the screen position of the NDC the raycast uses; screen
+        // y runs the other way from NDC y and never carried a mirror.
+        expect(paintedX).toBeCloseTo(((ndcX + 1) / 2) * VIEW.w, 6)
         expect(paintedY).toBeCloseTo(((1 - ndcY) / 2) * VIEW.h, 6)
       }
     }

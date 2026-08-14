@@ -77,7 +77,7 @@ export function solidHandGeometry(
   const p = hand.points
   if (p.length < 42) return []
   const a = Math.max(aspect, 0.001)
-  const x = (i: number) => ((1 - p[i * 2]! / a) / 2) * w
+  const x = (i: number) => ((p[i * 2]! / a + 1) / 2) * w
   const y = (i: number) => ((1 - p[i * 2 + 1]!) / 2) * h
   const palmPx = Math.hypot(x(LM.MIDDLE_MCP) - x(LM.WRIST), y(LM.MIDDLE_MCP) - y(LM.WRIST))
   if (!(palmPx > 1)) return []
@@ -160,7 +160,7 @@ export function paintSolidHand(
   if (capsules.length === 0) return
   const p = hand.points
   const a = Math.max(aspect, 0.001)
-  const x = (i: number) => ((1 - p[i * 2]! / a) / 2) * w
+  const x = (i: number) => ((p[i * 2]! / a + 1) / 2) * w
   const y = (i: number) => ((1 - p[i * 2 + 1]!) / 2) * h
   const palmPx = Math.hypot(x(LM.MIDDLE_MCP) - x(LM.WRIST), y(LM.MIDDLE_MCP) - y(LM.WRIST))
 
@@ -213,12 +213,22 @@ export function paintSolidHand(
  * ALIGNMENT IS BY CONSTRUCTION, and needs no calibration for the same reason
  * the room mode's did not. `HandContactMapper.onPlane` projects a stage point
  * through the scene camera with `ndc = (x / aspect, y)`; `solidHandGeometry`
- * maps the same point to `((1 - x/aspect) / 2) * w`, and the canvas carries a
- * CSS `scaleX(-1)` — which composes to `((ndc.x + 1) / 2) * w`, the screen
- * position of that same NDC. So a fingertip is drawn exactly where the physics
- * believes it is, in either mode, at any window shape. If the mirror is ever
- * dropped from the CSS, the hand lands on the wrong side of the screen and the
- * contacts do not move: the picture is the thing that would be lying.
+ * maps the same point to `((x/aspect + 1) / 2) * w`, which IS the screen
+ * position of that NDC. So a fingertip is drawn exactly where the physics
+ * believes it is, in either mode, at any window shape.
+ *
+ * **THE CANVAS CARRIES NO MIRROR, and that changed on 2026-08-14.** It used to
+ * paint `((1 - x/aspect) / 2) * w` under a CSS `scaleX(-1)`, and the two
+ * composed to the same screen position — correct in PLACE and wrong in
+ * CHIRALITY. The hand was drawn as its own mirror image, so bending a finger
+ * bent the picture the other way; reported as "правая рука зеркальная, я сгибаю
+ * палец, а он сгибает её в другую сторону". Putting a `scaleX(-1)` back on this
+ * layer mirrors the drawing again without moving it, which is the failure that
+ * is easy to reintroduce and hard to see in a screenshot of a symmetric pose.
+ *
+ * The camera PREVIEW underneath keeps its mirror, and should: that is a picture
+ * of the player, where un-mirrored is disorienting. This layer is a drawing of
+ * what the physics holds, where mirrored is simply wrong.
  */
 export class SceneHands {
   private readonly ctx: CanvasRenderingContext2D | null
