@@ -5,6 +5,10 @@ your hands through a webcam. Press it and the coating craze-cracks into a
 polygonal network while the soft core dents. Squeeze it, pick the flakes off,
 tear it in two.
 
+<p align="center">
+  <img src="docs/media/cracked.jpg" width="820" alt="A stick of butter with its wax coat cracked open, plates lifting away and the blue printed wrapper showing through underneath">
+</p>
+
 **[Try it →](https://winchxyz.github.io/ar-butter/)** — needs a webcam and a
 browser with WebGL2. Nothing leaves your machine.
 
@@ -96,6 +100,17 @@ pleasant-touch afferents fire hardest in, and falls away above it.
 Delivered EQ, measured through `__butter.audioResponse()`: 200 Hz 0.0 dB,
 2 kHz −0.6, **5 kHz −5.6**, 14 kHz −9.6. Interaural cross-correlation of a bed:
 1.0 → −0.004.
+
+---
+
+## What it looks like
+
+| | |
+|---|---|
+| <img src="docs/media/intact.jpg" width="400" alt="The stick at rest, wax coat unbroken and seamless"> | **At rest.** The coat is ~90 separate rigid plates and you cannot tell — no gap, no bevel, no seam decal. A permanently visible mosaic would be the same failure as painting cracks on. |
+| <img src="docs/media/wrapper.jpg" width="400" alt="Top view, the words SALTED BUTTER printed in blue and read through the translucent wax"> | **The wrapper is on the butter, not on the wax**, and reads *through* the coat — which is what the coat's translucency and its Beer-Lambert tint are for. Dip a printed wrapper and that is what you get. |
+| <img src="docs/media/cracked.jpg" width="400" alt="The coat cracked open under repeated presses, sheets lifting and the print revealed"> | **Pressed.** A ring cuts a closed curve around a region, so sheets come off whole rather than as single chips. Bonds carry fatigue, so working one spot progresses instead of repeating. |
+| <img src="docs/media/torn.jpg" width="400" alt="The stick torn into two pieces, each with a closed break face, wax fragments scattered"> | **Torn.** Two fists apart and it parts at 1.53× its rest length. The break face is closed with real geometry — a torn piece is not a hollow tube — and a half can be torn again. |
 
 ---
 
