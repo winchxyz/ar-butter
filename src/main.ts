@@ -70,7 +70,6 @@ const SHARD_COUNT: Record<string, number> = {
 const canvas = document.getElementById('scene') as HTMLCanvasElement
 const curtain = document.getElementById('curtain') as HTMLDivElement
 const messageEl = document.getElementById('message') as HTMLParagraphElement
-const startMouseBtn = document.getElementById('start-mouse') as HTMLButtonElement
 const startCameraBtn = document.getElementById('start-camera') as HTMLButtonElement
 const hudEl = document.getElementById('hud') as HTMLDivElement
 const cameraStatus = document.getElementById('camera-status') as HTMLDivElement
@@ -130,7 +129,6 @@ try {
   scene = new ButterScene(canvas, shell, coating, shape)
 } catch (err) {
   messageEl.textContent = `WebGL2 unavailable: ${String(err)}`
-  startMouseBtn.disabled = true
   startCameraBtn.disabled = true
   throw err
 }
@@ -1405,10 +1403,6 @@ function begin(): void {
   requestAnimationFrame(frame)
 }
 
-startMouseBtn.addEventListener('click', () => {
-  void audio.start().catch(() => {})
-  begin()
-})
 async function startCamera(): Promise<void> {
   startCameraBtn.disabled = true
   messageEl.textContent = 'Starting camera…'

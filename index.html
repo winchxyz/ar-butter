@@ -235,13 +235,101 @@
         color: transparent;
       }
 
-      .tagline { margin: 0; opacity: 0.72; max-width: 34rem; line-height: 1.55; }
-      .buttons { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; margin-top: 0.4rem; }
+      .tagline {
+        margin: 0;
+        opacity: 0.66;
+        max-width: 30rem;
+        line-height: 1.5;
+        font-size: 1.02rem;
+      }
+      .buttons { display: flex; justify-content: center; margin-top: 0.5rem; }
+
+      /*
+       * The only picture on the page, and it is CSS rather than an image: the
+       * first paint has to say "butter, cracked, in a hand" before any asset has
+       * loaded, and the MediaPipe runtime alone is 42 MB.
+       */
+      .stage-art {
+        position: relative;
+        width: min(19rem, 62vw);
+        height: 7.6rem;
+        margin: 0 auto 0.4rem;
+      }
+      .slab {
+        position: absolute;
+        left: 50%;
+        top: 8%;
+        width: 74%;
+        height: 56%;
+        transform: translateX(-50%) rotate(-7deg);
+        border-radius: 0.7rem;
+        background: linear-gradient(168deg, #ffe9a3, var(--butter) 55%, #d9a52c);
+        box-shadow:
+          0 1.1rem 2.2rem rgba(0, 0, 0, 0.45),
+          inset 0 -0.35rem 0.7rem rgba(150, 96, 8, 0.35);
+        animation: squish 3.6s ease-in-out infinite;
+      }
+      /* Hairlines, not gaps: the real coat is seamless until it is broken. */
+      .crack {
+        position: absolute;
+        background: rgba(94, 58, 6, 0.5);
+        transform-origin: left center;
+      }
+      .c1 { left: 22%; top: 0; width: 1.5px; height: 100%; transform: rotate(11deg); }
+      .c2 { left: 44%; top: 0; width: 1.5px; height: 74%; transform: rotate(-14deg); }
+      .c3 { left: 63%; top: 26%; width: 1.5px; height: 74%; transform: rotate(7deg); }
+      .palm {
+        position: absolute;
+        left: 50%;
+        bottom: 0;
+        width: 62%;
+        height: 34%;
+        transform: translateX(-50%);
+        border-radius: 50% 50% 42% 42% / 90% 90% 26% 26%;
+        background: linear-gradient(180deg, rgba(226, 168, 132, 0.9), rgba(168, 116, 88, 0.55));
+        filter: blur(0.4px);
+      }
+      @keyframes squish {
+        0%, 100% { transform: translateX(-50%) rotate(-7deg) scale(1, 1); }
+        46% { transform: translateX(-50%) rotate(-7deg) scale(1.045, 0.9); }
+        62% { transform: translateX(-50%) rotate(-7deg) scale(1.01, 0.985); }
+      }
+
+      /* Three lines, because a gesture nobody can guess is a gesture nobody uses. */
+      .how {
+        list-style: none;
+        margin: 0.5rem 0 0;
+        padding: 0;
+        display: flex;
+        gap: 1.4rem;
+        justify-content: center;
+        flex-wrap: wrap;
+        font-size: 0.86rem;
+      }
+      .how li { display: grid; gap: 0.12rem; }
+      .how b { color: var(--cream); font-weight: 600; opacity: 0.92; }
+      .how span { opacity: 0.45; }
+
+      .dot {
+        display: inline-block;
+        width: 0.42rem;
+        height: 0.42rem;
+        margin-right: 0.5rem;
+        border-radius: 50%;
+        background: #c0392b;
+        vertical-align: 0.04rem;
+        animation: pulse 1.9s ease-in-out infinite;
+      }
+      @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+      @media (prefers-reduced-motion: reduce) {
+        .slab, .dot { animation: none; }
+      }
 
       button {
         font: inherit;
         font-weight: 550;
-        padding: 0.7rem 1.5rem;
+        padding: 0.85rem 2.1rem;
         border-radius: 999px;
         border: 1px solid rgba(255, 231, 170, 0.28);
         background: rgba(255, 214, 110, 0.1);
@@ -251,7 +339,13 @@
       }
       button:hover { background: rgba(255, 214, 110, 0.2); border-color: rgba(255, 231, 170, 0.5); }
       button:active { transform: translateY(1px); }
-      button.primary { background: var(--butter); color: #221a06; border-color: transparent; }
+      button.primary {
+        background: var(--butter);
+        color: #221a06;
+        border-color: transparent;
+        font-size: 1.03rem;
+        box-shadow: 0 0.5rem 1.6rem rgba(255, 205, 90, 0.22);
+      }
       button.primary:hover { background: #ffdb70; }
 
       .privacy {
@@ -370,22 +464,32 @@
     </div>
 
     <div id="curtain">
-      <h1>ASMR Butter</h1>
-      <p class="tagline">
-        A slab of butter under a shell of brittle wax. Press it with your fingers,
-        pinch it, pull it apart — and listen to it crack.
-      </p>
+      <div class="stage-art" aria-hidden="true">
+        <span class="slab"><span class="crack c1"></span><span class="crack c2"></span><span class="crack c3"></span></span>
+        <span class="palm"></span>
+      </div>
+
+      <h1>ASMR&nbsp;Butter</h1>
+      <p class="tagline">Squeeze a stick of wax-dipped butter with your bare hands.</p>
+
       <div class="buttons">
-        <button id="start-camera" class="primary">Use my hands</button>
-        <button id="start-mouse">Use the mouse</button>
+        <button id="start-camera" class="primary">
+          <span class="dot"></span>Start with my hands
+        </button>
       </div>
       <p id="message"></p>
+
+      <ul class="how">
+        <li><b>Open palm</b><span>it lands in your hand</span></li>
+        <li><b>Close two fingers</b><span>the wax cracks</span></li>
+        <li><b>Two fists, pull</b><span>it tears in half</span></li>
+      </ul>
+
       <p class="privacy">
-        Hand tracking runs entirely on this device. The camera feed is never
-        recorded, uploaded, or sent anywhere — it goes straight from the webcam
-        into a local worker and is discarded frame by frame. While it is on you
-        get a red dot and a <strong>Turn camera off</strong> button in the corner;
-        turning it off stops the webcam itself, and you carry on with the mouse.
+        Your camera never leaves this page. Frames go straight into a worker on
+        your own machine and are thrown away one by one, nothing is recorded and
+        nothing is uploaded. A red dot shows while it is on, and
+        <strong>Turn camera off</strong> stops the webcam itself.
       </p>
     </div>
 
