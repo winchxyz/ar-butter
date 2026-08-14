@@ -46,7 +46,7 @@ export interface FractureEvent {
   areaMm2?: number
 }
 
-const TUNING = {
+export const TUNING = {
   masterGain: 0.62,
 
   /** Hard cap on new one-shot voices per frame. */
@@ -102,8 +102,30 @@ const TUNING = {
    * same squeeze: 98, 76, 46. Twenty-four saturated before a hand had closed.
    */
   creakFullBonds: 80,
-  /** Creak level at full load. Quiet: it is a bed, not an event. */
-  creakGain: 0.055,
+  /**
+   * Creak level at full load. **ZERO: it read as wind, not as wax.**
+   *
+   * The owner: "когда я начинаю жать масло, то появляется звук ветра". He is
+   * describing this bed exactly — it is bandpass noise whose gain and centre
+   * both rise with `ShellSim.peakLoad`, so a squeeze sweeps a filter across a
+   * hiss, and that is the recipe for wind whatever it was meant to be.
+   *
+   * The intent was right and is kept in the code below: fracture is
+   * Weibull-scattered and cannot be predicted, but the shell already reports how
+   * loaded its worst intact bond is, so tension can RISE INTO a crack instead of
+   * the crack arriving out of silence. What is wrong is the material. Real wax
+   * creak is a stick-slip event train — short, irregular, grainy — and a smooth
+   * bandpass sweep has none of that structure. Q of 9 was chosen to stop it
+   * reading as hiss and it is not enough; the honest fix is a different
+   * generator, not a different Q.
+   *
+   * It is the SECOND thing the owner has called wind. The first was the squelch
+   * bed humming on tracker jitter, answered by `motionGate` above. This one is
+   * not jitter: it is doing what it was built to do, and what it was built to do
+   * sounds wrong. Turning it up again needs a generator with grain, and the
+   * mapper (`AsmrAudio.creak`, still gated) is ready for one.
+   */
+  creakGain: 0,
   squelchGain: 0.30,
   bedGain: 0.22,
 
@@ -561,7 +583,11 @@ export class AsmrAudio {
     // only asserts itself near the break.
     const breadth = clamp01(strained / TUNING.creakFullBonds)
     return {
-      gain: t * t * (0.45 + 0.55 * breadth) * TUNING.creakGain,
+      // SHAPE, not level. `creakGain` is applied by the caller, so the tell's
+      // response stays gated by `engine.test.ts` while the bed itself is
+      // silenced by a tuning constant — see `creakGain`. Folding the two
+      // together meant zeroing the level deleted the gates for the mapping.
+      gain: t * t * (0.45 + 0.55 * breadth),
       hz: 620 + t * 900,
     }
   }
@@ -701,8 +727,9 @@ export class AsmrAudio {
     // Rises with the squeeze and falls away slowly, like the material relaxing:
     // the same asymmetry the crackle bed uses, for the same reason.
     const creakTau = creak.gain > this.strainLevel ? TUNING.bedAttack : TUNING.bedRelease
-    this.strainLevel = creak.gain
-    this.strainBedGain?.gain.setTargetAtTime(creak.gain, now, creakTau)
+    const creakLevel = creak.gain * TUNING.creakGain
+    this.strainLevel = creakLevel
+    this.strainBedGain?.gain.setTargetAtTime(creakLevel, now, creakTau)
     this.strainFilter?.frequency.setTargetAtTime(creak.hz, now, 0.08)
   }
 

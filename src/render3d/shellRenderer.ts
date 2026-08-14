@@ -14,10 +14,13 @@
  */
 import {
   BatchedMesh,
+  CanvasTexture,
   Color,
+  LinearFilter,
   Matrix4,
   MeshPhysicalMaterial,
   SRGBColorSpace,
+  type Texture,
 } from 'three'
 import type { CoatingMaterial } from '../materials/presets'
 import type { Shell } from '../sim3d/shell'
@@ -124,11 +127,64 @@ export class ShellRenderer {
   readonly pourSwell = { value: 0 }
 
   /**
+   * The printed wrapper, drawn once into a canvas.
+   *
+   * A real stick of butter is sold in printed paper and the reference clip is
+   * no exception — "SALTED BUTTER 4 OZ NET WT 113g" in blue, measured off frame
+   * 8 of `Video Project 14.mp4`. Without it the object reads as a bar of soap
+   * whatever the coat is doing.
+   *
+   * Drawn rather than loaded: a texture file would be another asset to vendor
+   * and `public/` is already not in git, which has cost this project a session
+   * once (see the `npm run vendor` trap in `HANDOFF.md`).
+   */
+  private readonly print: Texture
+  /** Off for coatings a print has no business showing through — chocolate. */
+  readonly printOn = { value: 1 }
+
+  private static makePrint(): Texture {
+    const w = 1024
+    const h = 384
+    const c = document.createElement('canvas')
+    c.width = w
+    c.height = h
+    const g = c.getContext('2d')!
+    g.clearRect(0, 0, w, h)
+    // Saturated, and MORE saturated than the reference's own ink measures.
+    //
+    // #2f4f9b is the colour sampled off frame 8 of the reference, and printed
+    // through this scene it came out grey: the studio's key is warm and the
+    // coat itself is a yellow filter, so a mid blue loses most of its blue on
+    // the way to the eye. Ink is a diffuse albedo here, not a final pixel.
+    g.fillStyle = '#1230c8'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.font = `700 ${Math.round(h * 0.42)}px "Arial Black", Arial, sans-serif`
+    g.fillText('BUTTER', w / 2, h * 0.54)
+    g.font = `600 ${Math.round(h * 0.13)}px Arial, sans-serif`
+    g.fillText('SALTED', w / 2, h * 0.22)
+    const t = new CanvasTexture(c)
+    t.colorSpace = SRGBColorSpace
+    // No mips: the print is sampled through a `if` in the fragment shader, so a
+    // mip chain built from a mostly-transparent canvas bleeds ink into the
+    // margins at distance.
+    t.generateMipmaps = false
+    t.minFilter = LinearFilter
+    t.magFilter = LinearFilter
+    return t
+  }
+
+  /**
    * @param body the colour of what the coat was poured over, so the coat can
    *   carry it. Null renders the coat as authored, which is what it did before.
    */
   constructor(shell: Shell, coating: CoatingMaterial, body: Color | null = null) {
     const a = coating.appearance
+    this.print = ShellRenderer.makePrint()
+    // You cannot see a wrapper through chocolate, and `coatColor` already says
+    // so for the same reason: at 12/mm through 2 mm the coat returns 100 % of
+    // its light from the surface.
+    this.printOn.value = a.absorption * coating.thicknessMm > 4 ? 0 : 1
     this.material = new MeshPhysicalMaterial({
       color: coatColor(coating, body),
       // TRANSLUCENT-MATTE, not glossy, and the owner's words are the reason:
@@ -197,6 +253,8 @@ export class ShellRenderer {
       shader.uniforms.uWallRough = { value: 0.85 }
       shader.uniforms.uPourRelief = this.pourRelief
       shader.uniforms.uPourSwell = this.pourSwell
+      shader.uniforms.uPrint = { value: this.print }
+      shader.uniforms.uPrintOn = this.printOn
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -261,6 +319,8 @@ export class ShellRenderer {
           '#include <common>',
           `#include <common>
            uniform vec3 uWallColor;
+           uniform sampler2D uPrint;
+           uniform float uPrintOn;
            uniform float uPourRelief;
            uniform float uWallRough;
            varying float vFace;
@@ -331,6 +391,37 @@ export class ShellRenderer {
            roughnessFactor = clamp(
              roughnessFactor + ( 0.5 - thickness ) * 0.22 + ( grain - 0.5 ) * 0.10,
              0.03, 1.0 );
+
+           // THE PRINTED WRAPPER, in stick space.
+           //
+           // Sampled by vStickUv rather than by a per-plate UV, so the word
+           // is one word across the whole coat and TEARS with it: a plate that
+           // parts takes its own letters with it, because its stick-space
+           // coordinates went with the plate. A per-plate atlas would have
+           // reprinted the word on every shard.
+           //
+           // v is around the girth, and the four flat faces are centred at
+           // 0, 0.25, 0.5, 0.75 — the arrises measured off surfaceNormal sit
+           // between them at 0.1387, 0.3594, 0.6387, 0.8594. This lands on the
+           // face at 0.25 and spans a little over half its width, so the
+           // lettering stops before the corner rather than wrapping round it.
+           vec2 printUv = vec2(
+             ( vStickUv.x - 0.20 ) / 0.60,
+             ( vStickUv.y - 0.14 ) / 0.22 );
+           if ( uPrintOn > 0.5 &&
+                printUv.x > 0.0 && printUv.x < 1.0 &&
+                printUv.y > 0.0 && printUv.y < 1.0 ) {
+             vec4 ink = texture2D( uPrint, printUv );
+             // Printed UNDER the wax, not on top of it: the coat's own
+             // thickness term still multiplies it, so the letters sit below a
+             // translucent layer the way the reference's wrapper does.
+             // Full alpha, not 0.92. The remaining eighth of coat colour was
+             // yellow, and yellow over blue is exactly the grey this is fixing.
+             // The letters still read as UNDER the wax because the thickness
+             // term above has already multiplied diffuseColor and the coat's
+             // own opacity still composites over them.
+             diffuseColor.rgb = mix( diffuseColor.rgb, ink.rgb, ink.a );
+           }
 
            diffuseColor.rgb = mix( diffuseColor.rgb, uWallColor, isWall );
            roughnessFactor = mix( roughnessFactor, uWallRough, isWall );

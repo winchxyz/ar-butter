@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AsmrAudio } from './engine'
+import { AsmrAudio, TUNING } from './engine'
 
 describe('AsmrAudio.creak — the anticipation tell', () => {
   it('is silent while the coating is merely being held', () => {
@@ -40,7 +40,13 @@ describe('AsmrAudio.creak — the anticipation tell', () => {
   it('stays a bed rather than an event', () => {
     // It must never compete with an actual crack. The loudest possible creak is
     // a small fraction of full scale.
-    expect(AsmrAudio.creak(2, 999).gain).toBeLessThan(0.08)
+    //
+    // `creak()` returns SHAPE and the caller scales it by `creakGain`, so this
+    // is the level that actually reaches the mix. Written as the product rather
+    // than as a literal so that raising `creakGain` has to pass this gate: the
+    // bed is silent today because it read as wind, and whoever gives it a
+    // grainier generator must not be able to bring it back loud.
+    expect(AsmrAudio.creak(2, 999).gain * TUNING.creakGain).toBeLessThan(0.08)
   })
 
   it('cannot be driven out of range by nonsense', () => {
@@ -48,7 +54,10 @@ describe('AsmrAudio.creak — the anticipation tell', () => {
       const c = AsmrAudio.creak(load, strained)
       if (Number.isNaN(load)) continue
       expect(c.gain).toBeGreaterThanOrEqual(0)
-      expect(c.gain).toBeLessThan(0.08)
+      expect(c.gain * TUNING.creakGain).toBeLessThan(0.08)
+      // And the shape itself stays bounded, which is what keeps the gate
+      // meaningful while the level is zero.
+      expect(c.gain).toBeLessThanOrEqual(1)
       expect(c.hz).toBeGreaterThan(0)
     }
   })
