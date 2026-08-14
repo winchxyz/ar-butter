@@ -49,7 +49,7 @@ import {
   type CapMesh,
   type CapTopology,
 } from '../sim3d/tearCap'
-import { ShellRenderer } from './shellRenderer'
+import { makeWrapperTexture, ShellRenderer } from './shellRenderer'
 
 export class ButterScene {
   readonly renderer: WebGLRenderer
@@ -295,6 +295,7 @@ export class ButterScene {
     this.shell = new ShellRenderer(shellData, coating, coreMaterial.color)
     // Both surfaces of the object, so a cracked shell and the butter showing
     // through it carry the same grain.
+    this.printWrapper(coreMaterial)
     this.addGrain(coreMaterial)
     this.addGrain(this.shell.material)
     // The break carries the room's sensor noise too. A surface that is
@@ -1010,6 +1011,63 @@ export class ButterScene {
    * Give a material a grain term, added after tone mapping and colour
    * conversion.
    */
+/**
+   * Print the wrapper onto the BUTTER, so it reads through the wax.
+   *
+   * A real stick is butter in printed paper, dipped afterwards. The ink is
+   * therefore UNDER the coat, and the coat is already translucent — 0.65 opacity
+   * over a Beer-Lambert tint — so it does the diffusing for free. Printing on
+   * the shell instead, which is where this started, put the label on the outside
+   * of the dip and gave every plate a piece of the word.
+   *
+   * Sampled by the core mesh's own `uv`, which `buildStickGeometry` writes as
+   * u along the length and v around the girth — the same parameterisation the
+   * shell's stick-space UV uses, so the placement below is the flat face
+   * centred at v = 0.25, between arrises measured off `surfaceNormal` at 0.1387
+   * and 0.3594. The word therefore stops before the corner instead of wrapping
+   * round it, and it deforms with the lattice because the mesh it is on is the
+   * skinned one.
+   *
+   * COMPOSED with whatever the material already carries, for the same reason
+   * `addGrain` is: `onBeforeCompile` is one slot, and assigning over it once
+   * silently deleted the entire pour texture.
+   */
+  private printWrapper(material: MeshStandardMaterial | MeshPhysicalMaterial): void {
+    const tex = makeWrapperTexture()
+    const previous = material.onBeforeCompile
+    material.onBeforeCompile = (shader, renderer) => {
+      previous?.call(material, shader, renderer)
+      shader.uniforms.uWrap = { value: tex }
+      // Carry the UV over ourselves. `vMapUv` only exists when the material has
+      // a map, and this one has none: referencing it produced a shader that did
+      // not compile, three dropped the mesh, and THE BUTTER STOPPED BEING DRAWN
+      // — the wax was all that was left on screen and it looked like the print
+      // had simply not landed. Caught by hiding the shell and finding nothing
+      // under it but a shadow.
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'varying vec2 vWrapUv;\nvoid main() {')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vWrapUv = uv;')
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          'void main() {',
+          'uniform sampler2D uWrap;\nvarying vec2 vWrapUv;\nvoid main() {',
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          {
+            vec2 wuv = vec2( ( vWrapUv.x - 0.20 ) / 0.60,
+                             ( vWrapUv.y - 0.14 ) / 0.22 );
+            if ( wuv.x > 0.0 && wuv.x < 1.0 && wuv.y > 0.0 && wuv.y < 1.0 ) {
+              vec4 ink = texture2D( uWrap, wuv );
+              diffuseColor.rgb = mix( diffuseColor.rgb, ink.rgb, ink.a );
+            }
+          }`,
+        )
+    }
+    material.needsUpdate = true
+  }
+
   private addGrain(material: MeshStandardMaterial | MeshPhysicalMaterial): void {
     // COMPOSED with whatever the material already had, never assigned over it.
     // `onBeforeCompile` is a single slot, and the shell arrives with its own
