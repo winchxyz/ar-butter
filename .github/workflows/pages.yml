@@ -1,0 +1,56 @@
+# Build the site and publish it to GitHub Pages.
+#
+# `npm run vendor` is a REQUIRED step and not a convenience. `public/mediapipe/`
+# is ~42 MB of MediaPipe runtime and model weights and is deliberately not in
+# git, so a build from a fresh checkout has no wasm and no hand model. Without
+# this step the deployed page loads, renders, and silently falls back to the
+# mouse — which looks like broken hand tracking rather than like missing files.
+#
+# `vite.config.ts` sets `base: './'`, so the same build works from a project
+# subpath, a user site or a file:// URL, and nothing here needs to know the
+# repository's name.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; let a run in progress finish rather than cancelling it
+# half-published.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Vendor the MediaPipe runtime and model
+        run: npm run vendor
+      - name: Typecheck, test and build
+        run: npm run smoke
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
